@@ -12,7 +12,7 @@
 
 | 能力 | 当前可核对事实 | 后续增量与依据 |
 |---|---|---|
-| FP32 Linear / MatMul | reference 保持独立计算路径；Linear/QKV/GateUp 已接入 scalar/AVX2 GEMM，MatMul 保持 reference；packed-B candidate 与 identity optimized 并存，identity 保持默认 | 接通并验证 optimized production path；见 [Linear entry](../../src/backend/cpu/kernels/linear/linear_entry.cpp)、[MatMul](../../src/backend/cpu/kernels/matmul/matmul_f32_reference.cpp)、[GEMM 状态](gemm/README.md) |
+| FP32 Linear / MatMul | reference 保持独立计算路径；Linear/QKV/GateUp 已接入 scalar/AVX2 GEMM，MatMul 默认保持 reference 并有 scalar/AVX2 候选；packed-B candidate 与 identity optimized 并存，identity 保持默认 | 接通并验证 optimized production path；见 [Linear entry](../../src/backend/cpu/kernels/linear/linear_entry.cpp)、[MatMul](../../src/backend/cpu/kernels/matmul/matmul_a32_b32_reference.cpp)、[MatMul 证据](matmul/benchmarks/qhihogq-matmul.md)、[GEMM 状态](gemm/README.md) |
 | W16/A32 | Linear、LM head、QKV、GateUp 已接入 AVX2/FMA W16 driver，F16 还需 F16C；O1/plain 与 O2/identity-packed 使用同一 recipe 下的 Decode/Prefill driver，reference 继续独立保留 | SIMD widening、Decode GEMV、Prefill blocking；见 [reference](../../src/backend/cpu/kernels/linear/linear_a32_w16_reference.cpp)、[Linear 证据](linear/benchmarks/desktop-54h5mmi-linear.md) |
 | BF16 A16 | 高层 Load 已准入 activation/weight 的 BF16 同 dtype 组合（KV 组合约束在编译期校验）；Linear/RMSNorm 已有 AVX2 widening 和 AVX-512 实现，其他主链算子已有 reference | 扩大目标 shape/硬件证据，随后按 profile 优化；见 [Load](../../src/inference/executable_model.cpp)、[精度专题 §4.5](../roadmap/11-fp16-bf16-execution-support.md) |
 | FP16 A16 | 显式 FP16 计算、权重和 KV，经边界 Cast 接到 FP32 residual，CPU O1/O2 已执行 | [P4-B](cast/README.md) 的 MHA/GQA/MQA 和 2048-token 限定校准 |

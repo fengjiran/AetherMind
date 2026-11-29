@@ -35,6 +35,7 @@ docs/operators/
 | 算子 | 目录 | 当前证据 |
 |---|---|---|
 | GEMM | [gemm/](gemm/) | 证据按机器记录（一机器一文件，54H5MMI / QHIHOGQ）；2026-09-21 清空重采 |
+| MatMul | [matmul/](matmul/) | A32/B32 和 A16/B16 reference、A32/B32 scalar 和 AVX2/FMA 候选 |
 | RMSNorm | [rmsnorm/](rmsnorm/) | 契约（contract basis） |
 | AddRmsNorm | [add_rmsnorm/](add_rmsnorm/) | FP32 plain/identity AVX2、O2 融合与未融合对照 |
 | SiluMul | [silu_mul/](silu_mul/) | FP32/BF16 AVX2、prepared 和模型对照 |

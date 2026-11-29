@@ -206,7 +206,7 @@ function(aethermind_test_labels name output)
     string(CONCAT avx_suite_pattern
             "(^|/)(CPUKernelAvxLearning|CPUKernelGemmAvx2|CPUKernelGemmAvx2FastPathTest|"
             "CPUKernelGemmAvx2SmallMTest|CPUKernelGemmAvx2BlockedTest|CpuGemmPackedB|"
-            "CpuQkvLinearPackedB|CpuGateUpLinearPackedB)\\.")
+            "CPUKernelMatMulAvx2|CpuQkvLinearPackedB|CpuGateUpLinearPackedB)\\.")
     string(CONCAT avx_rms_norm_pattern
             "^CPUKernelRmsNorm\\.(Avx2FmaPreparedKernelMatchesDoubleReferenceWithTail|"
             "Avx2FmaExactInPlaceWithTail)$")

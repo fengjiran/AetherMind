@@ -12,7 +12,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -46,44 +48,29 @@ struct MatMulTestViews {
     MutableTensorView output{};
 };
 
-struct PreparedKernelParams {
-    alignas(std::max_align_t) std::array<std::byte, kMaxKernelParamsSize> storage{};
-};
-
-StatusOr<PreparedKernelParams> BuildMatMulPreparedParams(
+Status BuildMatMulPreparedParams(
         const ResolvedKernel& kernel,
-        const MatMulTestViews& views) noexcept {
-    PreparedKernelParams prepared;
+        const MatMulTestViews& views,
+        cpu::detail::MatMulArgs& prepared) noexcept {
     const std::array<TensorView, 2> inputs{views.lhs, views.rhs};
     const std::array<MutableTensorView, 1> outputs{views.output};
-    const Status status = kernel.params_builder(
+    return kernel.params_builder(
             KernelParamsBuildContext{
                     .inputs = inputs,
                     .outputs = outputs,
                     .attrs = kernel.attrs,
             },
-            prepared.storage.data());
-    if (!status.ok()) {
-        return status;
-    }
-    return prepared;
-}
-
-Status RunMatMulEntry(const ResolvedKernel& kernel,
-                      const PreparedKernelParams& prepared) noexcept {
-    return kernel.fn(KernelContext{
-            .kernel_params = prepared.storage.data(),
-            .attrs = kernel.attrs,
-    });
+            &prepared);
 }
 
 Status RunMatMulEntryWith(const ResolvedKernel& kernel,
                           const MatMulTestViews& views) noexcept {
-    const auto prepared = BuildMatMulPreparedParams(kernel, views);
-    if (!prepared.ok()) {
-        return prepared.status();
-    }
-    return RunMatMulEntry(kernel, *prepared);
+    cpu::detail::MatMulArgs prepared;
+    AM_RETURN_IF_ERROR(BuildMatMulPreparedParams(kernel, views, prepared));
+    return kernel.fn(KernelContext{
+            .kernel_params = &prepared,
+            .attrs = kernel.attrs,
+    });
 }
 
 Status RunMatMulEntry(const MatMulTestViews& views, bool transpose_rhs = false) noexcept {
@@ -106,10 +93,222 @@ TEST(CPUKernelMatMul, CpuBackendPreparesPlainF32ReferenceKernel) {
     EXPECT_EQ(std::string_view{kernel->name}, "cpu::matmul_f32_reference");
     EXPECT_NE(kernel->fn, nullptr);
     EXPECT_NE(kernel->params_builder, nullptr);
-    EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::MatMulF32KernelArgs));
+    EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::MatMulArgs));
     ASSERT_EQ(kernel->attrs.size(), 1U);
     EXPECT_EQ(std::to_integer<uint8_t>(kernel->attrs[0]), 1U);
 }
+
+using MatMulDriver = Status (*)(const cpu::detail::MatMulArgs&) noexcept;
+
+void ExpectReferenceMatchForBroadcastBatches(MatMulDriver run, int64_t m, int64_t k, int64_t n) {
+    const int64_t output_row_stride = n + 3;
+    const int64_t lhs_shape[] = {2, 1, m, k};
+    const int64_t lhs_strides[] = {m * (k + 2), m * (k + 2), k + 2, 1};
+    const int64_t output_shape[] = {2, 3, m, n};
+    const int64_t output_strides[] = {3 * m * output_row_stride, m * output_row_stride, output_row_stride, 1};
+    const auto dtype = DataType::Float32();
+    std::vector<float> lhs(2 * m * (k + 2));
+    std::vector<float> rhs(3 * k * n);
+    for (size_t i = 0; i < lhs.size(); ++i) {
+        lhs[i] = static_cast<float>(static_cast<int>(i * 17 % 71) - 35) / 37.0F;
+    }
+    for (size_t i = 0; i < rhs.size(); ++i) {
+        rhs[i] = static_cast<float>(static_cast<int>(i * 19 % 59) - 29) / 31.0F;
+    }
+
+    constexpr float padding = -100.0F;
+    for (bool transpose_rhs: {false, true}) {
+        SCOPED_TRACE(transpose_rhs);
+        const int64_t rhs_shape[] = {3, transpose_rhs ? n : k, transpose_rhs ? k : n};
+        const int64_t rhs_strides[] = {k * n, rhs_shape[2], 1};
+        std::vector<float> actual(6 * m * output_row_stride, padding);
+        std::vector<float> expected(actual.size(), padding);
+        MatMulTestViews views{
+                .lhs = TensorView{lhs.data(), dtype, lhs_shape, lhs_strides},
+                .rhs = TensorView{rhs.data(), dtype, rhs_shape, rhs_strides},
+                .output = MutableTensorView{expected.data(), dtype, output_shape, output_strides},
+        };
+        const auto kernel = PrepareMatMulKernel(transpose_rhs);
+        ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
+        const auto reference = RunMatMulEntryWith(*kernel, views);
+        ASSERT_TRUE(reference.ok()) << reference.ToString();
+
+        views.output = MutableTensorView{actual.data(), dtype, output_shape, output_strides};
+        cpu::detail::MatMulArgs prepared;
+        const auto binding = BuildMatMulPreparedParams(*kernel, views, prepared);
+        ASSERT_TRUE(binding.ok()) << binding.ToString();
+        const auto status = run(prepared);
+        ASSERT_TRUE(status.ok()) << status.ToString();
+
+        for (size_t i = 0; i < actual.size(); ++i) {
+            if (i % output_row_stride < n) {
+                EXPECT_NEAR(actual[i], expected[i], 1.0e-4F * std::max(1.0F, std::abs(expected[i]))) << i;
+            } else {
+                EXPECT_EQ(actual[i], padding) << i;
+            }
+        }
+    }
+}
+
+void ExpectStridedReductionFallsBackToDoubleAccumulation(MatMulDriver run) {
+    constexpr float max = std::numeric_limits<float>::max();
+    constexpr float lhs[] = {max, 0.0F, max, 0.0F, 3.0F};
+    constexpr float rhs[] = {2.0F, -2.0F, 1.0F};
+    float output{};
+    const cpu::detail::MatMulArgs args{
+            .lhs = reinterpret_cast<const std::byte*>(lhs),
+            .rhs = reinterpret_cast<const std::byte*>(rhs),
+            .output = reinterpret_cast<std::byte*>(&output),
+            .batch_count = 1,
+            .m = 1,
+            .n = 1,
+            .k = 3,
+            .lhs_m_stride = 5,
+            .lhs_k_stride = 2,
+            .rhs_k_stride = 1,
+            .rhs_n_stride = 1,
+            .output_m_stride = 1,
+            .output_n_stride = 1,
+    };
+    EXPECT_TRUE(run(args).ok());
+    EXPECT_FLOAT_EQ(output, 3.0F);
+}
+
+TEST(CPUKernelMatMulScalar, MatchesReferenceWithBroadcastBatchesAndPaddedRows) {
+    ExpectReferenceMatchForBroadcastBatches(&cpu::detail::RunMatMulA32B32Scalar, 3, 129, 33);
+}
+
+TEST(CPUKernelMatMulScalar, StridedReductionFallsBackToDoubleAccumulation) {
+    ExpectStridedReductionFallsBackToDoubleAccumulation(&cpu::detail::RunMatMulA32B32Scalar);
+}
+
+TEST(CPUKernelMatMulScalar, ContiguousReductionUsesF32Accumulation) {
+    constexpr float lhs[] = {0x1p24F, 1.0F, -0x1p24F};
+    constexpr float rhs[] = {1.0F, 1.0F, 1.0F};
+    float output{};
+    const cpu::detail::MatMulArgs args{
+            .lhs = reinterpret_cast<const std::byte*>(lhs),
+            .rhs = reinterpret_cast<const std::byte*>(rhs),
+            .output = reinterpret_cast<std::byte*>(&output),
+            .batch_count = 1,
+            .m = 1,
+            .n = 1,
+            .k = 3,
+            .lhs_m_stride = 3,
+            .lhs_k_stride = 1,
+            .rhs_k_stride = 1,
+            .rhs_n_stride = 1,
+            .output_m_stride = 1,
+            .output_n_stride = 1,
+    };
+    EXPECT_TRUE(cpu::detail::RunMatMulA32B32Scalar(args).ok());
+    EXPECT_FLOAT_EQ(output, 0.0F);
+}
+
+void ExpectZeroInnerDimensionWritesPositiveZeroAcrossBatches(MatMulDriver run) {
+    std::array<float, 3> output{-1.0F, -1.0F, -1.0F};
+    const cpu::detail::MatMulArgs args{
+            .output = reinterpret_cast<std::byte*>(output.data()),
+            .batch_count = 3,
+            .m = 1,
+            .n = 1,
+            .output_m_stride = 1,
+            .output_n_stride = 1,
+            .batch_rank = 1,
+            .batch_dims = {3},
+            .lhs_batch_strides = {std::numeric_limits<int64_t>::max()},
+            .rhs_batch_strides = {std::numeric_limits<int64_t>::max()},
+            .output_batch_strides = {1},
+    };
+    EXPECT_TRUE(run(args).ok());
+    for (float value: output) {
+        EXPECT_EQ(value, 0.0F);
+        EXPECT_FALSE(std::signbit(value));
+    }
+}
+
+void ExpectEmptyBatchDoesNotAccessStorage(MatMulDriver run) {
+    const cpu::detail::MatMulArgs args{
+            .m = 2,
+            .n = 3,
+            .k = 4,
+            .batch_rank = 1,
+    };
+    EXPECT_TRUE(run(args).ok());
+}
+
+TEST(CPUKernelMatMulScalar, ZeroInnerDimensionWritesPositiveZeroAcrossBatches) {
+    ExpectZeroInnerDimensionWritesPositiveZeroAcrossBatches(&cpu::detail::RunMatMulA32B32Scalar);
+}
+
+TEST(CPUKernelMatMulScalar, EmptyBatchDoesNotAccessStorage) {
+    ExpectEmptyBatchDoesNotAccessStorage(&cpu::detail::RunMatMulA32B32Scalar);
+}
+
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+class CPUKernelMatMulAvx2 : public testing::Test {
+protected:
+    void SetUp() override {
+        const CpuBackend backend;
+        const auto required = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
+        if (!backend.cpu_capabilities().effective_features.ContainsAll(required)) {
+            GTEST_SKIP() << "AVX2 and FMA are required for this kernel";
+        }
+    }
+};
+
+TEST_F(CPUKernelMatMulAvx2, MatchesReferenceWithBroadcastBatchesAndPaddedRows) {
+    ExpectReferenceMatchForBroadcastBatches(&cpu::detail::RunMatMulA32B32Avx2Fma, 11, 129, 65);
+}
+
+TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContiguousGate) {
+    constexpr int64_t m = 4;
+    constexpr int64_t k = 128;
+    constexpr int64_t n = 64;
+    constexpr float delta = 0x1p-23F;
+    std::array<float, m * k> lhs{};
+    std::array<float, k * n> rhs{};
+    std::array<float, m * n> output{};
+    lhs[0] = 1.0F;
+    lhs[1] = 1.0F + delta;
+    rhs[0] = -1.0F;
+    rhs[n] = 1.0F - delta;
+    cpu::detail::MatMulArgs args{
+            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
+            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
+            .output = reinterpret_cast<std::byte*>(output.data()),
+            .batch_count = 1,
+            .m = m,
+            .n = n,
+            .k = k,
+            .lhs_m_stride = k,
+            .lhs_k_stride = 1,
+            .rhs_k_stride = n,
+            .rhs_n_stride = 1,
+            .output_m_stride = n,
+            .output_n_stride = 1,
+    };
+
+    ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2Fma(args).ok());
+    EXPECT_EQ(output.front(), -0x1p-46F);
+
+    args.k = k - 1;
+    ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2Fma(args).ok());
+    EXPECT_EQ(output.front(), 0.0F);
+}
+
+TEST_F(CPUKernelMatMulAvx2, StridedReductionFallsBackToDoubleAccumulation) {
+    ExpectStridedReductionFallsBackToDoubleAccumulation(&cpu::detail::RunMatMulA32B32Avx2Fma);
+}
+
+TEST_F(CPUKernelMatMulAvx2, ZeroInnerDimensionWritesPositiveZeroAcrossBatches) {
+    ExpectZeroInnerDimensionWritesPositiveZeroAcrossBatches(&cpu::detail::RunMatMulA32B32Avx2Fma);
+}
+
+TEST_F(CPUKernelMatMulAvx2, EmptyBatchDoesNotAccessStorage) {
+    ExpectEmptyBatchDoesNotAccessStorage(&cpu::detail::RunMatMulA32B32Avx2Fma);
+}
+#endif
 
 TEST(CPUKernelMatMul, ReferenceExecutesRankTwoMatrices) {
     constexpr int64_t lhs_shape[2] = {2, 3};
@@ -465,14 +664,16 @@ TEST(CPUKernelMatMulEntry, RejectsCorruptTransposeMetadata) {
     constexpr float rhs[4] = {1.0F, 0.0F, 0.0F, 1.0F};
     float output[4] = {};
 
-    const auto prepared = BuildMatMulPreparedParams(*kernel, MatMulTestViews{
-                                                                     .lhs = TensorView{lhs, DataType::Float32(), matrix_shape, matrix_strides},
-                                                                     .rhs = TensorView{rhs, DataType::Float32(), matrix_shape, matrix_strides},
-                                                                     .output = MutableTensorView{output, DataType::Float32(), matrix_shape, matrix_strides},
-                                                             });
-    ASSERT_FALSE(prepared.ok());
-    EXPECT_EQ(prepared.status(), StatusCode::kInvalidArgument)
-            << prepared.status().ToString();
+    cpu::detail::MatMulArgs prepared;
+    const auto status = BuildMatMulPreparedParams(
+            *kernel,
+            MatMulTestViews{
+                    .lhs = TensorView{lhs, DataType::Float32(), matrix_shape, matrix_strides},
+                    .rhs = TensorView{rhs, DataType::Float32(), matrix_shape, matrix_strides},
+                    .output = MutableTensorView{output, DataType::Float32(), matrix_shape, matrix_strides},
+            },
+            prepared);
+    EXPECT_EQ(status, StatusCode::kInvalidArgument) << status.ToString();
 }
 
 TEST(CPUKernelMatMul, ExecutionPlanBuilderRunsResolvedKernel) {

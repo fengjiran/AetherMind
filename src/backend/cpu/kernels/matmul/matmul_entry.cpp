@@ -3,6 +3,8 @@
 #include "aethermind/backend/kernel_static_registration.h"
 #include "aethermind/backend/kernel_types.h"
 #include "aethermind/base/check.h"
+#include "aethermind/dtypes/bfloat16.h"
+#include "aethermind/dtypes/half.h"
 #include "aethermind/operators/op_params.h"
 #include "matmul_internal.h"
 #include "utils/overflow_check.h"
@@ -10,12 +12,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <new>
+#include <string_view>
 #include <type_traits>
 
 namespace aethermind::cpu::detail {
 namespace {
 
-Status BuildMatMulF32Metadata(const OpParams& params, std::vector<std::byte>& attrs) {
+Status BuildMatMulMetadata(const OpParams& params, std::vector<std::byte>& attrs) {
     const auto* matmul_params = std::get_if<MatMulParams>(&params);
     if (matmul_params == nullptr) {
         return Status::InvalidArgument("MatMul kernel requires MatMulParams");
@@ -25,8 +28,8 @@ Status BuildMatMulF32Metadata(const OpParams& params, std::vector<std::byte>& at
     return Status::Ok();
 }
 
-Status BuildMatMulF32ReferenceArgs(const KernelParamsBuildContext& context,
-                                   void* params_buffer) noexcept {
+Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
+                       void* params_buffer) noexcept {
     if (context.attrs.size() != 1) {
         return Status::InvalidArgument(
                 "MatMulKernelEntry requires transpose_rhs metadata");
@@ -51,10 +54,9 @@ Status BuildMatMulF32ReferenceArgs(const KernelParamsBuildContext& context,
                 "MatMulKernelEntry requires valid TensorViews");
     }
 
-    const DataType fp32 = DataType::Float32();
-    if (lhs.dtype() != fp32 || rhs.dtype() != fp32 || output.dtype() != fp32) {
+    if (lhs.dtype() != dtype || rhs.dtype() != dtype || output.dtype() != dtype) {
         return Status::InvalidArgument(
-                "MatMulKernelEntry requires float32 input and output TensorViews");
+                "MatMulKernelEntry requires both inputs and the output to match the kernel dtype");
     }
 
     if (lhs.rank() < 2 || rhs.rank() < 2) {
@@ -87,10 +89,10 @@ Status BuildMatMulF32ReferenceArgs(const KernelParamsBuildContext& context,
                 "MatMulKernelEntry output matrix shape is incorrect");
     }
 
-    MatMulF32KernelArgs built_args{
-            .lhs = lhs.data<float>(),
-            .rhs = rhs.data<float>(),
-            .output = output.data<float>(),
+    MatMulArgs built_args{
+            .lhs = static_cast<const std::byte*>(lhs.data()),
+            .rhs = static_cast<const std::byte*>(rhs.data()),
+            .output = static_cast<std::byte*>(output.data()),
             .batch_count = 1,
             .m = m,
             .n = n,
@@ -138,7 +140,7 @@ Status BuildMatMulF32ReferenceArgs(const KernelParamsBuildContext& context,
     const bool has_output_elements =
             built_args.batch_count != 0 && built_args.m != 0 && built_args.n != 0;
     if (!has_output_elements) {
-        ::new (params_buffer) MatMulF32KernelArgs(built_args);
+        ::new (params_buffer) MatMulArgs(built_args);
         return Status::Ok();
     }
 
@@ -158,39 +160,65 @@ Status BuildMatMulF32ReferenceArgs(const KernelParamsBuildContext& context,
                 "CPU MatMul", output_footprint, "output", rhs_footprint, "rhs"));
     }
 
-    ::new (params_buffer) MatMulF32KernelArgs(built_args);
+    ::new (params_buffer) MatMulArgs(built_args);
     return Status::Ok();
 }
 
+template<typename T>
+Status BuildMatMulReferenceArgs(const KernelParamsBuildContext& context,
+                                void* params_buffer) noexcept {
+    return BuildMatMulArgs(context, DataType::Make<T>(), params_buffer);
+}
+
 Status MatMulF32ReferenceEntry(const KernelContext& context) noexcept {
-    const auto* args = static_cast<const MatMulF32KernelArgs*>(context.kernel_params);
+    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
     AM_DCHECK(args != nullptr);
     return RunMatMulF32Reference(*args);
 }
 
+template<typename T>
+Status MatMulA16B16ReferenceEntry(const KernelContext& context) noexcept {
+    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
+    AM_DCHECK(args != nullptr);
+    return RunMatMulA16B16Reference(*args, DataType::Make<T>());
+}
+
+template<typename T>
+KernelDef MakeMatMulReferenceDef(KernelFunc entry, std::string_view name) {
+    const auto dtype = DataType::Make<T>();
+    return KernelDef{
+            .op_type = OpType::kMatMul,
+            .selector = KernelSelector{
+                    .device_type = DeviceType::kCPU,
+                    .act_dtype = dtype,
+                    .output_dtype = dtype,
+                    .weight_dtype = dtype,
+                    .weight_format = WeightFormat::kPlain,
+                    .phase = ExecPhase::kBoth,
+            },
+            .kernel_func = entry,
+            .priority = 10,
+            .params_size = sizeof(MatMulArgs),
+            .params_builder = &BuildMatMulReferenceArgs<T>,
+            .metadata_builder = &BuildMatMulMetadata,
+            .name = name,
+    };
+}
+
 } // namespace
 
-static_assert(std::is_trivially_destructible_v<MatMulF32KernelArgs>);
-static_assert(sizeof(MatMulF32KernelArgs) <= kMaxKernelParamsSize);
-static_assert(alignof(MatMulF32KernelArgs) <= alignof(std::max_align_t));
+static_assert(std::is_trivially_destructible_v<MatMulArgs>);
+static_assert(sizeof(MatMulArgs) <= kMaxKernelParamsSize);
+static_assert(alignof(MatMulArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(
         CpuMatMulF32Reference,
-        KernelDef{
-                .op_type = OpType::kMatMul,
-                .selector = KernelSelector{
-                        .device_type = DeviceType::kCPU,
-                        .act_dtype = DataType::Float32(),
-                        .output_dtype = DataType::Float32(),
-                        .weight_dtype = DataType::Float32(),
-                        .weight_format = WeightFormat::kPlain,
-                        .phase = ExecPhase::kBoth,
-                },
-                .kernel_func = &MatMulF32ReferenceEntry,
-                .priority = 10,
-                .params_size = sizeof(MatMulF32KernelArgs),
-                .params_builder = &BuildMatMulF32ReferenceArgs,
-                .metadata_builder = &BuildMatMulF32Metadata,
-                .name = "cpu::matmul_f32_reference"});
+        MakeMatMulReferenceDef<float>(&MatMulF32ReferenceEntry, "cpu::matmul_f32_reference"));
+AM_REGISTER_KERNEL(
+        CpuMatMulF16Reference,
+        MakeMatMulReferenceDef<Half>(&MatMulA16B16ReferenceEntry<Half>, "cpu::matmul_f16_reference"));
+AM_REGISTER_KERNEL(
+        CpuMatMulBf16Reference,
+        MakeMatMulReferenceDef<BFloat16>(&MatMulA16B16ReferenceEntry<BFloat16>, "cpu::matmul_bf16_reference"));
 
 } // namespace aethermind::cpu::detail

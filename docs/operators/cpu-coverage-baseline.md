@@ -83,6 +83,8 @@ KV16 near-limit 验收模型（`.models/kv16-acceptance`，2048 capacity）由�
 | GateUpLinear | F32 / F16 / F32 | **unsupported** | `cpu::gate_up_linear_f32_wf16_avx2_fma` |
 | GateUpLinear | F32 / BF16 / F32 | **unsupported** | `cpu::gate_up_linear_f32_wbf16_avx2_fma` |
 | MatMul | F32 / F32 / F32 | `cpu::matmul_f32_reference` | **unsupported** |
+| MatMul | F16 / F16 / F16 | `cpu::matmul_f16_reference` | **unsupported** |
+| MatMul | BF16 / BF16 / BF16 | `cpu::matmul_bf16_reference` | **unsupported** |
 
 F32 Linear packed 另有 `cpu::linear_f32_w32_packed_bpanel_candidate`（QKV/GateUp 同名 candidate）已注册且 eligible（AVX2/FMA 满足），B-panel priority 保持 10，identity optimized 为 20，默认保持 identity；exact recipe 纳入注册去重键，两个布局可在相同 ISA 要求下共存。无 AVX2/FMA 时 F32 为 scalar，W16 为 reference；F16C 缺失只使 A32/F16 回退，A32/BF16 仍可使用 AVX2/FMA。
 

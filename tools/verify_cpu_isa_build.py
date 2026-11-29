@@ -18,6 +18,7 @@ LIBRARY_SOURCES = {
     "src/backend/cpu/kernels/gemm/gemm_a32_wbf16_avx2.cpp",
     "src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp",
     "src/backend/cpu/kernels/gemm/gemm_a32_w32_packed_b_avx2.cpp",
+    "src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp",
 }
 TEST_SOURCE = "tests/unit/backend/cpu/kernels/avx_learning/test_avx_learning_avx2.cpp"
 CANDIDATE_SOURCE = "tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp"

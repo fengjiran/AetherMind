@@ -12,4 +12,6 @@ O2 identity/composite artifacts 保留 W16 元素；QKV/GateUp 复用 Linear dri
 
 实现见 [Linear reference](../../../src/backend/cpu/kernels/linear/linear_a32_w16_reference.cpp)，测试见 [Linear regression](../../../tests/unit/backend/cpu/kernels/test_cpu_linear_kernel.cpp)，模型使用见 [W16 指南](../../guides/w16-fp32-inference.md)。遵循 [算子工作流](../../guides/operator-development-workflow.md)。
 
-F32 Linear 在 binding 冷路径保存原始 Linear 参数和具体 driver；没有 SIMD 主体的小形状、空输出及不适合 optimized 的合法布局直接选择兼容 reference。执行时直接调用已冻结的 Linear driver；F32 标量/AVX2 路径内部的 GEMM 分块选择继续遵守既有合同。F32 B-panel 保持独立 candidate，物理布局与 identity 不混读。
+F32 Linear 在 binding 冷路径保存原始 Linear 参数和具体 driver。没有 SIMD 主体的小形状、空输出、零 K 及不适合 optimized 的合法布局直接绑定 double 累加 reference。[A32W32 scalar](../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp) 将 `X[M,K]` 和 `W[N,K]` 映射为 `X · Wᵀ` 的 GEMM 参数，按步幅表达权重转置，复用 GEMM scalar 的 FP32 累加与分块。plain 和 identity-packed 共用此入口。F32 B-panel 保持独立 candidate，物理布局依照各自 recipe 解析。
+
+[A32W32 AVX2/FMA](../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp) 在独立 ISA 编译单元内复用同一参数映射。plain 与 identity-packed descriptor 均要求 AVX2 和 FMA。GEMM 根据形状选择 K 连续的点积或分块路径，符合门槛的 N 连续权重沿 N 向量化。合法的非 SIMD 形状或步幅由绑定阶段选择 scalar 或 reference。验证见 [本机入口拆分记录](benchmarks/desktop-qhihogq-linear.md)。

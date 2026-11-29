@@ -4,6 +4,7 @@
 #include "aethermind/dtypes/bfloat16.h"
 #include "aethermind/dtypes/half.h"
 #include "backend/cpu/kernels/linear/linear_internal.h"
+#include "backend/cpu/kernels/test_cpu_linear_optimized_helpers.h"
 #include "test_utils/test_allocator.h"
 
 #include <array>
@@ -58,13 +59,22 @@ void WriteWeight(std::byte* destination, DataType dtype, float value) {
     }
 }
 
-using Case = std::tuple<int, bool, bool, Shape>;
+enum class Variant {
+    kF32,
+    kF16,
+    kBf16,
+    kF32Scalar,
+};
+
+using Case = std::tuple<Variant, bool, bool, Shape>;
 class CpuLinearOptimized : public testing::TestWithParam<Case> {};
 
 TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuards) {
-    const auto [precision, packed, strided, shape] = GetParam();
-    const DataType dtype = precision == 0 ? DataType::Float32() : precision == 1 ? DataType::Float(16)
-                                                                                 : DataType::BFloat(16);
+    const auto [variant, packed, strided, shape] = GetParam();
+    const bool force_scalar = variant == Variant::kF32Scalar;
+    const DataType dtype = variant == Variant::kF16    ? DataType::Float(16)
+                           : variant == Variant::kBf16 ? DataType::BFloat(16)
+                                                       : DataType::Float32();
     const int64_t input_col = strided ? 2 : 1;
     const int64_t output_col = strided ? 3 : 1;
     const int64_t weight_col = strided && !packed ? 2 : 1;
@@ -96,7 +106,11 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
             TensorView(input.data(), DataType::Float32(), input_shape, input_strides), weights};
     const std::array<MutableTensorView, 1> outputs{
             MutableTensorView(output.data(), DataType::Float32(), output_shape, output_strides)};
-    CpuBackend backend;
+    CpuFeaturePolicy policy;
+    if (force_scalar) {
+        policy.disabled_features = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
+    }
+    CpuBackend backend(policy);
     const KernelSelector selector{
             .device_type = DeviceType::kCPU,
             .act_dtype = DataType::Float32(),
@@ -107,6 +121,11 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
     };
     const auto resolved = backend.PrepareKernel(OpType::kLinear, selector, OpParams{LinearParams{}});
     ASSERT_TRUE(resolved.ok()) << resolved.status().ToString();
+    if (dtype == DataType::Float32()) {
+        EXPECT_EQ(resolved->name, test::ExpectedA32ProjectionKernelName(
+                                          OpType::kLinear, dtype, selector.weight_format,
+                                          backend.cpu_capabilities().effective_features));
+    }
     std::unique_ptr<PackedWeight> artifact;
     std::optional<PackedWeightView> packed_view;
     if (packed) {
@@ -130,9 +149,18 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
     const auto kernel_inputs = packed ? std::span<const TensorView>(inputs.data(), 1) : std::span<const TensorView>(inputs);
     const Status built = resolved->params_builder({.inputs = kernel_inputs, .outputs = outputs, .packed_weight = packed_view}, params.data());
     ASSERT_TRUE(built.ok()) << built.ToString();
-    if (precision == 0 && shape.m == 1 && shape.k == 1 && shape.n == 3) {
+    if (dtype == DataType::Float32()) {
+        using namespace cpu::detail;
         const auto* prepared = reinterpret_cast<const cpu::detail::LinearA32W32PreparedArgs*>(params.data());
-        EXPECT_EQ(prepared->driver, &cpu::detail::RunLinearF32Reference);
+        const bool uses_optimized = !strided && shape.m > 0 && shape.k >= 8 && shape.n > 0;
+        auto expected_driver = uses_optimized ? &RunLinearF32Scalar : &RunLinearF32Reference;
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+        const auto avx2_fma = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
+        if (uses_optimized && backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
+            expected_driver = &RunLinearF32Avx2Fma;
+        }
+#endif
+        EXPECT_EQ(prepared->driver, expected_driver);
     }
     ASSERT_TRUE(resolved->fn({.kernel_params = params.data()}).ok());
     std::vector<bool> written(output.size(), false);
@@ -164,8 +192,9 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
 
 INSTANTIATE_TEST_SUITE_P(
         PrecisionLayoutAndTails, CpuLinearOptimized,
-        testing::Combine(testing::Values(0, 1, 2), testing::Bool(), testing::Bool(),
-                         testing::Values(Shape{1, 1, 3}, Shape{1, 7, 5}, Shape{1, 9, 19}, Shape{2, 33, 19},
+        testing::Combine(testing::Values(Variant::kF32, Variant::kF16, Variant::kBf16, Variant::kF32Scalar),
+                         testing::Bool(), testing::Bool(),
+                         testing::Values(Shape{1, 1, 3}, Shape{1, 7, 5}, Shape{1, 8, 17}, Shape{1, 9, 19}, Shape{2, 33, 19},
                                          Shape{4, 513, 35}, Shape{8, 32, 16}, Shape{9, 33, 19}, Shape{11, 513, 35},
                                          Shape{49, 17, 19}, Shape{53, 521, 35}, Shape{261, 512, 17}, Shape{32, 32, 33},
                                          Shape{2, 0, 7}, Shape{0, 7, 5}, Shape{2, 7, 0},

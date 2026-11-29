@@ -580,8 +580,10 @@ TEST(CPUKernelLinear, BindsNContiguousWeightsForAvailableIsa) {
             .weight_tensor = TensorView{weight.data(), DataType::Float32(), weight_shape, weight_strides},
             .output_tensor = MutableTensorView{output.data(), DataType::Float32(), output_shape, output_strides},
     };
-    const auto avx2 = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
-    for (const auto policy: {CpuFeaturePolicy{}, CpuFeaturePolicy{.disabled_features = avx2}}) {
+    const auto avx2 = CpuFeatureSet::From({CpuFeature::kAvx2});
+    const auto fma = CpuFeatureSet::From({CpuFeature::kFma});
+    for (const auto policy: {CpuFeaturePolicy{}, CpuFeaturePolicy{.disabled_features = avx2},
+                             CpuFeaturePolicy{.disabled_features = fma}}) {
         const auto kernel = PrepareLinearKernel(policy);
         ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
         const auto prepared = BuildLinearPreparedParams(*kernel, views);
@@ -591,7 +593,8 @@ TEST(CPUKernelLinear, BindsNContiguousWeightsForAvailableIsa) {
         std::memcpy(&bound, prepared->storage.data(), sizeof(bound));
         auto expected_driver = &RunLinearF32Scalar;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-        if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(avx2)) {
+        if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(
+                    CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}))) {
             expected_driver = &RunLinearF32Avx2Fma;
         }
 #endif

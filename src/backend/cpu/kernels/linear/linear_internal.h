@@ -3,7 +3,6 @@
 
 #include "aethermind/base/status.h"
 #include "aethermind/dtypes/data_type.h"
-#include "backend/cpu/kernels/gemm/gemm_internal.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -45,10 +44,16 @@ struct LinearA32W32PreparedArgs {
 /// kernel writes zero to every output element without reading input or weight.
 Status RunLinearF32Reference(const LinearA32W32KernelArgs& args) noexcept;
 
-/// @brief Portable F32 optimized driver with compatible reference fallback.
+/// @brief Runs Linear as FP32 GEMM with a logical transpose of the weight.
+///
+/// The scalar GEMM accumulates in FP32 for supported strides and uses the
+/// double-accumulation reference for zero K and other legal strides.
 Status RunLinearF32Scalar(const LinearA32W32KernelArgs& args) noexcept;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief F32 SIMD driver; eligibility is established by the descriptor.
+/// @brief Runs FP32 Linear through the AVX2/FMA GEMM driver.
+///
+/// The caller must ensure AVX2 and FMA are usable. GEMM chooses the blocked
+/// driver or fallback for the bound shape and strides.
 Status RunLinearF32Avx2Fma(const LinearA32W32KernelArgs& args) noexcept;
 #endif
 

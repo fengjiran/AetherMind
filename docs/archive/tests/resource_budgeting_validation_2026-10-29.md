@@ -1,10 +1,10 @@
 # 分阶段资源预算验证
 
 - 日期：2026-10-29
-- 范围：[08 号方案](../improvement-plan/08-kv-cache-and-attention-capability-evolution.md) 的第二步：KV/workspace 限额、activation 预检、packing 大小查询、模型与请求 payload 汇总。
+- 范围：[08 号方案](../../roadmap/08-kv-cache-and-attention-capability-evolution.md) 的第二步：KV/workspace 限额、activation 预检、packing 大小查询、模型与请求 payload 汇总。
 - 基线：`4f5c0cef` 加本轮未提交变更；本轮未暂存、未提交。
 - 环境：Linux x86_64 / WSL、GCC 14.2.0、CMake 3.28.3。Release 使用 validation-baseline；Debug 使用 build-debug；ASAN/UBSAN 使用 validation-asan-ubsan。
-- 使用方式与 scope：[资源预算指南](../guides/resource-budgeting.md)。
+- 使用方式与 scope：[资源预算指南](../../guides/resource-budgeting.md)。
 
 ## 1. 实现边界
 

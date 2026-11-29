@@ -1,23 +1,23 @@
 # 静态 KV 布局与字节规划验证
 
 - 日期：2026-10-29
-- 范围：[08 号方案](../improvement-plan/08-kv-cache-and-attention-capability-evolution.md) 的静态 KV 纯规划子项；预算限额、资源汇总和 CPU dtype 扩展不在本批范围。
+- 范围：[08 号方案](../../roadmap/08-kv-cache-and-attention-capability-evolution.md) 的静态 KV 纯规划子项；预算限额、资源汇总和 CPU dtype 扩展不在本批范围。
 - 源码基线：`1b4eecc4` 加本轮未提交变更；没有暂存或提交。开始时已有的 CMake 空白行修改保持原样。
 - 环境：Linux x86_64 / WSL、GCC 14.2.0、CMake 3.28.3。Release 使用 baseline-only 构建，Debug 和 ASAN/UBSAN 使用现有 AVX2 配置；本批未修改 kernel 或 ISA 策略。
 
 ## 1. 实现与合同
 
-- [PlanKVCacheLayout](../../include/aethermind/kv_cache/kv_cache_layout.h) 成功路径不分配内存，统一计算 padded head、token/head/layer strides，并验证两 plane 总字节可表示。
+- [PlanKVCacheLayout](../../../include/aethermind/kv_cache/kv_cache_layout.h) 成功路径不分配内存，统一计算 padded head、token/head/layer strides，并验证两 plane 总字节可表示。
 - 元素粒度采用 `alignment / gcd(alignment, element_bytes)`，复用 checked alignment；支持完整元素的行 padding，不假定 element bytes 是 2 的幂。既有 FP32/FP16/BF16 物理布局保持一致。
 - `KVCacheLayout::TotalBytes()` 复用单 plane 校验并检查乘 2 溢出，手工 layout 的合法 stride gaps 计入结果。
 - `ElementBytes()` 对未初始化、scalable 或保留 lane 编码返回 0，planner/Validate 返回 InvalidArgument，不调用会触发断言的 fixed-lane 查询。诊断 OOM 返回空消息 ResourceExhausted。
-- [KVCacheManager::Init](../../src/kv_cache/kv_cache_manager.cpp) 保持原参数接口，先释放旧 storage/reservation、保留 generation，再复用 planner 并分配 K/V；两块均成功才发布 storage。
+- [KVCacheManager::Init](../../../src/kv_cache/kv_cache_manager.cpp) 保持原参数接口，先释放旧 storage/reservation、保留 generation，再复用 planner 并分配 K/V；两块均成功才发布 storage。
 
 物理布局测试覆盖定长多 lane dtype，不构成 CPU kernel 或整模型精度支持。没有增加预算字段、Runtime 资源统计或 Paged KV。
 
 ## 2. 新增回归
 
-[规划测试](../../tests/unit/kv_cache/test_kv_cache_layout_planning.cpp) 共 13 个用例：
+[规划测试](../../../tests/unit/kv_cache/test_kv_cache_layout_planning.cpp) 共 13 个用例：
 
 - 8 组独立常量几何，覆盖 F32/F16/BF16、多个 KV heads、padding、alignment 小于元素宽度及 3/12 字节元素；检查所有 strides、plane/total bytes 和末元素 offset。
 - 零维度、非法 alignment、undefined/scalable/reserved lane；padding、token/head/layer/plane/total bytes 的溢出和可表示边界。

@@ -1,9 +1,9 @@
 # Qwen 与 MoE 模型架构支持方案
 
 - **状态**: Draft
-- **版本**: 1.3
+- **版本**: 1.4
 - **日期**: 2026-10-19
-- **最近更新**: 2026-11-17
+- **最近更新**: 2026-11-28
 - **产品边界**: [当前产品 PRD](../product.md)；本提案规划扩展模型支持范围，保留 CPU-only、单进程、单请求、同步、Token IDs I/O、静态连续 KV
 - **架构边界**: [AGENTS.md](../../AGENTS.md) §2.1
 - **关联计划**: [06 系统能力路线图](06-system-capability-evolution-roadmap.md)、[07 ExecutableModel 准备入口](07-executable-model-preparation.md)、[08 KV/Attention 演进](08-kv-cache-and-attention-capability-evolution.md)
@@ -33,11 +33,11 @@ Qwen 是模型家族，MoE 是 FFN 结构；支持 MoE 不以先支持多个 Den
 
 先验证 Qwen3 Dense 是建立数值基线、隔离 Attention 与 MoE 错误的交付选择；MoE 算子和准备链可以并行开发。部署不要求依次完成全部家族，也不要求先完成 INT8/INT4 才能证明 F32 架构正确性。
 
-按当前源码，通用加载、编译、模型准备、同步 Session、资源预算和 HF 数值对照设施已具备，建议启动 M0，并以 FP32 / O1 plain 的 Qwen3 Dense 为首个纵向交付。M2/M3 在 M0 相关接口冻结后推进；M4 仍以 M1/M2/M3 的退出证据为前置。此判断是静态实施准备度评估，当前构建与回归基线须在实现开始时验证，所有新增家族工作包仍为待实施。
+按当前源码，通用加载、编译、模型准备、同步 Session、资源预算和 HF 数值对照设施已具备，建议启动 M0。M1 以 `F32 + O1/plain` 交付 Qwen3 Dense 的首个纵向基线，M4 以 `F32 + O2/packed` 验收 tiny Qwen3 MoE。M2/M3 在 M0 冻结 MoE selector、packing 和 workspace 合同后推进，M4 汇合 M1/M2/M3 的退出证据。实现开始时先验证当前构建与回归基线。所有新增家族工作包均待实施。
 
 ### 1.2 源码基线与证据边界
 
-以下为 2026-11-17 的静态源码核对结果。本次仅更新提案，没有修改实现，也没有重新构建或运行 C++ 测试；源码、既有测试用例和历史验证记录分别说明实现与验证范围，均不作为 Qwen/MoE 已实施的证据。
+下表以 2026-11-17 的静态源码核对为基线，2026-11-28 补核 selector 与 packing。源码、现有测试和历史记录分别说明当前实现与验证范围。Qwen/MoE 的实施状态见 §4.1。
 
 | 当前事实 | 源码依据 | 必须补齐的能力 |
 |---|---|---|
@@ -49,7 +49,9 @@ Qwen 是模型家族，MoE 是 FFN 结构；支持 MoE 不以先支持多个 Den
 | `QkvLinear` 仍拒绝 bias；现有 C++ Llama 路径已有 FP32、显式 F16/BF16→FP32 转换与 W16/A32，retained-W16 可选择 F16/BF16 KV；CLI/C ABI 继续 strict FP32 | [QkvLinear](../../src/operators/ops/qkv_linear_op.cpp)、[权重策略](../../src/inference/model_execution_policy.cpp)、[Load/Prepare](../../src/inference/executable_model.cpp)、[PRD 能力边界](../product.md#14-当前能力与验证状态) | 新增 bias 合同；现有精度设施逐家族复用和验收，不能自动扩展到 Qwen/MoE |
 | 权重准入、FP32 转换和 raw storage 统计仍逐项遍历 Dense 权重；Norm 分类不含 Q/K norm | [准入](../../src/inference/model_execution_policy.cpp)、[转换](../../src/model/weight/raw_weight_fp32_conversion.cpp)、[统计](../../src/model/weight/raw_weight_storage_usage.cpp) | 扩展逻辑权重时同步覆盖新角色、Dense/MoE variant、转换 scope 与 owner 去重 |
 | RMSNorm 已支持沿最后一维归一化；Reshape 已有语义推导，尚无 CPU registered/prepared 执行路径 | [RMSNorm inference](../../src/operators/ops/rmsnorm_op.cpp)、[CPU RMSNorm](../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp)、[Reshape inference](../../src/operators/ops/reshape_op.cpp) | 复用 RMSNorm，补齐 contiguous Reshape reference 与真实执行证据 |
+| `DeriveSelectorDTypes` 要求参与推导的 activation 输入同 dtype，activation 输出也同 dtype | [推导](../../src/operators/operator_inference.cpp)、[lowering](../../src/compiler/graph_lowering.cpp)、[plan 校验](../../src/execution/execution_plan_builder.cpp) | 明确 F32 计算端口和 Int64 路由索引各自的 selector 与语义校验职责 |
 | packed lowered step 必须恰好一个 weight；请求构建在首个 weight 后停止 | [lowered validator](../../src/compiler/lowered_graph.cpp)、[request builder](../../src/compiler/weight_packing_request_builder.cpp) | 按语义端口关联多 packed artifacts |
+| `O1/plain` 禁用 packing，`O2/packed` 将每个带 weight 端口的节点标记为 packed，CPU backend 按 op 与 selector 查询单个 recipe | [preset](../../src/inference/inference_options.cpp)、[lowering](../../src/compiler/graph_lowering.cpp)、[CPU backend](../../src/backend/cpu/cpu_backend.cpp) | 明确 MoE 首版 preset，贯通逐端口 recipe 查询、尺寸规划、打包与执行绑定 |
 | `ExecutionStep` 持单个 packed artifact；workspace planner 对各 step 求和 | [plan](../../include/aethermind/execution/execution_plan.h)、[planner](../../src/runtime/workspace_planner.cpp) | 多权重 ownership 与有界 scratch 复用 |
 | `Backend::PrepareKernel` 不接收 concrete shape，CPU prepare 返回默认空 workspace；plan 构建时已计算并冻结 workspace layout | [Backend 接口](../../include/aethermind/backend/backend.h)、[CPU prepare](../../src/backend/cpu/cpu_backend.cpp)、[plan builder](../../src/execution/execution_plan_builder.cpp) | 在现有 binding specialization 中补齐 shape-dependent scratch，而非在 kernel 内分配 |
 | 已有 `PlanExecutionBindings` / `ExecutionBindingPlan` / `MaterializeExecutionBindings`：先只读规划 concrete metadata 与 activation bytes，再分配 activation 和构建 params；尚未规划 shape-dependent workspace | [接口](../../include/aethermind/execution/execution_bindings.h)、[实现](../../src/execution/execution_bindings.cpp) | 在只读规划阶段加入 scratch query/layout，将同一结果移交 prepared bindings |
@@ -149,13 +151,13 @@ Qwen3-Next 的 hybrid attention、其他 recurrent state、multimodal、encoder-
 | R1 | 统一配置规范化 | model 的 raw HF config→typed decoder/layer 描述；validator/resolver/builder 共用维度、默认值与行为规则 | §3.1 | M0 |
 | R2 | 扩展逻辑权重 | bias、Q/K norm、Dense/MoE variant、专家/shared expert；有 owner 的逻辑 slices；准入/转换/存储统计完整遍历 | §3.2 | M0、M3、相应家族适配 |
 | R3 | per-family 构图与安全 rewrite | 复用通用 Graph IR，显式表达各家族的 norm、位置编码、attention、FFN；保留 consumer/residual/binding | §3.3、§3.8、§3.9 | M1、D2–D6、M4 |
-| R4 | 算子语义与 CPU 执行 | BiasAdd、Reshape 执行、norm/activation/scaling、local attention、RouterTopK/RoutedSwiGLU 的完整 schema→Infer→kernel 链 | §3.3–3.4、§3.8 | M1、M2、A1、家族工作包 |
+| R4 | 算子语义与 CPU 执行 | BiasAdd、Reshape、norm/activation/scaling、local attention、RouterTopK/RoutedSwiGLU 的 schema→Infer→kernel 链，含路由索引的混合 dtype selector 规则 | §3.3–3.4、§3.8 | M0、M1、M2、A1、家族工作包 |
 | R5 | 多 packed weight 合同 | compiler requests、recipe、ExecutionStep、kernel context 按语义 weight port 关联真实 artifacts | §3.5 | M3 |
 | R6 | shape-dependent workspace 冷准备 | descriptor query→ExecutionBindingPlan requirements/layout→资源查询/预算→分配/materialize→PreparedExecutionBindings→context/runner | §3.6 | M3 |
 | R7 | 统一 decoder Session 协议 | token/position 的顺序、类型和输出 Argmax 合同；所有 family builder 遵守，Session 不做品牌分支 | §3.10 | M0、M1、M4 |
 | R8 | 支持矩阵与生产验收 | checkpoint/dtype/plain-packed/phase/资源/evidence 逐组合登记；完整生产入口 Prefill→多步 Decode 对照 | §3.7、§3.11、§6 | 全部工作包，部署增量归 M5 |
 
-优先冻结 R1/R2/R7 及 R5/R6 的接口边界，再推进 Dense 基线与 MoE 算子/资源链。这里的顺序不要求先完成所有模型家族或所有 dtype；也不引入通用模型 DSL、插件注册框架、第二套 Graph IR 或执行体系。
+M1 在 R1/R2/R7 的 Dense 合同就绪后推进。M0 同期冻结 R4 的混合 dtype selector 与 R5/R6 的接口边界，供 M2/M3 使用。三条工作线共用现有 Graph IR、模型准备和执行体系。
 
 ## 3. 方案与备选
 
@@ -163,7 +165,17 @@ Qwen3-Next 的 hybrid attention、其他 recurrent state、multimodal、encoder-
 
 在 `model` 内拟新增纯配置规范化 helper，返回 typed decoder/layer 描述，供 validator、resolver 和 family builder 复用；HF 原始字段仍留在 `HfModelConfig`。保持现有 `BuildModelGraph(config, weights, options)` 及默认 options 重载，不把新描述泄漏到 backend。
 
-规范化描述至少确定：`hidden_size`、Q/KV heads、有效 head_dim、各投影 bias 策略、QK norm、每层 attention/FFN 类型、RoPE、专家数 E、top-k K、专家宽度 I、`norm_topk_prob`。同一规则供配置校验、权重 shape 校验和构图使用，避免三处分别推导。
+规范化描述确定 `hidden_size`、Q/KV heads、有效 `head_dim`、各投影 bias、Q/K norm、逐层 attention/FFN、RoPE 及专家参数。validator、resolver、builder 和 inference 的 KV 配置映射使用 model 提供的同一套有效值。`HfModelConfig` 保留字段是否出现的信息，供规范化和字段级诊断使用。
+
+下表固定首版需实现并验收的 Qwen3 规则，依据 Transformers v4.57.1 的配置和模型代码。Qwen2/2.5 在 D2 增加自己的规则与用例。[Qwen3 Dense 配置](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3/configuration_qwen3.py#L147-L207) · [Qwen3 MoE 配置](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_moe/configuration_qwen3_moe.py#L161-L225) · [Qwen3 MoE 模型实现](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py#L113-L137)
+
+| 字段或行为 | Qwen3 Dense | Qwen3 MoE | 首版准入与验证 |
+|---|---|---|---|
+| `head_dim` | 缺省取 `128` | 缺省按 `H / Nq` 推导，要求整除 | 显式正整数优先。显式 `null`、`0`、负数及错误类型均拒绝。用 `H=1024, Nq=16` 验证缺省时分别得到 `128` 和 `64`，并对照投影、RoPE 与 KV geometry |
+| `attention_bias` | 缺省为 `false` | 缺省为 `false` | M1/M4 接受缺省或显式 `false`。显式 `true` 要求 Q/K/V/O bias 的完整执行合同，首版在配置阶段拒绝 |
+| attention 窗口 | `use_sliding_window` 缺省为 `false`。若 `layer_types` 缺省或为 `null`，有效窗口存在时仅从零基 `max_window_layers` 起生成滑窗层，`max_window_layers` 缺省为 `28` | `use_sliding_window` 缺省为 `false`。v4.57.1 的该家族按全局窗口选择 mask | 关闭开关时原始正窗口值可以保留。校验显式 `layer_types`。任一规范化层需要滑窗、字段冲突或值非法时给出字段级拒绝诊断 |
+| `decoder_sparse_step` / `mlp_only_layers` | 全层 Dense | `decoder_sparse_step` 缺省取 `1`，须为正整数。`mlp_only_layers` 缺省或为 `null` 时取空列表，索引从零开始 | 仅当 `E > 0`、`(layer_idx + 1) % decoder_sparse_step == 0` 且该层未在 `mlp_only_layers` 中时选 MoE。用 4 层、`step=2`、`mlp_only_layers=[1]` 验证仅 `layer_idx=3` 为 MoE |
+| `norm_topk_prob` | 不适用 | 缺省为 `false`，30B-A3B 显式为 `true` | 以布尔值解析，两条分支各自对拍 |
 
 - 扩展 `ModelArchitecture`，明确区分 Qwen2/Qwen3 Dense 和目标 MoE 家族；已有枚举值不随意重排。
 - `model_type` 识别家族；`architectures` 存在时校验其与受支持任务/家族相容，冲突给出字段级错误。复用同一识别结果，尽早在读取大权重前拒绝不支持家族。
@@ -211,11 +223,13 @@ validator/resolver 按实际层类型检查所需 tensor，不能继续要求 Mo
 
 对独立二维专家 tensor 直接保留 `RawWeightView`；对连续三维来源按 expert 切成二维 slices。每个 slice 保留原 `RawStorage` 的 shared ownership，并严格验证 offset/bytes 溢出与范围。
 
+M4 冻结官方 30B-A3B 索引使用的逐专家二维命名和切片合同，并用同表示的 tiny checkpoint 验收。fused 三维表示按固定来源和 revision 单独登记，在启用前用独立 fixture 证明与二维表示的逻辑权重及输出等价。[官方权重索引](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/model.safetensors.index.json)
+
 对 `[E, 2I, H]` fused gate/up 来源，逐 expert 切出 `[I,H]` gate 和 up。跨 expert 的 gate 区域不是一个连续 `[E,I,H]` raw tensor；当前 `RawWeightView` 没有 stride，禁止伪造连续视图。规范化结果以 slices 集合表示，backend 可直接从这些 components 打包，无需先 stack 一份完整权重。
 
 ### 3.3 Dense 路径：独立 head_dim、QK norm 与 bias
 
-有效 head_dim 为显式合法值，缺失时才按家族规则推导。令 H 为 hidden、Nq/Nkv 为 heads、D 为 head_dim，权重形状为：
+有效 `head_dim` 按 §3.1 取值。令 H 为 hidden、Nq/Nkv 为 heads、D 为有效 `head_dim`，权重形状如下。
 
 ```text
 Q:   [Nq * D, H]       K/V: [Nkv * D, H]
@@ -224,7 +238,7 @@ O:   [H, Nq * D]       Qwen3 Q/K norm scales: [D]
 
 当 D 显式提供时，不再以 `H % Nq == 0` 或 `Nq*D == H` 作为通用条件；仍验证 heads、D 为正、GQA 可整除及乘积无溢出。官方 Qwen3-0.6B 的 H=1024、Nq=16、D=128，是必须覆盖的非方阵案例。
 
-现有 `MakeKVCacheOptions` 已优先使用显式 head_dim，只有缺失表示为零时才回退到整除推导。M0 的规范化结果须让 validator、resolver、builder 与该运行配置映射保持一致；不能只放开配置检查而继续用旧的 Q/O 方阵或 KV geometry。Llama 的既有家族合同保持回归覆盖。
+现有 `MakeKVCacheOptions` 在 `head_dim == 0` 时回退到整除推导。M0 让该入口消费 §3.1 的有效值，并以同一 D 校验 Q/O 投影、K/V 投影、RoPE 与 KV geometry。对 Llama 的已有配置映射跑回归。
 
 Qwen3 的 Q/K norm 使用现有 RMSNorm 语义，图中明确表示：
 
@@ -249,16 +263,18 @@ Qwen2/2.5 的 baseline 拟新增 `BiasAdd(x[...,D], bias[D])`，端口为 activa
 
 首版 logits、routing_weights、activation 和权重为 F32，expert_ids 为 Int64。RouterTopK 在全部 E 个 logits 上进行数值稳定的 F32 softmax，选取 K 个不同专家；若 `norm_topk_prob=true`，再将选中概率除以其和。若为 false，禁止仅对选中的 logits 做 softmax，否则改变分母。
 
+M0 冻结独立于 shape inference 的 selector dtype 参与规则，由 `OperatorSchema` 声明端口是否参与推导。`expert_ids` 在两个算子中都是图内 activation，保留 `TensorSpec`、Int64 dtype 和 `[T,K]` 约束，也参加 lowering、绑定和运行时值校验。该端口跳过 selector dtype 推导。`RouterTopK` 由 logits 和 routing_weights 分别确定 F32 `act_dtype` 和 F32 `output_dtype`。`RoutedSwiGLU` 由 x 与 routing_weights 确定 F32 `act_dtype`，由 y 确定 F32 `output_dtype`，三个专家 bank 确定 F32 `weight_dtype`。lowering 和 plan 校验共用 `DeriveSelectorDTypes`，现有算子继续使用其既有参与规则。[当前 selector 推导](../../src/operators/operator_inference.cpp) · [plan 校验](../../src/execution/execution_plan_builder.cpp)
+
 ```text
 Expert_e(x) = Wdown_e * (SiLU(Wgate_e * x) ⊙ (Wup_e * x))
 y[t] = sum_j routing_weights[t,j] * Expert_e(x[t]),  e = expert_ids[t,j]
 ```
 
-冻结合同：`1 <= K <= E`；平分时以 expert ID 升序确定次序；RouterTopK 拒绝非有限 logits；RoutedSwiGLU 拒绝越界/重复 expert IDs 或非有限 routing weights。错误不得导致越界写入或 KV watermark 发布。各操作允许 T=0 的空输出，生产请求仍遵守 Session 的非空 prompt 合同。首版输出与输入不 alias，输出累加使用 F32。
+冻结 `1 <= K <= E`。RouterTopK 按概率降序输出，平分时按 expert ID 升序，非有限 logits 报错。RoutedSwiGLU 对越界或重复 expert IDs、非有限 routing weights 报错。错误不得导致越界写入或 KV watermark 发布。各算子在 `T=0` 时返回空输出。Session 接受非空 prompt。首版输出与输入独立存储，输出累加使用 F32。
 
 正常路由满足每 token K 次执行、无 token drop。HF 对拍使用无平分 case；平分及非有限值另测本地合同。`norm_topk_prob=false` 的概率和不要求为 1；true 时要求误差范围内为 1。
 
-首个目标 Qwen3-30B-A3B 的官方配置为 E=128、K=8、expert I=768、`norm_topk_prob=true`；微型 fixture 可以缩小 E/H/I，但不能只测 K=1/2 就宣称覆盖该架构。
+Qwen3-30B-A3B 的官方配置为 `E=128`、`K=8`、`I=768`、`norm_topk_prob=true`。M4 至少保留一组 `K=8` 且 `E>8` 的 tiny fixture，覆盖存在未选专家时的真实 TopK 行为。
 
 `decoder_sparse_step` 与 `mlp_only_layers` 在前端规范化为逐层 Dense/MoE variant。Qwen2 MoE 的 shared expert 后续表示为普通 FFN 与 `Sigmoid(shared_gate(x))` 的乘法/加法支路，补齐 Sigmoid 执行证据；不把该支路默认加到 Qwen3 MoE。
 
@@ -268,20 +284,24 @@ RoutedSwiGLU 是上述加权和的复合数学语义，分桶、分块、grouped
 
 保留 gate/up/down 三个真实 WeightValue，logical shape 分别为 `[E,I,H]`、`[E,I,H]`、`[E,H,I]`。新增专家 bank request 语义，由 `Backend::PackWeights` 从顺序明确的 raw components 直接构造 bank；参考布局先使用明确的 F32 expert-major 行主序格式，优化布局再由 backend 定义 tile/panel/padding。
 
+M4 通过现有 `CompilePreset::kO2Packed` 验收 F32 MoE，权重、activation 和 KV 均为 FP32。该 preset 将所有有权重的节点标为 packed，因此首版实际 plan 中的 Embedding、LM head、router Linear、Q/K Norm、混合层 Dense FFN 及融合后的有权重节点都须有可解析的 descriptor 和 recipe。`RouterTopK` 保持无权重，`RoutedSwiGLU` 消费三个 packed bank。`O2/packed` 在这里是编译 preset，reference bank 的交付证据按算子工作流的 O0/O1 和生产接入检查记录。[preset 映射](../../src/inference/inference_options.cpp) · [lowering 规则](../../src/compiler/graph_lowering.cpp)
+
 每个非空 `PackingLayout` 必须对应确定、不可变的字节格式；维度、expert offset、alignment 与大小公式写入 CPU 布局合同。不能复用旧二维 layout ID 表示新 bank，也不能把三维 bank 放宽为普通 Linear 的权重。
 
 当前单 packed weight 限制需作为一个完整工作包解除：
 
 ```text
 LoweredGraph 结构验证
-  → BuildWeightPackingRequests 枚举全部 weight 端口
-  → inference 逐端口解析 recipe
-  → backend descriptor / ResolvedKernel 的端口 recipe 合同
-  → ExecutionPlanBuilder / ExecutionStep 的按端口 artifact bindings
+  → BuildWeightPackingRequests 记录语义 weight 端口及其 source/value/binding
+  → inference 按 op、selector、端口查询 backend descriptor 声明的 recipe
+  → GetWeightPackingRequirements 按同一端口、components 和 exact recipe 查询尺寸
+  → 模型与 packed 字节限额检查 → PackWeights 按同一请求生成 artifact
+  → ExecutionPlanBuilder 按 ResolvedKernel 的端口 recipe 合同查找并校验 artifact
+  → ExecutionStep 保存端口到 artifact 的映射
   → KernelParamsBuildContext / KernelContext / prepared params
 ```
 
-关联键使用语义 input-port index，避免端口裁剪后的序号歧义；artifact identity 保留 source/value/binding/selector/exact recipe。每个 bank 独立验证 dtype、shape 和 recipe；plan 对 artifacts 持有稳定只读所有权，kernel 只借用其视图。prepared metadata 中的 span/pointer 必须借用稳定 owner，不得指向构建阶段临时 vector。
+使用 schema 的语义 input-port index 关联请求、recipe 和每步绑定。当前 backend 先按 `op_type + selector` 选 descriptor，R5 将该 descriptor 的 recipe 合同扩展为按 weight 端口查询。尺寸查询、打包和 plan 构建分别核对该端口的 exact recipe。artifact identity 保留 source/value/binding/selector/exact recipe，端口到产物的映射归消费 step。每个 bank 独立验证 dtype、shape 和 recipe。plan 保持 artifacts 的稳定只读所有权，prepared metadata 与 kernel 借用产物视图和有稳定 owner 的元数据。[当前 backend 接口](../../include/aethermind/backend/backend.h) · [CPU recipe 查询与校验](../../src/backend/cpu/cpu_backend.cpp)
 
 首版多个 bank 使用同一受支持 dtype，并验证该限制，避免单个 KernelSelector 的 weight_dtype 与实际端口冲突。逐端口不同 dtype/recipe eligibility 只有在显式合同具备后再开放。既有单权重算子作为单元素 binding 集合继续覆盖，不另设平行模型准备入口。
 
@@ -293,11 +313,13 @@ LoweredGraph 结构验证
 
 plan 步骤固定，expert_ids/counts/offsets 是执行数据。在 binding specialization 获得实际 T 后，计算对该 shape 所有合法路由分布均足够的 scratch 上界，检查 E、K 及全部字节乘积。运行时不因路由分布重新 specialize 图；T 改变时只在请求/阶段冷路径重新准备 bindings。
 
-- **Decode**：T=1，直接读取 K 个选中专家并顺序加权累加；不扫描所有专家矩阵，不构造 one-hot mask，不动态打包。
-- **Prefill**：构建总长 T*K 的索引桶与 E 组 counts/offsets，逐专家按固定块大小 C gather、FFN、scatter-add；空专家跳过。所有 token 都路由到同一组 K 个专家也是合法 case，必须分块完成。
+- **单 token** 使用同一个 `T=1` 路径覆盖 Prefill 与 Decode，直接访问 K 个选中专家并按 RouterTopK 输出顺序累加。scratch query 和执行共用该路径的尺寸规则，从 concrete T 选择，适用于同一个 `kBoth` plan。
+- **多 token Prefill** 在 `T>1` 时构建总长 T*K 的索引桶与 E 组 counts/offsets，按 expert ID 升序逐专家分块 gather、FFN、scatter-add，跳过空专家。所有 token 路由到同一组 K 个专家时仍按块执行。
 - **scratch**：包括 `O(E+T*K)` 索引、router softmax 临时空间及 `O(C*(H+I))` 分块 activation；不隐式生成 `[E,T,H]` padding 或 `[T,K,H]` 全量专家输出。Router logits `[T,E]` 与其图内 activation 另计，不能从总内存中遗漏。
 - **执行数据与参数分离**：prepared params 只缓存 geometry、有稳定 owner 的 tensor/packed 指针与 scratch 内部相对偏移，不能缓存 workspace 基址。counts/路由内容在调用时读取，不能在 cold path 对尚未计算的 logits 预先路由。
 - **容量与失败**：以所有 T*K 路由为精确容量，无 capacity-factor/first-K 丢弃策略；内存不足在准备阶段可恢复失败，运行时非法输入报告错误，不截断结果。
+
+逐专家 scatter-add 与单 token 的 TopK 顺序累加都使用 F32。以相同的输入、专家 ID 和路由权重比较多 token 分桶结果与逐 token 结果，按 O0 冻结的 `atol/rtol` 验收累加顺序引起的舍入差异。用同一 `kBoth` plan 分别验证 `T=1` Prefill 和 Decode 选中同一 MoE 路径并得到相同的该算子 scratch requirement。
 
 #### 3.6.2 shape-to-scratch query 与单一 layout 权威
 
@@ -364,11 +386,11 @@ Prefill 结束并读取输出后先清理 context/activation，再物化已规�
 
 已有 `ModelLimits`、KV `max_bytes`、Runtime workspace limit、Session request payload limit 与资源查询继续有效，精确口径复用[资源预算指南](../guides/resource-budgeting.md)。M3 必须让 shape-dependent scratch 进入同一查询、限额检查和分配路径，并补溢出、超限与 OOM 证据。`workspace.enable_workspace_manager` 仍未实现，workspace limit 也不等于进程总内存上限。
 
-payload 账本与部署内存证据分别记录：账本继续区分 owned/mapped/external backing，不能把所有 mmap 字节或元数据直接并入现有 request cap；部署报告另测 raw mmap 驻留、raw/packed 重叠、全部 activation、scratch、静态 KV、元数据和准备峰值/RSS。A3B 是激活参数规模，不能作为完整 checkpoint 或运行内存规模。先用 tiny MoE 证明正确性，再按真实机器预算决定完整模型验收；不把逐 token 按需 packing 作为内存不足的补救。
+payload 账本按现有口径统计 owned/mapped/external backing。部署报告另测 raw mmap 驻留、raw/packed 重叠、全部 activation、scratch、静态 KV、元数据和准备峰值 RSS。官方 30B-A3B 权重索引记录 `61,064,245,248` 字节。按 BF16 权重全部拓宽估算，FP32 raw 权重约 `113.74 GiB`。若按 §3.5 为 48 层各保留三组行主序 FP32 专家 bank，额外逻辑 payload 为 `48 × 128 × 3 × 768 × 2048 × 4` 字节，即 `108 GiB`。两项估算用于选择部署目标，实际 RSS 取决于 backing 驻留和准备阶段的重叠。完整模型按 §6.4 的独立门禁验收。[官方配置](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json) · [官方权重索引](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/model.safetensors.index.json)
 
 ### 3.7 dtype 与量化的独立纵向闭环
 
-首版采用 F32 activation/weights/KV 和固定版本 HF F32 oracle。小型真实 Qwen 可以使用明确记录来源的 F32 导出 checkpoint；这只能标为相应 F32 组合支持，不能宣称官方 BF16 文件已可直接运行，也不能只修改 config dtype 而不转换数据。
+M1 和 M4 使用已经存为 F32 的 checkpoint，activation、weights 和 KV 均为 F32，并用固定版本 HF F32 oracle 验收。真实 Qwen 的 F32 导出记录来源 revision、实际 tensor 转换与产物校验值。运行时 `kConvertToFp32` 当前要求 `O1/plain`，`O2/packed` 上的精度扩展与官方 BF16 checkpoint 直读归 M5 验收。[当前权重策略](../../include/aethermind/inference/executable_model.h)
 
 已有 `WeightPolicy::kConvertToFp32` 与 retained-F16/BF16 W16/A32 policy，后者在 Llama 路径只转换 Norm，KV 默认 F32、可显式选 F16/BF16。新家族复用时必须先贯通 §3.2 的完整权重遍历；现有转换、Linear 或 KV16 kernel 不证明 Q/K norm、Reshape、router 和专家链已支持相同精度。CLI/C ABI 继续 strict FP32，其他 policy 的产品开放另行验收。
 
@@ -388,6 +410,7 @@ SmolLM3 在前端将 `no_rope_layers`/interval 等字段规范化为逐层 RoPE/
 
 partial RoPE 验证 rotary dimension 与 head_dim 的关系、配对方式和未旋转维度；LongRoPE 复用已存在的算法基础，但单独对照目标版本的 short/long factors、原始上下文长度、位置与长度选择规则。不能只因解析了 LongRoPE 枚举就开放长上下文支持；通过配置、位置边界、Prefill/Decode 数值和 KV 对照后再标记对应组合。
 
+Phi-4-mini-instruct 配置显式给出 `sliding_window=262144` 和 `max_position_embeddings=131072`。Transformers v4.57.1 的 Phi3 路径据此选择滑窗 mask。令 W 为窗口长度，p 为从零开始的绝对 query 位置。当 `p < context_limit <= 131072` 时，滑窗可见 key 下界 `max(0, p - W + 1)` 始终为零。D5 在固定 revision 上验证这一等价区间，以及 Prefill、多步 Decode 和上下文上限的结果，再在该区间使用 full causal。窗口会在声明区间内截断历史的目标依赖 A1。[官方配置](https://huggingface.co/microsoft/Phi-4-mini-instruct/blob/main/config.json) · [HF Phi3 mask 选择](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/phi3/modeling_phi3.py#L348-L359) · [HF 滑窗边界](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/masking_utils.py#L66-L81)
 #### 3.8.3 Gemma：文本路径与局部注意力
 
 先锁定一个文本变体及 revision，逐项确定 norm 公式及 scale 表示、activation/GELU 变体、embedding/logit 缩放、attention scaling、QK norm 与逐层 local/global mask。只有目标版本实际启用的语义进入其图；不把 Gemma 各代差异折叠成一个品牌开关，也不以 Qwen SwiGLU 模板替代不同激活。
@@ -432,6 +455,12 @@ model 私有 input/output 构图 helper 固定顺序，各 family builder 使用
 
 在既有文档/测试能力矩阵中至少登记：家族与具体 variant、checkpoint revision/表示、activation/weight/KV dtype、plain/packed 路径及 recipe、支持 phase/shape/context 范围、实际资源限制和证据位置。状态区分待验证、明确拒绝与已验收；枚举存在、Loader 接受或 Infer 成功均不自动更新为可执行。
 
+| 拟验收组合 | 编译 preset 与精度 | 验收范围 | 状态 |
+|---|---|---|---|
+| M1 Qwen3 Dense | `O1/plain`，F32 weights/activation/KV | tiny HF 架构基线，具体真实 checkpoint 独立登记 | 待验证 |
+| M4 Qwen3 MoE | `O2/packed`，F32 weights/activation/KV | 逐专家二维来源，纯 MoE 与混合层 tiny fixtures，三个 packed bank | 待验证 |
+| M5 完整 Qwen3-30B-A3B | 按具体 checkpoint、preset 与 dtype 冻结 | 固定目标机器和上下文上限，逐组合通过 §6.4 的部署门禁 | 待选型、待验证 |
+
 “已验收”须关联可复现的 Load→Compile→Prepare→Prefill→多步 Decode 命令、commit/build、golden/fixture manifest 与误差结果。单 kernel、单层 tiny graph、完整 tiny 模型和真实 checkpoint 的证据分层记录，不互相替代；所有新增路径均检查现有 Llama 支持组合的回归。
 
 部署 dtype 依 §3.7 逐组合贯通；矩阵用于报告真值与测试缺口，不另造一个与 operator schema/kernel descriptor 相互漂移的通用 capability 注册系统。失败应在 load/compile/prepare 的相应边界给出明确诊断，不在首次 token 执行时才发现已知缺少 kernel 或 binding。
@@ -442,23 +471,23 @@ model 私有 input/output 构图 helper 固定顺序，各 family builder 使用
 
 | 工作包 | 范围与主要落点 | 前置 | 退出证据 | 状态 |
 |---|---|---|---|---|
-| M0 公共前端合同 | 配置规范化、typed layer/FFN、逻辑权重遍历与全部消费者、统一 decoder I/O；冻结多 packed 与 plan/query/materialize 接口边界 | 无额外架构能力前置；实现前记录当前 Llama 回归基线 | 家族冲突/拒绝与配置行为测试；权重角色/转换 scope/统计完整性；Llama 回归；R1/R2/R5/R6/R7 合同、PRD 规划和拟支持矩阵明确 | 可启动，待实施 |
-| M1 Qwen3 Dense 基线 | FP32/O1 plain；per-family builder、独立 head_dim、Q/K norm roles 及准入/统计、Reshape reference、图/融合与统一 I/O | M0 相关合同落地 | 真实 CpuBackend 经生产入口完成 tiny Qwen3 Prefill→多步 Decode 的逐层/logits/KV 对照，包含 Nq*D != H，I/O 无品牌分支 | 待实施 |
-| M2 MoE semantic/reference | RouterTopK、RoutedSwiGLU 的 schema/params/Infer/serde 与独立 F32 reference | M0 合同冻结；prepared 路径与 M3 汇合 | O0/O1、K=1/2/8 与不均匀路由；M3 就绪后补真实 prepared operator 对照 | 待实施，可与 M1/M3 并行 |
-| M3 专家准备与资源 | bank slices/packing、多 packed bindings、专家权重遍历；query→ExecutionBindingPlan→查询/预算→分配/materialize→prepared layout→context/runner 与窄复用 | M0 接口边界冻结 | 多端口/ownership/布局/权重统计/溢出/OOM；不同 T specialization、PlanResources 与实际分配一致；共用 plan、单权重与固定 scratch 回归 | 待实施，可与 M1/M2 并行 |
-| M4 Qwen3 MoE 集成 | MoE family builder、Dense/MoE 混合层、生产准备与 Session 集成 | M1/M2/M3 | 完整 Load→Compile→Prepare→Prefill→多步 Decode；router/experts/hidden/logits/KV 数值及零分配证据 | 待实施 |
-| M5 部署与性能 | 按新家族复用/扩展转换、W16、KV16，按需新增 A16/量化组合；优化 expert GEMV/GEMM、packing、路由与内存 | 对应 F32 集成基线；具体 checkpoint/dtype/机器预算已冻结 | O2–O4、真实模型资源与端到端基准；逐组合标记支持 | 待实施 |
+| M0 公共前端合同 | 配置规范化、typed layer/FFN、逻辑权重遍历及消费者、统一 decoder I/O，冻结 MoE 混合 dtype selector、多端口 recipe 与 plan/query/materialize 接口 | 实现前记录当前 Llama 回归基线 | 家族配置默认值及拒绝用例、权重角色及统计完整性、Llama 回归，明确 R1/R2/R4/R5/R6/R7 合同及拟支持矩阵 | 可启动，待实施 |
+| M1 Qwen3 Dense 基线 | `F32 + O1/plain`，per-family builder、独立 head_dim、Q/K norm、Reshape reference 与统一 I/O | M0 的 Dense 前端、权重和 I/O 合同落地 | 真实 CpuBackend 经生产入口完成 tiny Qwen3 Prefill→多步 Decode 的逐层/logits/KV 对照，包含 `Nq*D != H`，统一 I/O 通过 | 待实施 |
+| M2 MoE semantic/reference | RouterTopK、RoutedSwiGLU 的 schema/params/Infer/serde、混合 dtype selector 与独立 F32 reference | M0 相关合同冻结，prepared 路径与 M3 汇合 | O0/O1、K=1/2/8 与不均匀路由。M3 就绪后经最小图真实 lowering、plan 校验、绑定和执行，核对 descriptor、输出与错误传播 | 待实施，可与 M1/M3 并行 |
+| M3 专家准备与资源 | 逐专家二维 slices/packing、逐端口 recipe/size/pack/bind、专家权重遍历，贯通 workspace 的规划、预算与物化 | M0 接口边界冻结 | 多端口/ownership/布局/统计/溢出/OOM 用例，阶段 specialization、PlanResources 与实际分配一致。迁移数值观测 helper，验证单权重及固定 scratch 回归 | 待实施，可与 M1/M2 并行 |
+| M4 Qwen3 MoE 集成 | `F32 + O2/packed`，纯 MoE 与 Dense/MoE 混合层 tiny fixtures，生产准备与 Session 集成 | M1/M2/M3 | §3.5 全部含权重步骤的 descriptor/recipe 校验，§6.3 的 teacher-forcing 与闭环 Generate 对照，单 token 两阶段 scratch 与 Decode 零分配证据 | 待实施 |
+| M5 部署与性能 | 按组合复用或扩展转换、W16、KV16，按需引入 A16/量化，验证专家路径和内存优化 | 对应 F32 集成基线，锁定目标 checkpoint、精度和机器预算 | 逐组合通过真实 checkpoint 部署门禁。完整 30B-A3B 按 §6.4 独立验收，性能优化按 O2–O4 记录生产路径与端到端证据 | 待实施 |
 | D2 Qwen2/2.5 Dense | QKV bias、BiasAdd、家族默认值、builder 与 fixtures | M0；不依赖 MoE | 自身生产链端到端对照；带 bias 的优化图不丢语义 | 可并行选做 |
 | X 后续家族 | §4.3 的其他 Dense 家族、第二个 MoE 家族及 shared expert 分支 | 仅依赖所复用的具体能力 | 每个家族独立 fixture、实际支持矩阵和端到端对照 | 按需求进入 |
 
 M1 是推荐集成顺序，不阻塞 M2/M3 的独立实现；M2 的真实 prepared operator 门禁依赖 M3 资源链，不得用独立算术测试替代。M4 汇合全部生产准备与执行证据。M0–M4 不以完成 D2、Mixtral、滑窗、通用动态 shape 或量化为门禁。M5 不是先做性能再验证正确性；每项 dtype/优化都从已验证基线开始。
 
-启动时先验证最窄相关的 Llama loader/compiler/Prepare/Session、单权重 packing、资源预算与数值对照基线，并记录实际执行范围。首个可执行新组合固定为 FP32 / O1 plain；Qwen3 Dense 的 O2/packed 作为后续独立组合验收。MoE 的专家 bank 物理布局即使使用 F32 行主序，也必须经过 M3 的真实 artifacts/bindings 合同，不能用 Dense plain 路径替代。
+启动时先验证最窄相关的 Llama loader/compiler/Prepare/Session、单权重 packing、资源预算与数值对照基线，并记录实际执行范围。Qwen3 Dense 的 `O2/packed` 作为后续独立组合验收。M4 使用 `O2/packed` 的真实 artifacts/bindings 执行 F32 行主序专家 bank。
 
 ### 4.2 改动落点与审查单元
 
 1. `model/inference`：修改 HF config/parser/validator、architecture 与现有 weights/resolver；新增 model 内的完整权重遍历并迁移 source/prepared 准入、conversion 和 storage usage 消费者；拟新增 Qwen3 Dense/MoE builder 和必要的共享 normalization helper。
-2. `operators/graph`：新增 RouterTopK/RoutedSwiGLU，按需新增 BiasAdd；同步 schema、typed OpParams、Infer、serde、graph builder、binding 及相关 validator。
+2. `operators/graph` 增加 RouterTopK/RoutedSwiGLU 的 schema、typed OpParams、Infer、serde、graph builder、binding 与 validator。`compiler/execution` 复用同一混合 dtype selector 推导并覆盖真实 lowering 和 plan 校验。BiasAdd 随对应家族工作包验收。
 3. `compiler/execution/backend/inference`：将多 packed bindings 作为一条完整合同变更审查，覆盖所有 producer/consumer，保留单权重路径证据。
 4. `backend/execution/runtime/inference`：将 sizing query、ExecutionBindingPlan 的只读规划、PlanResources/预算检查、MaterializeExecutionBindings 的所有权移交、通用 planner、Session Buffer 和 context/runner 作为完整合同迁移；不增加第二资源 owner，也不引入线程池或通用异步 allocator。
 5. `tests/tools/docs`：复用现有 HF fixture、manifest/checksum、teacher-forcing 与独立 greedy 对照机制，扩展固定版本 Qwen oracle 生成及生产入口测试；算子设计、状态与机器级证据按 O0–O4 工作流归档，更新模型能力矩阵。
@@ -474,7 +503,7 @@ M1 是推荐集成顺序，不阻塞 M2/M3 的独立实现；M2 的真实 prepar
 | C1 底座兼容性 | Llama 实际 checkpoint、SmolLM2、R1-Distill-Llama；Qwen2 具备后加入 Distill-Qwen | 相应底座、RoPE 与 dtype 的生产链 | 不新增品牌枚举；实际权重、tied/untied head、logits/KV/生成验收 | 按需求进入 |
 | D3 Mistral | v0.3 无滑窗目标的 adapter/validator/builder | M0 与通用 Dense 执行基线，不依赖 MoE | 规范化窗口确为关闭、真实配置与完整推理对照 | 可并行选做 |
 | D4 SmolLM3 | 逐层 position-encoding policy 与 builder | 通用 Dense 基线、RoPE 与 KV 合同，不依赖 MoE | RoPE/NoPE 混合层、未旋转 K、Prefill/多步 Decode 对照 | 可并行选做 |
-| D5 Phi | fused 来源解析、partial/LongRoPE、具体版本策略 | 通用 Dense 基线与目标 RoPE 能力，不依赖 MoE | fused/分离来源等价，旋转维度及原始上下文边界，完整推理 | 可并行选做 |
+| D5 Phi | fused 来源解析、partial/LongRoPE、具体版本和有效窗口策略 | 通用 Dense 基线与目标 RoPE 能力。声明区间内窗口会截断历史时依赖 A1 | fused/分离来源等价，旋转维度、原始上下文边界与 §3.8.2 的窗口等价证据，完整推理 | 可并行选做 |
 | A1 local causal attention | typed window/mask、静态完整 KV 上的读取语义 | Attention/KV reference 与 08 的状态合同；不依赖 ring cache | 每 query mask、窗口边界、global/local 混合、失败不发布 | 独立能力包 |
 | D6 Gemma 文本 | 一个明确版本的 norm/activation/scaling 与构图 | 目标版本需要的 A1 及其他语义；不要求完成 D3–D5 | 逐层数值、local/global KV 及真实文本 checkpoint，视觉范围不扩展 | 条件式进入 |
 | X1 第二 MoE 家族 | Mixtral 或 OLMoE 先选一个 | M4 通用 MoE 集成基线；目标独有 norm/attention 行为 | 不同命名和 router 合同；OLMoE 另验 flat Q/K norm 与不重归一化概率 | 后续优先候选 |
@@ -488,6 +517,7 @@ M1 是推荐集成顺序，不阻塞 M2/M3 的独立实现；M2 的真实 prepar
 |---|---|
 | 只开放配置/枚举 | 可能加载成功但语义错误；支持声明绑定到 checkpoint/图/准备/执行证据 |
 | 公共合同或 ABI 变化 | OpType、OpParams、WeightBinding、kernel context 与 plan 同步修改；已有值不任意重排，序列化/公开 ABI 按仓库版本规则处理 |
+| 路由索引与 FP32 混合端口 | 用共享 selector 规则贯通 lowering 和 plan 校验，逐端口测试 Int64 IDs 的 shape、dtype 与值校验 |
 | bank slice 或 span 悬空 | 保留 RawStorage 与 artifacts ownership；metadata 堆稳定；测试构建临时对象销毁后的执行与 move 后有效性 |
 | 权重消费者仍假定 Dense | 统一遍历实际层 variant；新 norm/bias/router/expert 同步进入准入、转换、binding 和 owner 去重统计，防止错误拒绝、漏转换或漏预算 |
 | 路由数值敏感 | 精度或 tie 改变 expert 集合；比较 logits/probabilities/IDs/专家输出，平分单独验合同 |
@@ -512,9 +542,10 @@ M1 是推荐集成顺序，不阻塞 M2/M3 的独立实现；M2 的真实 prepar
 ### 6.1 配置、权重与图
 
 - [ ] model_type/architectures 相容性、缺失/null/显式非法值、未知家族和已知未支持行为有正反例；关闭滑窗与启用滑窗分别验证。
-- [ ] Qwen3 覆盖 `Nq*D != H`，Q/K norm scale 为 `[D]`，norm 在 RoPE 前；Qwen2 覆盖 config 缺省仍要求 QKV bias。
+- [ ] Qwen3 Dense/MoE 分别覆盖 `head_dim` 缺省、显式合法值、`null`、`0`、非法值，投影、RoPE 与 KV geometry 使用同一有效 D。覆盖 `Nq*D != H`、`[D]` Q/K norm scale 和 norm 在 RoPE 前的顺序。Qwen2 覆盖 config 缺省时的 QKV bias。
+- [ ] MoE 混合层 fixture 覆盖 `step > 1` 和 `mlp_only_layers` 覆盖命中层，逐层对照 Dense/MoE 选择与实际权重角色。
 - [ ] expert 数量/ID、router、各投影 shape/方向/dtype/bytes、shared expert、tied embeddings 缺失和冲突可诊断。
-- [ ] fused/独立专家来源经 slices 解析得到同一逻辑权重，跨 expert 非连续区域未伪装为 contiguous。
+- [ ] M4 用与官方索引一致的逐专家二维来源贯通 expert ID、gate/up/down 与 bank。启用 fused 表示前，单独固定来源 revision，对照逻辑权重、切片的 offset/bytes/owner、连续性和执行输出。
 - [ ] 权重遍历覆盖 Q/K norm、bias、router、全部专家与已支持的 shared expert；MoE 层不要求 Dense FFN 权重，source/prepared 准入与实际执行角色一致。
 - [ ] 对应 policy 的显式 FP32 转换覆盖全部角色/slices，Norm-only scope 包含 Q/K norm；tied/sliced/shared backing 的统计去重正确，未知 footprint 不默认为零，限额能发现新增 owned/packed payload。
 - [ ] 图优化前后计算一致；consumer、residual、层边界、bias/norm 和权重 binding 不丢失。
@@ -523,12 +554,15 @@ M1 是推荐集成顺序，不阻塞 M2/M3 的独立实现；M2 的真实 prepar
 
 - [ ] BiasAdd 与 contiguous Reshape 的合法/非法 shape、dtype、zero-size、overflow、连续性和 alias 合同覆盖。
 - [ ] RouterTopK 覆盖 K=1/2/8/E、K 非法、平分、极端有限 logits、非有限值拒绝、两类 norm_topk_prob 及概率和。
+- [ ] RouterTopK 的 Int64 输出直接连接 RoutedSwiGLU 的 Int64 输入。真实 lowering 和 plan 校验接受预期 F32 selector 与完整端口，拒绝非法的索引 dtype、shape 或 selector。prepared 生产接入验证实际 descriptor、结果和错误传播。
 - [ ] RoutedSwiGLU 覆盖空专家、集中路由、全部合法 T*K 路由、非法/重复 IDs、权重校验、F32 reference 对照。
 - [ ] 多 packed ports 的缺失/重复/错端口/错 source/错 shape/dtype/recipe 均被拒绝；已有单 packed weight 和 plain 路径回归。
+- [ ] M4 的 `O2/packed` plan 中每个带 weight 的步骤都匹配有效 descriptor 与 recipe。各 bank 在 recipe 查询、尺寸查询、模型限额检查、实际 packing 与绑定中使用同一端口身份。
 - [ ] bank 布局按精确公式检查 expert offset、padding、alignment、tail 与越界；packed/reference 输出一致。
 - [ ] scratch planner 验证可复用区的最大尺寸/对齐、非复用区不重叠、失败不部分提交；kernel 不跨返回保留 scratch。
 - [ ] 准备资源上界、OOM、乘积溢出与实际分配一致；Decode 测量边界内无 allocation/lookup/repack。
 - [ ] shape-to-scratch query 在 PlanExecutionBindings 中只读元数据，无需 activation Buffer 或路由值，对所有合法路由分布给出足够上界；不同 T 与 T=1 Decode 产生相应 requirements/layout，immutable plan 和已 resolve kernel 不变。
+- [ ] `T=1` Prefill 与 Decode 在同一 `kBoth` plan 上使用相同 MoE 路径和 scratch requirement。`T>1` 分桶结果与逐 token 执行按固定 `atol/rtol` 对照，覆盖均匀和集中路由。
 - [ ] 固定/零 scratch 的既有 kernel 走同一 prepared layout 权威；untrusted resource assertions 不能覆盖 backend 的实际需求；无回调或接口缺失不默认为 MoE 零 scratch。
 - [ ] ExecutionBindingPlan 不创建 tensor Buffer/params；materialize 消费同一 activation/workspace 规划，空/已移走/错误 plan identity 被拒绝，move 后 metadata 和 layout 借用有效。
 - [ ] PlanResources、Generate 的 workspace/request cap 与实际分配使用同一规划入口及阶段最大值公式；超限先于对应 tensor payload 分配和 KV reservation，查询不预约 KV、不读取 payload。
@@ -538,17 +572,16 @@ M1 是推荐集成顺序，不阻塞 M2/M3 的独立实现；M2 的真实 prepar
 
 ### 6.3 生产入口与数值 oracle
 
-每个拟标记支持的组合通过 `ModelLoader → ModelCompiler → ExecutableModel::Prepare → InferenceSession` 和真实 CpuBackend，不用手工拼接 bindings 的测试代替集成门禁。
+每个拟标记支持的组合使用 `ModelLoader → ModelCompiler → ExecutableModel::Prepare` 与真实 CpuBackend。沿用 Llama 数值测试的两个观测入口。[现有数值测试](../../tests/unit/inference/test_hf_fixed_trajectory.cpp)
 
-先采用可再生成 tiny HF checkpoints：Qwen3 Dense；Qwen3 MoE 的纯 MoE 与混合 Dense/MoE 层；按需追加 Qwen2/Mixtral/shared expert。固定权重、token IDs、Transformers 版本、checkpoint revision/hash、eval/attention 实现与 dtype。
+1. **Teacher-forcing** 使用生产 `ExecutionPlan` 与真实 bindings，由测试侧 `ExecutionContext` 运行固定 token 轨迹，覆盖 Prefill 与至少两个 Decode step，在 context 清理前读取中间值和 KV。M3 将既有观测 helper 的 workspace 分配迁移到 `PlanExecutionBindings` 的阶段 layout，由 `MaterializeExecutionBindings` 消费同一规划。对照 embedding、Q/K norm、RoPE、router logits、softmax 概率、选中专家与权重、单专家结果、加权合并、逐层 hidden、最终 logits 和 KV。[现有观测 helper](../../tests/unit/inference/test_hf_fixed_trajectory_helpers.h)
+2. **闭环 greedy** 通过 `InferenceSession::Generate` 读取公开 Token IDs，与独立参考生成轨迹比较，覆盖多个 prompt 长度、Prefill 和至少两个 Decode step、非零绝对位置、context 边界、新请求重复运行与失败恢复。KV watermark 的失败行为由执行路径的故障用例直接断言。
 
-复用[既有数值 fixture 合同](../../tests/fixtures/inference_numerical/README.md)的独立生成、manifest/checksum、teacher-forcing 与闭环 greedy 分离机制。当前 Llama reference environment 固定 `transformers==4.57.1` 等依赖；Qwen 生成器须单独登记相关 HF source hash、环境和所有产物身份，扩展逐层/QK norm/router/专家结果。仅复用同一依赖版本或通过 Llama 对照不更新 Qwen 支持状态。
+先生成可再生的 tiny HF fixtures，覆盖 Qwen3 Dense、纯 MoE 与混合 Dense/MoE。M4 至少有一组 `K=8`、`E>8` 且 TopK 边界可区分的路由。固定权重、token IDs、Transformers 版本与源码 hash、checkpoint revision/hash、eval/attention 实现、dtype 和全部产物身份。按 dtype、算子、模型规模冻结 `atol/rtol` 并记录 max abs/rel error。[既有数值 fixture 合同](../../tests/fixtures/inference_numerical/README.md)
 
-对比 embedding、Q/K norm、RoPE、router logits/probabilities/IDs、单专家结果、加权合并、逐层 hidden、最终 logits 与 KV。覆盖 Prefill 和至少两个 Decode step，多个 prompt 长度、非零 position、context 边界、失败后 KV 不发布及后续恢复。
+对 `K<E` 的每个对拍路由行，记录重归一化前全 E softmax 的第 K 与第 K+1 名概率差 `margin = p_K - p_(K+1)`。用该行概率比较的 `atol/rtol` 计算 `delta = max_e(atol + rtol * abs(p_e))`。`margin > 2 * delta` 的行要求 expert ID 集合完全一致，并按 ID 对照选中权重。临近边界的行记录 logits、概率、差值与 ID，平分排序由单独的本地合同测试验证。`K=E` 验证全部 expert IDs 与按 ID 对齐的权重。
 
-数值阈值按 dtype/算子/模型规模显式记录 `atol/rtol` 与 max abs/rel error，不以最终 token 碰巧相同替代数值验收。非退化 case 比较路由 ID 与 greedy token；临近平分的差异保留定位信息，不依赖其他库的平分排序作为本地合同。
-
-tiny fixture 证明架构闭环，真实小模型验证实际 checkpoint 与词表/资源行为；完整 30B 模型还需目标机器内存和执行证据。三类证据分别标注，不相互替代。
+§3.11 的支持矩阵分别记录 tiny 架构、真实小模型和完整 30B 证据。真实小模型补充实际 checkpoint、词表及资源行为，完整模型执行 §6.4 的部署门禁。
 
 ### 6.4 验证与交付规则
 
@@ -558,12 +591,18 @@ tiny fixture 证明架构闭环，真实小模型验证实际 checkpoint 与词�
 
 每个里程碑交付时更新 capability matrix 与对应设计，标明未完成的家族/dtype/资源限制。只有已完成的工作包更新实施状态；本提案全部状态目前为待实施。
 
+#### 完整 Qwen3-30B-A3B 部署门禁
+
+- [ ] 选定具体 checkpoint revision、权重表示、入口、CPU preset、权重/activation/KV dtype、目标 CPU/ISA 和可用内存预算，冻结最大 prompt 长度、请求 context 与物理 KV capacity。
+- [ ] 按 §3.6.4 和资源预算指南核对模型、packed、KV 和请求 payload 限额。记录转换或导出身份、raw/packed backing、Prepare 峰值及生成时的 RSS，验证目标机器预算内的实际加载、准备与执行。
+- [ ] 在声明的区间内通过真实 checkpoint 的 Prefill、多步 Decode、闭环 Generate 与上下文边界对照，记录数值门禁、准备时间、Prefill/Decode 性能及可复现命令。随后在 §3.11 按该组合登记支持。
+
 ### 6.5 后续家族的附加门禁
 
 - [ ] 兼容性目标按实际底座路由；SmolLM2/R1-Distill 通过不新增品牌枚举、不扩大原生架构声明。
 - [ ] Mistral 无滑窗目标与启用窗口配置分别测试；未经 A1 验收不得将后者当作 full attention 执行。
 - [ ] SmolLM3 逐层 RoPE/NoPE 解释与固定官方实现一致，绕过旋转后仍更新并正确读取 KV；混合层的 position/watermark 一致。
-- [ ] Phi fused/分离权重得到同一逻辑 Q/K/V 和 Gate/Up；slice 偏移、顺序、owner、partial rotary 尾部、LongRoPE factor/长度选择与位置边界分别对照。
+- [ ] Phi fused/分离权重得到同一逻辑 Q/K/V 和 Gate/Up，分别对照 slice 偏移、顺序、owner、partial rotary 尾部、LongRoPE factor/长度选择与位置边界。Phi-4-mini 在冻结的 context 上限证明有效窗口覆盖可见历史，并通过 Prefill 与多步 Decode 的 mask、logits 和 KV 对照。会截断历史的目标先通过 A1。
 - [ ] Gemma norm 参数化、activation、embedding/logit/attention 缩放逐项与选定版本一致，不被已有 fusion 当作 Qwen/Llama 语义改写。
 - [ ] local/global attention 在 Prefill 和多步 Decode 中覆盖窗口前/边界/边界后、非零绝对位置；不读取 causal/window 之外 token，不将 position 取模，完整静态 KV 预算不因 mask 自动缩小。
 - [ ] OLMoE 的 Q/K norm 沿投影宽度，与逐 head 归一化的错误实现可被测试区分；`norm_topk_prob=false` 的权重对齐全 E softmax 的选中概率，不强制其和为 1。
@@ -573,7 +612,7 @@ tiny fixture 证明架构闭环，真实小模型验证实际 checkpoint 与词�
 
 - [ ] R1–R8 均有唯一 owner、对应工作包和证据位置，未实施部分保持 Draft/待验证，不把文档更新当作实现。
 - [ ] validator、resolver、builder 对投影维度、缺失/非法值、逐层 norm/position/FFN 使用同一规范化规则，未新增平行默认值逻辑。
-- [ ] M0 已冻结完整逻辑权重遍历与其消费者，以及 plan/query/budget/materialize 的接口边界；已有 precision/预算设施按实际能力复用，未将本次文档更新计为实现或回归证据。
+- [ ] M0 已冻结权重遍历与各消费者、混合 dtype 端口的 selector 规则、逐端口 recipe/size/pack/bind 和 plan/query/budget/materialize 的接口边界。已有 precision/预算设施按实际能力复用。
 - [ ] 不同层节点数合法；优化前后 bias、Q/K norm、activation、consumer/residual 和 weight/state layer identity 保持。
 - [ ] 所有 family builder 的输入为 token_ids/position_ids 顺序 ABI，输出遵守 greedy Argmax 合同；非零 position 和不同 token/position 数据可暴露误绑定，Session 不按品牌切换生成逻辑。
 - [ ] kernel resolution、packing 与请求 specialization 分离；同一 kBoth 模型不因两阶段 bindings/layout 而重复加载/编译/模型准备。
@@ -585,7 +624,7 @@ tiny fixture 证明架构闭环，真实小模型验证实际 checkpoint 与词�
 以下资料用于核对模型语义与 checkpoint 表示；正式 oracle 必须在 fixture manifest 中固定版本/revision，而不是跟随 main。
 
 - [Qwen3-0.6B 官方配置](https://huggingface.co/Qwen/Qwen3-0.6B/blob/main/config.json)：独立 head_dim、Q/KV heads、tied embeddings。
-- [Qwen3-30B-A3B 官方配置](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json)：E=128、K=8、expert I=768、norm_topk_prob 与层类型字段。
+- [Qwen3-30B-A3B 官方配置](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json)和[权重索引](https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/model.safetensors.index.json)给出 E=128、K=8、I=768、路由配置、逐专家二维命名和 checkpoint payload。
 - [Qwen2.5-0.5B-Instruct 官方配置](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/blob/main/config.json)：非空 sliding_window 与关闭开关并存。
 - [Transformers v4.57.1 Qwen3](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3/modeling_qwen3.py)：Q/K norm 与 RoPE 顺序。
 - [Transformers v4.57.1 Qwen2](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen2/modeling_qwen2.py)：Q/K/V bias 与 O projection。
@@ -609,3 +648,4 @@ tiny fixture 证明架构闭环，真实小模型验证实际 checkpoint 与词�
 | 2026-10-19 | 1.1 | 补充 Mistral/Phi/SmolLM3/Gemma 与 Mixtral/OLMoE 的优先级、底座兼容目标、分支工作包和验收；保留 Qwen3 主线与当前执行边界 |
 | 2026-10-20 | 1.2 | 增加 R1–R8 工程改造追踪；明确 binding 冷路径 workspace specialization、统一 decoder I/O、per-family rewrite 与支持矩阵，调整 M2/M3 验收依赖；未修改实现 |
 | 2026-11-17 | 1.3 | 按当前源码更新 SiLU/滑窗准入、precision/预算和 HF 对照基线；补齐完整权重遍历的迁移范围；workspace query 接入 PlanExecutionBindings，统一资源查询、预算、materialize 与执行 layout；明确 M0 可启动、FP32/O1 Dense 首交付及后续门禁；仅更新提案，未修改实现或重跑 C++ 验证 |
+| 2026-11-28 | 1.4 | 冻结家族默认值、混合 dtype selector 与逐端口 packing 合同，明确 M4 F32/O2 tiny MoE 与 M5 真实 30B 证据。补齐数值观测入口、TopK 边界、单 token scratch 和 Phi 窗口验收。 |

@@ -590,56 +590,56 @@ cpu::detail::GemmArgs MakePlanArgs(int64_t m, int64_t n, int64_t k,
 }
 
 TEST(CPUKernelGemmAvx2Policy, RejectsZeroDimensionsAndNonUnitStrides) {
-    using cpu::detail::F32Avx2Layout;
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(0, 8, 8, 1, 1)).layout,
-              F32Avx2Layout::kUnsupported);
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(1, 0, 8, 1, 1)).layout,
-              F32Avx2Layout::kUnsupported);
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(1, 8, 0, 1, 1)).layout,
-              F32Avx2Layout::kUnsupported);
+    using cpu::detail::F32RhsContiguity;
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(0, 8, 8, 1, 1)).rhs_contiguity,
+              F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(1, 0, 8, 1, 1)).rhs_contiguity,
+              F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(1, 8, 0, 1, 1)).rhs_contiguity,
+              F32RhsContiguity::kUnsupported);
 
     cpu::detail::GemmArgs args = MakePlanArgs(4, 64, 128, 1, 1);
     args.lhs_k_stride = 2;
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(args).layout, F32Avx2Layout::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(args).rhs_contiguity, F32RhsContiguity::kUnsupported);
 
     args = MakePlanArgs(4, 64, 128, 1, 1);
     args.output_n_stride = 2;
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(args).layout, F32Avx2Layout::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(args).rhs_contiguity, F32RhsContiguity::kUnsupported);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsRowPairsForNarrowColumns) {
-    using cpu::detail::F32Avx2Layout;
+TEST(CPUKernelGemmAvx2Policy, SelectsRowPairFullNForNarrowColumns) {
     using cpu::detail::F32Avx2Strategy;
+    using cpu::detail::F32RhsContiguity;
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32Avx2(MakePlanArgs(9, 15, 128, 1, 1));
-    EXPECT_EQ(plan.layout, F32Avx2Layout::kRhsKContiguous);
-    EXPECT_EQ(plan.strategy, F32Avx2Strategy::kRowPairs);
+    EXPECT_EQ(plan.rhs_contiguity, F32RhsContiguity::kKContiguous);
+    EXPECT_EQ(plan.strategy, F32Avx2Strategy::kRowPairFullN);
     EXPECT_EQ(plan.m_full, 9);
     EXPECT_EQ(plan.n_full, 15);
     EXPECT_FALSE(plan.include_odd_row);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsColumnBlockedRowPairsForSmallM) {
+TEST(CPUKernelGemmAvx2Policy, SelectsRowPairNBlockedForSmallM) {
     using cpu::detail::F32Avx2Strategy;
     EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(3, 17, 128, 1, 1)).strategy,
-              F32Avx2Strategy::kColumnBlockedRowPairs);
+              F32Avx2Strategy::kRowPairNBlocked);
     EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(9, 17, 128, 1, 1)).strategy,
-              F32Avx2Strategy::kColumnBlockedRowPairs);
+              F32Avx2Strategy::kRowPairNBlocked);
 }
 
-TEST(CPUKernelGemmAvx2Policy, KeepsRowPairsForShortKOrTinyM) {
+TEST(CPUKernelGemmAvx2Policy, KeepsRowPairFullNForShortKOrTinyM) {
     using cpu::detail::F32Avx2Strategy;
     EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(8, 17, 127, 1, 1)).strategy,
-              F32Avx2Strategy::kRowPairs);
+              F32Avx2Strategy::kRowPairFullN);
     EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(2, 17, 128, 1, 1)).strategy,
-              F32Avx2Strategy::kRowPairs);
+              F32Avx2Strategy::kRowPairFullN);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsBlockedTile6AboveSmallM) {
+TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan even =
             cpu::detail::PlanF32Avx2(MakePlanArgs(10, 64, 1024, 1, 1));
-    EXPECT_EQ(even.strategy, F32Avx2Strategy::kBlockedTile6);
+    EXPECT_EQ(even.strategy, F32Avx2Strategy::kPackedPanelTile6x16);
     EXPECT_EQ(even.m_full, 10);
     EXPECT_EQ(even.n_full, 64);
     EXPECT_FALSE(even.include_odd_row);
@@ -666,24 +666,24 @@ TEST(CPUKernelGemmAvx2Policy, IncludesOddRowOnWideProjections) {
 }
 
 TEST(CPUKernelGemmAvx2Policy, SelectsNContiguousOnlyAboveGate) {
-    using cpu::detail::F32Avx2Layout;
+    using cpu::detail::F32RhsContiguity;
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32Avx2(MakePlanArgs(4, 64, 128, 7, 1));
-    EXPECT_EQ(plan.layout, F32Avx2Layout::kRhsNContiguous);
+    EXPECT_EQ(plan.rhs_contiguity, F32RhsContiguity::kNContiguous);
     EXPECT_EQ(plan.m_full, 4);
     EXPECT_EQ(plan.n_full, 64);
 
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(3, 64, 128, 7, 1)).layout,
-              F32Avx2Layout::kUnsupported);
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(4, 63, 128, 7, 1)).layout,
-              F32Avx2Layout::kUnsupported);
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(4, 64, 127, 7, 1)).layout,
-              F32Avx2Layout::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(3, 64, 128, 7, 1)).rhs_contiguity,
+              F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(4, 63, 128, 7, 1)).rhs_contiguity,
+              F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(4, 64, 127, 7, 1)).rhs_contiguity,
+              F32RhsContiguity::kUnsupported);
 }
 
 TEST(CPUKernelGemmAvx2Policy, PrefersKContiguousWhenBothStridesAreUnit) {
-    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(4, 64, 128, 1, 1)).layout,
-              cpu::detail::F32Avx2Layout::kRhsKContiguous);
+    EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(4, 64, 128, 1, 1)).rhs_contiguity,
+              cpu::detail::F32RhsContiguity::kKContiguous);
 }
 
 TEST(CPUKernelGemmAvx2Policy, SelectsPackedBConsumerAtNineRows) {

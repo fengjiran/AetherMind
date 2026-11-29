@@ -357,12 +357,12 @@ AM_NOINLINE Status RunBlockedWithRowPairTailsAvx2(const GemmArgs& args, int64_t 
 }
 
 Status RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexcept {
-    if (plan.strategy == F32Avx2Strategy::kRowPairs) {
+    if (plan.strategy == F32Avx2Strategy::kRowPairFullN) {
         RunKContiguousRowPairAvx2(args, 0, args.m, 0, args.n);
         return Status::Ok();
     }
 
-    if (plan.strategy == F32Avx2Strategy::kColumnBlockedRowPairs) {
+    if (plan.strategy == F32Avx2Strategy::kRowPairNBlocked) {
         int64_t col = 0;
         while (col < args.n) {
             const int64_t cols = std::min(kBlockedNR, args.n - col);
@@ -372,7 +372,7 @@ Status RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noe
         return Status::Ok();
     }
 
-    AM_DCHECK(plan.strategy == F32Avx2Strategy::kBlockedTile6);
+    AM_DCHECK(plan.strategy == F32Avx2Strategy::kPackedPanelTile6x16);
     return RunBlockedWithRowPairTailsAvx2<RunBlockedTile6DriverAvx2>(args, plan.m_full, plan.n_full);
 }
 
@@ -397,11 +397,11 @@ Status RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept {
     const F32Avx2Plan plan = PlanF32Avx2(args);
-    if (plan.layout == F32Avx2Layout::kRhsKContiguous) {
+    if (plan.rhs_contiguity == F32RhsContiguity::kKContiguous) {
         return RunKContiguousPlanAvx2(args, plan);
     }
 
-    if (plan.layout == F32Avx2Layout::kRhsNContiguous) {
+    if (plan.rhs_contiguity == F32RhsContiguity::kNContiguous) {
         return RunNContiguousPlanAvx2(args, plan.n_full);
     }
     return RunGemmA32W32Scalar(args);

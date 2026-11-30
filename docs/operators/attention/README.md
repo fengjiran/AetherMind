@@ -6,6 +6,8 @@ CPU-04 第二段已接入 [Decode GQA/KV 复用](attention-optimization.md)：�
 
 CPU-04 第三段已接入 [Prefill 双 query 行](attention-optimization.md)：兼容的 AVX2 Prefill 从 32 行起复用相邻行的公共 K/V 前缀，并按行处理 causal 对角。保留两遍扫描与原 FP32 归约，不增加 workspace。
 
+长 Prefill 的 FlashAttention 候选处于 O3 设计阶段。首版面向 FP32 AVX2、`head_dim=64`，以 SmolLM2-135M 的 2048-token 首 token 延迟比较分块 online softmax、现有两遍内核与双行 score 缓存。[实现与验收方案](attention-optimization.md#flashattention-长-prefill-实现方案)
+
 ## 端口与布局（P3 O0）
 
 | 端口 | dtype | 逻辑 shape / 语义 |

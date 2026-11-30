@@ -44,4 +44,94 @@
 
 比较独立 reference 与实际 resolved/prepared kernel，覆盖 GQA、causal history、tail、padded stride、fallback、非有限分类及写出前拒绝非法 binding。Production A/B 使用 SIMD-eligible Llama geometry，通过 Compile/Prepare/ExecutionPlan 和公开 Generate 比较同精度轨迹；分别记录短、长 context 和可用的缓存轮转对照。每组仅在实际机器、构建、精度和 workload 范围内判读。
 
-Decode 的生产决策与比较见 [本机证据](benchmarks/desktop-qhihogq-attention.md#cpu-04-第二段decode-gqakv-复用)。Prefill 双行验收见同一机器记录。更宽 query/key tiles、score strip 与 online softmax 由长 context profile 触发。
+Decode 的生产决策与比较见 [本机证据](benchmarks/desktop-qhihogq-attention.md#cpu-04-第二段decode-gqakv-复用)。Prefill 双行验收见同一机器记录。
+
+## FlashAttention 长 Prefill 实现方案
+
+**状态：O3 设计，待原型验证。** 首个目标是降低 SmolLM2-135M 在单核 CPU、O2/packed、FP32 下处理 2048-token prompt 的公开 `Generate(1)` 延迟。本机采样中，Attention 占 Prefill 执行时间的 75.3%，第二遍 QK 点积循环估计占整个 Prefill 的 31.3%；512-token 时后者约占 11.8%。这两个占比衡量现有路径的成本。候选实际能省下多少时间，还取决于 score 块读写、指数计算和输出累加器的重缩放。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
+
+### 分块与归约
+
+采用 FlashAttention-2 前向算法的分块 online softmax。每个 query 行保留运行最大值 `m`、指数和 `l`、未归一化的 weighted-V 向量 `u`，遍历完可见 KV 后只做一次归一化。CPU 分块与临时存储可参考 PyTorch 的 query/KV 双轴切分。首版从现有双行 AVX2 微内核起步，在目标 CPU 上实测块宽。[FlashAttention-2 论文，Algorithm 1](https://tridao.me/publications/flash2/flash2.pdf) · [PyTorch 2.8 CPU FlashAttentionKernel](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/native/cpu/FlashAttentionKernel.cpp)
+
+首个实验配置取同一 query head 的相邻两行、64 个 key、`head_dim=64`。两行共享公共前缀的 K/V 加载，各自维护归约状态。以下是单行的有限值常规路径，`j` 只遍历该行在当前块内可见的 token。
+
+```text
+for each nonempty visible KV block in token order:
+    s[j] = dot(q, k[j]) * scale                 # 每个可见分数只写入当前 score 块一次
+    if first block:
+        m = max(s)
+        l = 0
+        u[:] = 0
+    else if max(s) > m:
+        new_m = max(s)
+        alpha = expf(m - new_m)
+        l *= alpha
+        u[:] *= alpha
+        m = new_m
+    for j in visible token order:
+        p = expf(s[j] - m)
+        l += p
+        u[:] += p * v[j,:]
+output[:] = u[:] / l
+```
+
+生成 score 时同时求块内最大值。空块直接跳过，最大值持平时直接累加。双行 score 占 `2 × 64 × 4 = 512 B`，两个输出累加器占 `2 × 64 × 4 = 512 B`，另有每行标量与对齐开销。原型可使用调用内固定数组，记录实际栈占用和堆分配次数。候选沿用 FP32 点积的维度累加顺序、`expf` 和现行浮点编译选项，以便单独评估分块归约的影响。
+
+### 接入位置与 KV 边界
+
+- 在 `RunAttentionF32Avx2` 的多行 Prefill 选路处接入实验候选，复用入口已有的 ISA、dtype、stride、alias 和读窗口校验。初始范围为 FP32 Q/K/V/output、`head_dim=64`、Q/output 列连续。现有 32 行阈值属于两遍内核，候选阈值由长短 prompt 对照确定。其他形状和 Decode 使用已有分支。[AVX2 入口](../../../src/backend/cpu/kernels/attention/attention_avx2.cpp) · [双行点积](../../../src/backend/cpu/kernels/attention/attention_pair_avx2_internal.h)
+- 沿用 MHA/GQA/MQA 的 query-head 到 KV-head 映射，以本次 binding 的字节 stride 寻址。第 `i` 行只访问绝对位置区间 `[0, query_begin + i + 1)`。共享前缀以外的对角 token 只参与第二行的归约；奇数末行可复用现有单行路径。共享加载也必须遵守各行的算术可见性。[Prefill driver](../../../src/backend/cpu/kernels/attention/attention_prefill_avx2_internal.h)
+- K/V 地址仅借用到本次同步调用结束。静态布局、每层写后可读和整份 plan 成功后提交均由现有 binding 与 execution 提供。首版的实现范围是单线程 backend compute body 和对应的测试、基准。[KVCacheReadBinding](../../../include/aethermind/base/kv_cache_binding.h) · [Attention 可见性合同](README.md)
+
+### 数值与正确性验收
+
+先写标量分块候选，再接 AVX2，两者都与独立的现有 FP32 reference 比较。调参前按仓库浮点环境冻结有限值的绝对及相对误差预算，模型级核对 Prefill logits、首 token 和后续生成轨迹。Online softmax 改变块间归约顺序，应分别报告数值误差与特殊值分类。[FP32 数值合同](README.md) · [现有 SIMD 回归](../../../tests/unit/backend/cpu/kernels/test_cpu_attention_simd.cpp)
+
+| 用例 | 验收重点 |
+|---|---|
+| 跨块最大值与非有限值 | 覆盖前块全为 `-Inf` 后块有限、全程 `-Inf`、`+Inf`、NaN、点积或 weighted-V 溢出、`0 × Inf`。原型可在计算中发现非有限 score 或异常状态后，从头按原两遍语义重算受影响的行；与 reference 对拍分类，避免 `-Inf - (-Inf)` 污染后续有效块。 |
+| Causal 对角与行隔离 | 把 NaN V 放在仅第二行可见的位置，检查第一行输出；单行 Q 为 NaN 时检查同行配对的另一行。掩蔽位置跳过乘加，避免 `0 × NaN`。 |
+| 块尾、布局和事务 | 覆盖 63/64/65 个可见 key、奇数 query 行、非零 `query_begin`、padded stride 和三种 head 映射。通过真实 ExecutionPlan 检查非法 binding 写输出前失败、合法请求的 KV 提交位置与基线一致。 |
+
+### A/B/C 实验与启用决策
+
+| 版本 | 目的与资源 |
+|---|---|
+| A · 现有双行两遍 Prefill | 生产基线。先用 A/A 估计跨进程波动，本机已有的两次 2048-token 内部 Prefill 为 29.21 s 和 33.61 s；另行采集同工作负载的公开 `Generate(1)` 基线。 |
+| B · 分块 online softmax | 首个候选为 2 × 64，固定两行后比较 KV 块宽 32、64、128。用同一 selector 的 prepared kernel 筛选块宽，记录实际选路、误差、临时空间和耗时。 |
+| C · 双行完整 score 缓存 | 第一遍保留可见 score 并求全局最大值，第二遍从缓存按原顺序求指数和 weighted-V。在 2048 keys 时两行需 16 KiB。它可以检验节省第二遍 QK 后，B 的固定小 scratch 与重缩放在目标机器上的净收益。对照原型限定容量；如进入生产评估，须计入请求的 workspace 预算。 |
+
+在与基线相同的 checkpoint revision、token 序列、CPU affinity、精度和 Release 构建设置下，分别做 A/B、A/C 的独立进程交错比较。**主指标为 2048-token 公开 `Generate(1)` 延迟**。同时采集内部 Prefill、公开 `Generate(9)`、512-token 与更短 prompt、单 token Decode，并通过真实执行计划确认候选命中。计时与采样在不同进程中完成，记录预热、重复次数、进程中位数、配对差值和 raw 路径。[算子开发与优化工作流](../../guides/operator-development-workflow.md)
+
+只有在主指标收益超过同组 A/A 噪声、数值与 KV 检查通过、资源占用满足预算时，才按已覆盖形状确定生产选路。结果重叠则保留现有默认路径并记录 Needs More Data。扩展到 `head_dim=128`、KV16 或 Decode 时，分别建立该路径的数值与性能证据。
+
+## Flash-Decoding 候选方案
+
+**状态：候选，排在长 Prefill 原型之后。** 首个目标是降低 SmolLM2-135M 在长历史下生成后续 token 的延迟。本机单核 FP32 基线中，512 和 2048-token prompt 后的 8 步 Decode 分别为 29.14 和 51.65 ms/token，Attention 占 Decode 执行时间的比例从 20.6% 升至 51.3%。前节的 31.3% 是第二遍 QK 占 **Prefill** 的估计值。Decode 需要单独测量 QK 重算成本，以及多个核读取同一份 KV 时的扩展性。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
+
+### 沿可见历史分片
+
+单 token Decode 只有一行 query。Flash-Decoding 沿 KV 的 token 维度切出互不重叠的连续区间，各片并行计算局部 Attention，再合并为完整输出。首版候选沿用 FP32 AVX2、`head_dim=64` 和静态 KV；SmolLM2 的 9 个 query heads 分属 3 个 KV heads，片内可沿用同组 query heads 共享 K/V 加载的做法。[Flash-Decoding 原始方案](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) · [当前 GQA Decode 内核](../../../src/backend/cpu/kernels/attention/attention_decode_avx2_internal.h)
+
+对本次已通过校验的 Decode 调用，各片合起来恰好覆盖 `[0, query_end)`，包括本层 KVCacheUpdate 刚写好的当前 token。每片沿 binding 的实际 stride 读 K/V，每个 query head 独立保留局部最大值 `m_c`、指数和 `l_c`、未归一化的 weighted-V 向量 `u_c`。所有片结束后，按 token 区间起点升序归约。有限值路径对各非空片使用下式，空片跳过。[KV 读窗口](../../../include/aethermind/base/kv_cache_binding.h)
+
+```text
+m      = max_c(m_c)
+w_c    = expf(m_c - m)
+output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
+```
+
+每个活动的「分片、query head」组合需要 `head_dim + 2` 个 FP32 元素保存合并状态。按计划允许的最大并发分片数和同时处理的 head 数预留 scratch，并计入对齐与片内临时空间。各 worker 独占局部状态，调用线程在同步归约后写出结果。所有 worker 在 kernel 返回前结束本次访问，KV 指针的借用和整份 plan 的提交仍遵循现有 execution 合同。
+
+### 实验顺序与启用条件
+
+| 实验 | 对照和待回答的问题 |
+|---|---|
+| 单线程算法对照 | 保持相同 GQA 分组和 KV 读取范围，比较现有两遍 Decode 与单线程 online softmax。在独立 profile 进程测量第二遍 QK 的占比，并用未插桩的执行时间判断省去重算能否抵消重缩放成本。 |
+| 按 KV head 并行 | 统一 CPU 算子内线程接口可用后，让每个任务处理一个 KV head 的完整历史及其 query heads。这一对照具有 3 个独立任务，可测得无需跨片归约时的并行收益。[CPU 线程方案](../../roadmap/14-cpu-gemm-intra-op-parallelism.md) |
+| 按历史分片并行 | 使用与按 head 对照相同的 online softmax、线程预算和 affinity，改变历史长度、分片数与线程数。分别记录片内计算、派发与最终归约耗时，找到额外并行度足以覆盖开销的区间。 |
+
+**主指标为给定历史长度下的 Decode 执行延迟（ms/token）。** 对齐原基线的 512/2048-token prompt、固定 8 步生成窗口，逐步记录实际 KV 长度，并增加短历史对照。先做同组 A/A 估计噪声，再用交错的独立进程比较各候选；以真实 ExecutionPlan 核对命中路径，用公开 `Generate` 复核生成轨迹和整请求耗时。[算子验收工作流](../../guides/operator-development-workflow.md)
+
+启用前须与独立 FP32 reference 对拍，覆盖不整除的分片尾部、片间最大值变化、仅一片含非有限值，以及当前 token 恰在分片边界的情形。异常算术可对受影响的 query head 按原两遍语义重算。验证固定分片和合并顺序的可重复性、不同线程数的误差预算、逐步 KV 提交水位、Decode 稳态零堆分配及多线程 TSAN。只有长历史收益超过同组噪声且短历史回归检查通过，才按实测历史长度和线程预算确定分派阈值。

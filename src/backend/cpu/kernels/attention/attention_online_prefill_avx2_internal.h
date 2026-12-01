@@ -14,7 +14,7 @@ struct OnlinePrefillRow {
     float scores[kOnlineBlockKeys];
     __m256 numerator[kOnlineHeadDim / 8]{};
     __m256 peak{};
-    float maximum = -std::numeric_limits<float>::infinity();
+    float maximum = kNegativeInfinity;
     float denominator = 0.0F;
     bool rescaled = false;
     bool replay = false;
@@ -68,7 +68,7 @@ struct OnlinePrefillRow {
     void Finish(const float* query, float* output, float scale, const std::byte* keys,
                 const std::byte* values, size_t stride, size_t end) const noexcept {
         if (replay || (rescaled && _mm256_movemask_ps(_mm256_cmp_ps(peak, _mm256_set1_ps(kOnlineReplayLimit), _CMP_GT_OQ)))) {
-            AccumulateHead<KVElement::kF32>(query, output, kOnlineHeadDim, scale, keys, values, stride, end);
+            AccumulateHead<KVElementFormat::kF32>(query, output, kOnlineHeadDim, scale, keys, values, stride, end);
             return;
         }
         for (size_t i = 0; i < kOnlineHeadDim / 8; ++i) {
@@ -84,7 +84,7 @@ inline void AddOnlineToken(OnlinePrefillRow& row, OnlinePrefillRow* partner, siz
     const __m256 w0 = partner ? partner->Weight(slot) : _mm256_setzero_ps();
     __m256 invalid = _mm256_setzero_ps();
     for (size_t i = 0; i < kOnlineHeadDim / 8; ++i) {
-        const __m256 v = LoadEight<KVElement::kF32>(value + i * 8 * sizeof(float));
+        const __m256 v = LoadEight<KVElementFormat::kF32>(value + i * 8 * sizeof(float));
         const __m256 magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.0F), v);
         invalid = _mm256_or_ps(invalid, _mm256_cmp_ps(magnitude, _mm256_set1_ps(kOnlineReplayLimit), _CMP_NLE_UQ));
         row.Add(i, w1, v);
@@ -109,14 +109,14 @@ void AccumulateOnlinePrefillPair(const float* q0, const float* q1, float* out0, 
     for (size_t begin = 0; begin < end1;) {
         const size_t count1 = std::min(kOnlineBlockKeys, end1 - begin);
         const size_t count0 = std::min(count1, end0 - begin);
-        HeadPair block_max{-std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};
+        HeadPair block_max{kNegativeInfinity, kNegativeInfinity};
         for (size_t j = 0; j < count0; ++j) {
-            const auto dot = DotPair<KVElement::kF32>(q0, q1, keys + (begin + j) * stride, kOnlineHeadDim);
+            const auto dot = DotPair<KVElementFormat::kF32>(q0, q1, keys + (begin + j) * stride, kOnlineHeadDim);
             first.SaveScore(j, dot.first * scale, block_max.first);
             second.SaveScore(j, dot.second * scale, block_max.second);
         }
         if (count1 > count0) {
-            const float dot = Dot<KVElement::kF32>(q1, keys + end0 * stride, kOnlineHeadDim);
+            const float dot = Dot<KVElementFormat::kF32>(q1, keys + end0 * stride, kOnlineHeadDim);
             second.SaveScore(count0, dot * scale, block_max.second);
         }
         first.BeginBlock<ReplayOnRescale>(block_max.first);

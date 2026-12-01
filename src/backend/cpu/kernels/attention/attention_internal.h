@@ -95,6 +95,8 @@ Status RunAttentionF32TwoPassAvx2(const AttentionA32KernelArgs&, const KVCacheRe
 // Direct experimental compute entry. Requires validated FP32 bindings and AVX2/FMA.
 Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionF32OnlinePrefillAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
+Status RunAttentionF32OnlineDecodeAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
+Status RunAttentionF32SplitDecodeAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionKVF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionKVBF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionBF16Avx2(const AttentionA16KernelArgs&, const KVCacheReadBinding&) noexcept;

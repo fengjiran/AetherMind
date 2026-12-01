@@ -16,7 +16,7 @@ bool UseGroupedDecode(const auto& args, const KVCacheReadBinding& read) noexcept
            args.num_q_heads > args.num_kv_heads;
 }
 
-template<KVElement Element, bool A16 = false, typename Args>
+template<KVElementFormat Format, bool A16 = false, typename Args>
 Status RunGroupedDecode(const Args& args, const KVCacheReadBinding& read) noexcept {
     const size_t dims = static_cast<size_t>(args.head_dim);
     const size_t group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
@@ -31,31 +31,31 @@ Status RunGroupedDecode(const Args& args, const KVCacheReadBinding& read) noexce
                 // Reuse bounded scratch for at most two heads, independent of context.
                 float widened[2][kMaxA16HeadDim];
                 float accum[2][kMaxA16HeadDim];
-                const auto* q = args.query + head_offset * kElementBytes<Element>;
-                WidenQueryHead<Element>(q, widened[0], dims);
+                const auto* q = args.query + head_offset * kElementBytes<Format>;
+                WidenQueryHead<Format>(q, widened[0], dims);
                 if (paired) {
-                    WidenQueryHead<Element>(q + dims * kElementBytes<Element>, widened[1], dims);
-                    AccumulateHeadPair<Element>(widened[0], widened[1], accum[0], accum[1],
-                                                dims, args.scale, keys, values, storage.token_stride_bytes, read.query_end);
+                    WidenQueryHead<Format>(q + dims * kElementBytes<Format>, widened[1], dims);
+                    AccumulateHeadPair<Format>(widened[0], widened[1], accum[0], accum[1],
+                                               dims, args.scale, keys, values, storage.token_stride_bytes, read.query_end);
                 } else {
-                    AccumulateHead<Element>(widened[0], accum[0], dims, args.scale,
-                                            keys, values, storage.token_stride_bytes, read.query_end);
+                    AccumulateHead<Format>(widened[0], accum[0], dims, args.scale,
+                                           keys, values, storage.token_stride_bytes, read.query_end);
                 }
-                auto* out = args.output + head_offset * kElementBytes<Element>;
+                auto* out = args.output + head_offset * kElementBytes<Format>;
                 for (size_t h = 0; h < (paired ? 2U : 1U); ++h) {
                     for (size_t d = 0; d < dims; ++d) {
-                        StoreA16Element(out + (h * dims + d) * kElementBytes<Element>, accum[h][d], args.act_dtype);
+                        StoreA16Element(out + (h * dims + d) * kElementBytes<Format>, accum[h][d], args.act_dtype);
                     }
                 }
             } else {
                 const float* q = args.query + head_offset;
                 float* out = args.output + head_offset;
                 if (paired) {
-                    AccumulateHeadPair<Element>(q, q + dims, out, out + dims, dims, args.scale,
-                                                keys, values, storage.token_stride_bytes, read.query_end);
+                    AccumulateHeadPair<Format>(q, q + dims, out, out + dims, dims, args.scale,
+                                               keys, values, storage.token_stride_bytes, read.query_end);
                 } else {
-                    AccumulateHead<Element>(q, out, dims, args.scale,
-                                            keys, values, storage.token_stride_bytes, read.query_end);
+                    AccumulateHead<Format>(q, out, dims, args.scale,
+                                           keys, values, storage.token_stride_bytes, read.query_end);
                 }
             }
         }

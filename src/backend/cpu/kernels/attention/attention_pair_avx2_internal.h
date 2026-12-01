@@ -11,12 +11,12 @@ struct HeadPair {
     float second{};
 };
 
-template<KVElement Element>
+template<KVElementFormat Format>
 inline HeadPair DotPair(const float* q0, const float* q1, const std::byte* key, size_t dims) noexcept {
     HeadPair sum;
     size_t d = 0;
     for (; dims - d >= 8; d += 8) {
-        const __m256 k = LoadEight<Element>(key + d * kElementBytes<Element>);
+        const __m256 k = LoadEight<Format>(key + d * kElementBytes<Format>);
         float products0[8];
         float products1[8];
         _mm256_storeu_ps(products0, _mm256_mul_ps(_mm256_loadu_ps(q0 + d), k));
@@ -28,7 +28,7 @@ inline HeadPair DotPair(const float* q0, const float* q1, const std::byte* key, 
         }
     }
     for (; d < dims; ++d) {
-        const float k = LoadScalar<Element>(key + d * kElementBytes<Element>);
+        const float k = LoadScalar<Format>(key + d * kElementBytes<Format>);
         sum.first += q0[d] * k;
         sum.second += q1[d] * k;
     }
@@ -37,14 +37,13 @@ inline HeadPair DotPair(const float* q0, const float* q1, const std::byte* key, 
 
 // ExtraKeyForSecondQuery is used only for consecutive Prefill rows. The
 // caller supplies the first row's exclusive end and validates both rows.
-template<KVElement Element, bool ExtraKeyForSecondQuery = false>
+template<KVElementFormat Format, bool ExtraKeyForSecondQuery = false>
 void AccumulateHeadPair(const float* q0, const float* q1, float* out0, float* out1,
                         size_t dims, float scale, const std::byte* keys,
                         const std::byte* values, size_t token_stride, size_t key_end) noexcept {
-    constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
     HeadPair max{kNegativeInfinity, kNegativeInfinity};
     for (size_t token = 0; token < key_end; ++token) {
-        const auto dot = DotPair<Element>(q0, q1, keys + token * token_stride, dims);
+        const auto dot = DotPair<Format>(q0, q1, keys + token * token_stride, dims);
         const float logit0 = dot.first * scale;
         const float logit1 = dot.second * scale;
         if (max.first < logit0) {
@@ -57,17 +56,17 @@ void AccumulateHeadPair(const float* q0, const float* q1, float* out0, float* ou
 
     float tail_logit = 0.0F;
     if constexpr (ExtraKeyForSecondQuery) {
-        tail_logit = Dot<Element>(q1, keys + key_end * token_stride, dims) * scale;
+        tail_logit = Dot<Format>(q1, keys + key_end * token_stride, dims) * scale;
         if (max.second < tail_logit) {
             max.second = tail_logit;
         }
     }
 
-    std::fill_n(out0, dims, 0.0F);
-    std::fill_n(out1, dims, 0.0F);
+    ClearHead(out0, dims);
+    ClearHead(out1, dims);
     HeadPair denominator;
     for (size_t token = 0; token < key_end; ++token) {
-        const auto dot = DotPair<Element>(q0, q1, keys + token * token_stride, dims);
+        const auto dot = DotPair<Format>(q0, q1, keys + token * token_stride, dims);
         const float weight0 = ::expf(dot.first * scale - max.first);
         const float weight1 = ::expf(dot.second * scale - max.second);
         denominator.first += weight0;
@@ -77,12 +76,12 @@ void AccumulateHeadPair(const float* q0, const float* q1, float* out0, float* ou
         const auto* value = values + token * token_stride;
         size_t d = 0;
         for (; dims - d >= 8; d += 8) {
-            const __m256 v = LoadEight<Element>(value + d * kElementBytes<Element>);
+            const __m256 v = LoadEight<Format>(value + d * kElementBytes<Format>);
             _mm256_storeu_ps(out0 + d, _mm256_add_ps(_mm256_loadu_ps(out0 + d), _mm256_mul_ps(weights0, v)));
             _mm256_storeu_ps(out1 + d, _mm256_add_ps(_mm256_loadu_ps(out1 + d), _mm256_mul_ps(weights1, v)));
         }
         for (; d < dims; ++d) {
-            const float v = LoadScalar<Element>(value + d * kElementBytes<Element>);
+            const float v = LoadScalar<Format>(value + d * kElementBytes<Format>);
             out0[d] += weight0 * v;
             out1[d] += weight1 * v;
         }
@@ -96,11 +95,11 @@ void AccumulateHeadPair(const float* q0, const float* q1, float* out0, float* ou
         const auto* value = values + key_end * token_stride;
         size_t d = 0;
         for (; dims - d >= 8; d += 8) {
-            const __m256 v = LoadEight<Element>(value + d * kElementBytes<Element>);
+            const __m256 v = LoadEight<Format>(value + d * kElementBytes<Format>);
             _mm256_storeu_ps(out1 + d, _mm256_add_ps(_mm256_loadu_ps(out1 + d), _mm256_mul_ps(weights, v)));
         }
         for (; d < dims; ++d) {
-            out1[d] += weight * LoadScalar<Element>(value + d * kElementBytes<Element>);
+            out1[d] += weight * LoadScalar<Format>(value + d * kElementBytes<Format>);
         }
     }
 
@@ -117,14 +116,14 @@ void AccumulateHeadPair(const float* q0, const float* q1, float* out0, float* ou
     }
 }
 
-template<KVElement Element>
+template<KVElementFormat Format>
 void WidenQueryHead(const std::byte* query, float* widened, size_t dims) noexcept {
     size_t d = 0;
     for (; dims - d >= 8; d += 8) {
-        _mm256_storeu_ps(widened + d, LoadEight<Element>(query + d * kElementBytes<Element>));
+        _mm256_storeu_ps(widened + d, LoadEight<Format>(query + d * kElementBytes<Format>));
     }
     for (; d < dims; ++d) {
-        widened[d] = LoadScalar<Element>(query + d * kElementBytes<Element>);
+        widened[d] = LoadScalar<Format>(query + d * kElementBytes<Format>);
     }
 }
 

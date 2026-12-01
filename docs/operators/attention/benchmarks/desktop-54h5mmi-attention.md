@@ -40,3 +40,123 @@
 - 正确性检查覆盖两种长度的全部 timing 和 profile 报告。各自的 token 序列在公开和内部路径及跨进程间一致，每步提交水位递增 1，最终为 prompt 长度 + 8。
 - Raw 保存在 `benchmark-results/operators/attention/20261130T020002Z_292b74db_desktop-54h5mmi_long-context/`（本地 gitignored）。`run.py`、`measure.sh`、各报告的 `invocation.json` 记录完整命令，`probe.cpp`、`f32.asm`、`profile-*.csv` 和 `analyze.py` 可复核采样与归因。库 SHA-256 为 `79c3c7644c25ed42a5a84d6bed4f4aceee30576c68a7d7b41a7cee80df7c2e8b`。
 - **结论**：在本机 2048-token FP32 Prefill 上，第二遍 QK 的占比足以支持对分块 online softmax 做原型 A/B。实际净收益仍需在相同请求下验证，包括重缩放成本和数值差异。采样无法拆分计算与内存等待；此记录的性能结论限于本机、此模型和精度。
+
+## SmolLM2 首 token 与同形状 Attention 基线
+
+本组测量为 FlashAttention Prefill 候选建立 A/A 对照。环境沿用文件头，所有计时进程串行运行，固定在 WSL2 guest CPU 2。基线为 `109f7105` 加 F32 benchmark 形状补丁，实测 `libAetherMind.so` 的 SHA-256 与上一节相同。以下均为四个独立进程的中位数，括号内为进程中位数的范围。按运行顺序将第 1、2 次与第 3、4 次分成两对。A/A 差值取两次延迟之差的绝对值除以较小值；全组最大差值覆盖全部六种配对。
+
+### 模型层
+
+使用上一节同一 checkpoint revision 和输入公式，运行 `tools/run_model_benchmark.py`，参数为 `--preset o2-packed --weights convert-fp32 --activation-dtype f32 --kv-dtype f32 --max-new-tokens 1 --mode timing --warmup 1 --repetitions 1`。每个长度运行四个进程。每个记录样本先运行内部执行计划，再单独计时公开的 `InferenceSession::Generate` 调用；模型加载、权重转换、Compile 和 Prepare 单独计量。
+
+| Prompt tokens | 公开 Generate(1)（s） | 内部 Prefill execute（s） | Generate 两对 A/A 差值 | Generate 全组最大差值 |
+|---:|---:|---:|---:|---:|
+| 512 | 2.63（2.60–2.90） | 2.55（2.49–2.77） | 9.0% / 0.3% | 11.6% |
+| 2048 | 29.47（26.88–30.32） | 29.17（26.91–30.28） | 4.9% / 11.7% | 12.8% |
+
+八份模型报告均通过仓库 verifier，同长度的四份报告通过 `--noise-floor` 身份校验。两个长度下，公开与内部路径分别生成首 token 89 和 56，与前次 Generate(9) 的首 token 一致。每份报告均记录 0 步 Decode，最终 KV 提交水位等于 prompt 长度。
+
+### 算子层
+
+使用同模型的 9 Q heads、3 KV heads、head_dim 64 和连续 FP32 数据。每个形状复用一组 KV，query 从位置 0 开始。通过 CPU backend 实际 prepare 和绑定，三个形状均选中 `cpu::attention_f32_kv32_avx2`；按现有 driver，16 行走逐行分支，512 和 2048 行走双行两遍分支。每个进程先用两种交替 logit 的解析结果校验每一行、每个输出分量，再计时单层 kernel 调用。取 Google Benchmark JSON 的墙钟 `real_time`，每个进程先取三次 repetition 的中位数。
+
+| Prefill 行数 | 单层 Attention（ms） | 两对 A/A 差值 | 全组最大差值 |
+|---:|---:|---:|---:|
+| 16 | 0.0436（0.0432–0.0470） | 0.4% / 7.3% | 8.8% |
+| 512 | 36.9（36.4–50.9） | 0.2% / 36.4% | 40.1% |
+| 2048 | 617.1（597.7–628.1） | 2.8% / 4.3% | 5.1% |
+
+```bash
+taskset -c 2 build/tests/benchmark/aethermind_benchmark \
+  --benchmark_filter='^BenchmarkAttention/F32/(16/16|512/512|2048/2048)/1/3/64/3$' \
+  --benchmark_min_warmup_time=0.05 --benchmark_min_time=0.1s --benchmark_repetitions=3
+```
+
+**Accepted（现有路径基线）。** 后续候选以 2048-token 公开 Generate(1) 为主指标，交错重测 A/B 并同时复测 A/A。本组四个模型进程的最大相对差值为 12.8%；这是本次观测范围。512 行算子的四个进程中有一个中位数达 50.9 ms，保留全部样本，小幅差异需要更多配对。
+
+原始记录位于 `benchmark-results/operators/attention/20261201T014832Z_109f7105_desktop-54h5mmi_prefill-aa/`（本地 gitignored）。`measure.py` 包含完整命令；`source.patch` 和 `sha256.txt` 标识源码与二进制；模型报告、算子 JSON、`model-noise-*.json` 和 `result.json` 保留每次运行与汇总数据。
+
+## 单行 FP32 online softmax 数值校准
+
+- 基于 `109f7105` 的测试目标补丁，Release / GCC 配置同文件头。被测原型为 64 维、64-key 块的单行 FP32 计算；对照调用库内的 `RunAttentionF32Reference`。测试作用域启用最近偶数舍入和渐进下溢，原型编译参数包含 `-fno-fast-math -ffp-contract=off`。
+- 在现有 `build` 构建 `aethermind_unit_tests`，运行 `--gtest_filter='CPUAttentionOnlineSoftmax.*:CPUKernelAttention.*:CPUKernelAttentionSimd.*'`。10 个原型用例及 16 个既有 reference/SIMD 回归均通过。
+- 固定种子 17、83、219，各覆盖 1、63、64、65、127、128、129、512、2048 个可见 key。Q 和 V 在 [-1,1] 内，K 的第一个分量按块抬升。27 行均通过分块计算完成。1728 个分量的最大绝对误差为 `5.96046448e-8`，每分量绝对误差除以自身预算的最大值为 `0.003909`。
+- 初版仅按单个 V 的量级保护有限相消。2048-key 正负前缀回归的 reference 输出约为 `2.26723e-7`，初版输出为 `-1.96432e-5`，超出绝对门槛。增加对重缩放行的部分和量级检查后，该行按原顺序重算并通过同一门槛。
+- **Accepted（标量数值原型）。** 这次验证覆盖上述校准数据和特殊值用例。AVX2 的输出、真实模型的回放率和端到端延迟留待对应候选验证。
+- 原始记录位于 `benchmark-results/operators/attention/20261201T020655Z_109f7105_desktop-54h5mmi_scalar-contract/`，内含初版反例日志、最终源码补丁、编译命令及带误差指标的 GTest XML。
+
+## 双行 AVX2 online Prefill 微内核
+
+- 比较同一 Release 库内的现有 FP32 AVX2 计算入口 A 和 2 × 64 online 候选入口 B。源码为 `109f7105` 加 raw 中的工作树补丁，GCC 14.2、AVX2/FMA 可用，ISA 编译单元关闭 fast-math、FMA contraction 和 LTO。生产 descriptor 仍指向 A。两侧均经同一 descriptor 准备、绑定并验证合法调用，再直接计时计算函数。
+- 单进程固定 guest CPU 2，9 Q / 3 KV heads、dim64，完整 causal Prefill，复用同组 KV。合成输入使用交替的两种 logits，各行先经过解析校验；长行的首块已含全局最大值。16 行时 A 走逐行两遍，512 和 2048 行时走双行两遍。含重缩放和回放的模型负载需单独测量。
+- 独立进程顺序为 A/A、A→B、B→A。每进程每个形状 3 次 repetition，先取墙钟中位数；表中 A、B 各汇总两个对照进程，配对降幅按 `(A-B)/A` 算，A/A 差值以较小值为分母。
+
+| Prefill 行数 | A（ms） | B（ms） | 两对延迟降幅 | A/A 差值 |
+|---:|---:|---:|---:|---:|
+| 16 | 0.0453 | 0.0389 | 14.0% / 14.4% | 3.8% |
+| 512 | 37.52 | 26.79 | 22.6% / 34.3% | 1.1% |
+| 2048 | 631.95 | 413.75 | 35.9% / 33.1% | 0.9% |
+
+- 正确性覆盖块边界、单行 NaN/溢出回放、相消、对角 V 隔离、奇数行和 padded GQA。5 个新用例与已有 Attention 聚焦测试共 45 项通过。Linux malloc interposer 在三行 GQA 调用中记录零堆分配。双行 score 与分子数组共 1024 B，GCC `-fstack-usage` 给出的双行函数自身栈帧为 2184 B（dynamic,bounded），被调函数另计。
+- **Accepted（直接调用的微内核候选）。** 本次结果支持进入真实执行计划 A/B，公开 `Generate(1)` 的延迟和训练权重下的回放率仍待验证。
+- 原始目录为 `benchmark-results/operators/attention/20261201T063700Z_109f7105_desktop-54h5mmi_online-avx2/`。其中 `measure.py` 记录完整命令，JSON 保留全部 repetitions；另附源码补丁、编译与栈记录、二进制校验和及 GTest XML。
+
+## 真实 Prefill 分派与模型数值边界
+
+- 范围：同一 SmolLM2-135M、FP32/O2/packed 工作负载，比较默认两遍 A 与 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL=ON` 的严格分派 B。B 在后续块抬高最大值时回放受影响行；直接微内核的 `OnlineCompute` 仍代表允许重缩放的旧候选，不用其延迟代替 B。
+- 身份：源码为 `109f7105` 加工作树补丁。本机重新构建的 A/B 动态库 SHA-256 分别为 `729b3d5fdb4f8e8ff5761b17e2d69d9ed16519604eccce3dbb9d879cb1a2f9d7` 与 `07a76a0afae4676e46d8f9a65282344207ef74e9a26fc4ef2cfad0541092ece9`，与数值验证构建逐字节一致。构建均为 Release、GCC 14.2、AVX2/FMA，计时进程固定 guest CPU 2。
+- 正确性：A/B 构建各运行 `CPUAttentionOnline*.*:CPUKernelAttention*.*:KVCacheUpdateKernel.*:KVCacheUpdateKV16Transaction.*`，均 **69/69** 通过。真实 prepared 路径的 31/32/33 行边界表明 B 从 32 行命中；Decode 仍走原路径。
+- 模型数值：512 和 2048-token 各生成 9 个 token，公开 `Generate` 与内部计划一致。B 的 18 份 logits（每次 Prefill 及 8 次 Decode）与 A 逐分量、逐位一致，`changed=0`、预算违例 `0`、argmax 差异 `0`；公开与内部输入也逐位一致。最终 KV 水位为 `prompt+8`，每次 Decode 提交递增 1。
+- 回放：512-token 为 `57315 / 138240 = 41.5%`，2048-token 为 `311852 / 552960 = 56.4%`（按 Prefill 的 query-row/head 计数，Decode 不计）。旧的重缩放候选虽只回放 0.8% / 2.3%，但 512/2048-token 首步 logits 分别有 12 / 28379 个分量超出预算，故不满足模型数值门禁。
+- 资源：两种长度的 B 在 Prefill Execute 与 8 次 Decode Execute 中均为零 allocator requests；无新增 planner workspace。
+- raw：`benchmark-results/operators/attention/20261201T064735Z_109f7105_desktop-54h5mmi_online-plan/`（profile、logits、allocations、`analyze.py`）与 `benchmark-results/operators/attention/20261201T070400Z_109f7105_desktop-54h5mmi_online-e2e/`（重建身份、聚焦测试、计时）。前者 `boundary-results.json` 的 SHA-256 为 `d9dc41dd95213348bead4963d3dcafb87ca7b5be5465ec556868918bcefc22fb`。
+- **结论：Accepted（真实执行计划与模型数值候选）。** 仅覆盖本机、FP32、head_dim 64 的已测形状；端到端性能另见下节，不据此启用生产默认。
+
+### 真实 Prefill 端到端 A/B 验收
+
+- 方法：A 为默认两遍构建，B 为严格回放分派构建。每个长度按 `aa1, aa2, a1, b1, b2, a2` 运行 6 个独立进程，形成一组 A/A 和两组顺序相反的 A/B；每个进程固定 guest CPU 2，1 次预热、1 次记录，公开 `Generate(1)` 与内部 Prefill 分开计量。12 个进程均通过 runner 的源码、模型、二进制、动态库与机器身份校验，生成 token 分别为 512-token 的 `89` 和 2048-token 的 `56`。
+- 汇总保留全部样本；A、B 各取 4 个进程中位数。配对降幅为 `(A-B)/A`，负值表示 B 更慢；A/A 差值以较小值为分母。
+
+| Prompt | 指标 | A 中位数 | B 中位数 | B 相对 A | 两组配对降幅 | A/A 差值 |
+|---:|---|---:|---:|---:|---:|---:|
+| 512 | Generate(1) | 3.094 s | 3.127 s | +1.0% | -8.2% / +5.8% | 2.5% |
+| 512 | 内部 Prefill | 3.007 s | 3.357 s | +11.6% | -9.0% / -14.4% | 41.1% |
+| 2048 | Generate(1) | 32.606 s | 40.748 s | +25.0% | -24.8% / -25.1% | 20.7% |
+| 2048 | 内部 Prefill | 30.693 s | 40.219 s | +31.8% | -25.9% / -21.9% | 1.4% |
+
+- 2048-token 的 A 范围为 Generate 28.898–34.885 s、Prefill 28.845–32.805 s；B 分别为 40.654–40.842 s、39.993–40.446 s，两组 B 均落在全部 A 样本之外。公开 Generate 的 A/A 噪声仍高（20.7%），但内部 Prefill 的 A/A 仅 1.4%，且两组 A/B 方向一致，故主指标没有达到收益门禁。512-token 的公开 Generate 配对方向不一致，保留为噪声范围内的回归检查；其内部 Prefill 两组均回退。
+- 结论与微内核收益不一致的原因是当前 B 的策略：为保持模型数值合同，2048-token 有 56.4% 的 Prefill row/head 在最大值升高时回放，无法获得完整 score 缓存避免第二次 QK 的收益，同时增加 score 写入、状态检查与回放成本。
+- raw：`benchmark-results/operators/attention/20261201T070400Z_109f7105_desktop-54h5mmi_online-e2e/`。`timing.py` 记录交错顺序，`timing-results.json` 与 `summary.json` 保存全部样本和配对差，`sha256.txt` 标识产物。
+- **Rejected（当前严格回放策略的生产启用）。** 默认继续使用两遍内核，实验开关保持 OFF。C（双行完整 score 缓存）尚未实现；后续应先验证 C 能否在保留全局最大值与 token 归约顺序的同时消除回放，再决定是否进入块宽或扩展形状实验。
+
+## 双行完整 score 缓存 C
+
+- 实现：`AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 为 FP32、head_dim 64、至少 32 行的 Prefill 选择 C。每个相邻两行组合在第一遍保存完整可见 score 与全局最大值，第二遍按原 token 顺序从缓存计算 `expf`、denominator 与 weighted-V；不改变 QK 维度累加、V 累加或最终除法顺序。固定容量为 2048 keys，两行 score 共 16 KiB；超出容量或出现非有限 score 时回退既有两遍实现，奇数末行与 Decode 也保持原路径。
+- 构建与正确性：源码为 `109f7105` 加当前工作树补丁，Release / GCC 14.2 / AVX2/FMA。A（两个实验开关均 OFF）与 C（仅 cached ON）各运行 `CPUAttentionOnline*.*:CPUKernelAttention*.*:KVCacheUpdateKernel.*:KVCacheUpdateKV16Transaction.*`，均 **73/73** 通过。新增用例覆盖跨块最大值增长、63/64/65 边界、2047/2048/2049 capacity、NaN/Inf 分类、odd tail、padded GQA 和零堆分配；有限路径与两遍 AVX2 逐分量相等。
+- 资源：GCC `-fstack-usage` 给出 C 两行函数自身栈帧 **17192 B**，paired driver 另 **160 B**，均 `dynamic,bounded`；无 heap/workspace 分配。score 数组为 `2 × 2048 × 4 = 16384 B`。
+- 真实模型：512 和 2048-token 各生成 9 token，C 的 18 份 logits 与 A 逐位一致，公开与内部 token 轨迹一致，最终水位为 `prompt+8`，8 次 Decode 提交每次递增 1。Prefill 与 Decode Execute 的 allocator requests 均为 0。插桩确认 31 行走 A、32/33 行走 C；512/2048 的 Prefill 均为 30 次 C 命中、0 次回退，Decode 均为 30 次原两遍调用。
+- 直接算子对照：同一 descriptor 准备后直接调用计算入口，A/A 一对、A→B/B→A 两对，每进程每形状 3 次 repetition，固定 guest CPU 2。表中为各进程中位数再取中位数。
+
+| 行数 | A（ms） | C（ms） | 两组配对降幅 |
+|---:|---:|---:|---:|
+| 16 | 0.0492 | 0.0261 | 47.6% / 46.6% |
+| 512 | 41.04 | 25.40 | 34.5% / 40.9% |
+| 2048 | 661.51 | 378.99 | 44.8% / 41.6% |
+
+- raw：`benchmark-results/operators/attention/20261201T072900Z_109f7105_desktop-54h5mmi_cached-e2e/`。`operator-results.json`、`boundary-results.json`、profile/logits/allocations 与构建测试日志均保留；端到端计时见下节。
+
+### C 端到端 A/B 验收
+
+- 身份：A 动态库 SHA-256 为 `a579c3676db2a32aaf8a2202b4a4d9c843a12612f2c0b60641e0cb93d2b0bcef`，C 为 `24f3b55639657fd7d5561f58e30592fac2e5461cee74bb3f318b34247999a949`；A 的两个实验开关均 OFF，C 仅 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON`。源码、checkpoint、token 序列、Release 构建与 CPU 2 affinity 均一致。
+- 方法：每个长度按 `aa1, aa2, a1, b1, b2, a2` 运行 6 个独立进程，1 次预热、1 次记录，形成一组 A/A 和两组顺序相反的 A/B。12 个进程均通过 runner 身份校验，Generate(1) token 与基线一致。A、C 各取 4 个进程中位数；配对降幅为 `(A-C)/A`。
+
+| Prompt | 指标 | A 中位数 | C 中位数 | C 相对 A | 两组配对降幅 | A/A 差值 |
+|---:|---|---:|---:|---:|---:|---:|
+| 512 | Generate(1) | 3.165 s | 2.554 s | -19.3% | 18.3% / 20.3% | 19.3% |
+| 512 | 内部 Prefill | 3.146 s | 2.550 s | -19.0% | 18.2% / 13.5% | 8.0% |
+| 2048 | Generate(1) | 29.418 s | 17.677 s | **-39.9%** | **41.0% / 37.4%** | 4.3% |
+| 2048 | 内部 Prefill | 28.756 s | 17.370 s | -39.6% | 39.1% / 39.5% | 17.2% |
+
+- 2048-token 的 C 范围为 Generate 17.472–17.883 s、Prefill 17.285–17.456 s，均低于全部 A 样本；主指标两组配对收益 37.4%–41.0%，明显超过公开 Generate 的 4.3% A/A 差值。内部 Prefill 的 A/A 为 17.2%（一个 A 进程为 33.56 s），但两组 A/B 仍一致显示约 39% 收益。512-token 的公开 Generate A/A 噪声为 19.3%，配对方向一致且 C 低于全部 A 样本；内部 Prefill 的 A/A 为 8.0%。
+- Generate(9) 已完成轨迹、logits、KV 与分配验证，未单独计时；Decode 延迟不在本次 C 的优化声明内。
+- **Accepted（候选 C，本机 FP32 / head_dim 64 / 32–2048 行 Prefill）。** 结果满足端到端收益、数值、KV 与资源门禁。源码默认仍为 OFF，需显式设置 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 启用；head_dim 128、KV16、超过 2048 keys 的缓存路径与 Decode 不在本次启用范围。

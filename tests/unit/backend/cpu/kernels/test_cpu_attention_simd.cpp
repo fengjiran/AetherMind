@@ -85,7 +85,8 @@ enum class Input { kFinite,
                    kInfiniteValue,
                    kNaNQuery,
                    kMaskedDiagonalValue,
-                   kOverflowingScore };
+                   kOverflowingScore,
+                   kSharedKeyValue };
 
 void CompareWithReference(Precision p, int64_t dim, int64_t col_stride, int64_t rows,
                           size_t query_begin, Input input = Input::kFinite, int64_t group = 2,
@@ -149,6 +150,9 @@ void CompareWithReference(Precision p, int64_t dim, int64_t col_stride, int64_t 
             .visible_end = query_end,
             .query_begin = query_begin,
             .query_end = query_end};
+    if (input == Input::kSharedKeyValue) {
+        read.storage.value_data = read.storage.key_data;
+    }
     const std::array<int64_t, 2> shape{rows, width};
     const std::array query_strides{query_stride, col_stride};
     const std::array output_strides{output_stride, col_stride};
@@ -250,6 +254,12 @@ TEST(CPUKernelAttentionSimd, MatchesReferenceForPaddedCausalPrefillAndLongDecode
     for (const auto p: kPrecisions) {
         CompareWithReference(p, 17, 1, 4, 5);
         CompareWithReference(p, 128, 1, 1, 2047);
+    }
+}
+
+TEST(CPUKernelAttentionSimd, ReadOnlyKeyAndValueMayShareStorage) {
+    for (const auto p: kPrecisions) {
+        CompareWithReference(p, 17, 1, 1, 15, Input::kSharedKeyValue);
     }
 }
 

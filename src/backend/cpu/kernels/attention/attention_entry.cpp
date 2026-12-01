@@ -247,9 +247,6 @@ Status ValidateReadBinding(const AttentionA32KernelArgs& args,
     AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
                         BuildOutputFootprint(args));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
-            kKernelName, key_footprint, "key cache",
-            value_footprint, "value cache"));
-    AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
             kKernelName, output_footprint, "output",
             key_footprint, "key cache"));
     return ValidateStridedDisjoint(
@@ -385,9 +382,6 @@ Status ValidateReadBindingKV16(const AttentionA32KernelArgs& args,
                         BuildKVFootprintKV16(storage, storage.value_data, read.visible_end, "value"));
     AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
                         BuildOutputFootprint(args));
-    AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
-            kKernelName, key_footprint, "key cache",
-            value_footprint, "value cache"));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
             kKernelName, output_footprint, "output",
             key_footprint, "key cache"));
@@ -565,9 +559,6 @@ Status ValidateReadBindingA16(const AttentionA16KernelArgs& args,
                         BuildKVFootprintKV16(storage, storage.value_data, read.visible_end, "value"));
     AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
                         BuildOutputFootprintA16(args));
-    AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
-            kKernelName, key_footprint, "key cache",
-            value_footprint, "value cache"));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
             kKernelName, output_footprint, "output",
             key_footprint, "key cache"));

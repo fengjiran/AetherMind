@@ -33,12 +33,9 @@ Status RunAttentionF32Reference(const AttentionA32KernelArgs& args,
             const size_t kv_head = q_head / group_size;
             const auto head_offset = q_head * args.head_dim;
             const float* const q_head_data = q_row_data + head_offset * args.query_col_stride;
-            float* const output_head_data =
-                    output_row_data + head_offset * args.output_col_stride;
-            const auto* const key_head_data =
-                    storage.key_data + kv_head * storage.head_stride_bytes;
-            const auto* const value_head_data =
-                    storage.value_data + kv_head * storage.head_stride_bytes;
+            float* const output_head_data = output_row_data + head_offset * args.output_col_stride;
+            const auto* const key_head_data = storage.key_data + kv_head * storage.head_stride_bytes;
+            const auto* const value_head_data = storage.value_data + kv_head * storage.head_stride_bytes;
 
             float max_logit = -std::numeric_limits<float>::infinity();
             for (size_t token = 0; token < key_end; ++token) {
@@ -51,7 +48,7 @@ Status RunAttentionF32Reference(const AttentionA32KernelArgs& args,
             }
 
             for (size_t dim = 0; dim < head_dim; ++dim) {
-                output_head_data[static_cast<int64_t>(dim) * args.output_col_stride] = 0.0F;
+                output_head_data[static_cast<int64_t>(dim) * args.output_col_stride] = 0.0f;
             }
 
             float denominator = 0.0f;
@@ -60,10 +57,9 @@ Status RunAttentionF32Reference(const AttentionA32KernelArgs& args,
                         key_head_data + token * storage.token_stride_bytes);
                 const auto* const value = reinterpret_cast<const float*>(
                         value_head_data + token * storage.token_stride_bytes);
-                const float logit = DotProduct(q_head_data, args.query_col_stride,
-                                               key, args.head_dim) *
-                                    args.scale;
-                const float weight = std::exp(logit - max_logit);
+                float logit = DotProduct(q_head_data, args.query_col_stride, key, args.head_dim) *
+                              args.scale;
+                float weight = std::exp(logit - max_logit);
                 denominator += weight;
                 for (size_t dim = 0; dim < head_dim; ++dim) {
                     output_head_data[static_cast<int64_t>(dim) * args.output_col_stride] +=

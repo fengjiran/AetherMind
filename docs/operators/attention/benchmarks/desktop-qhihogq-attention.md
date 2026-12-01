@@ -94,3 +94,70 @@ F32 Generate 两个 context 的进程区间均重叠，端到端仍为 Needs Mor
 - 正确性：Release 聚焦集 **84/84**，含 31/32 行门槛、不同 Q/output 行 stride、长 KV 的有限值逐位对拍、MHA/odd tail、遮蔽的 NaN V、KV 事务和 malloc-family 计数。ASan/UBSan、禁用 F16C、禁用 AVX2 的聚焦集各 **30/30**；LSan 关闭，ISA build fixture 通过。既有 Decode 用同一配对代码的无对角尾部实例，无新增 planner workspace。
 - Raw：`benchmark-results/operators/attention/20261118T163806Z_0a18f48c_desktop-qhihogq_cpu04-prefill/`，包含两轮 prepared、长形状诊断、模型报告与短请求独立复测、编译及测试日志；本地 gitignored，无远端 retention。
 - 结论：**Accepted（本机已验证的 Prefill 双行路径）**。32 行及以上的兼容 Prefill 启用；更大分块、score strip 与 online softmax 由长 context profile 决定，保持独立验收。
+
+## Flash-Decoding 单线程实验
+
+- 对照为当前两遍 AVX2 路径，候选为 `ONLINE`（单片）和 `SPLIT`（串行计算并合并多个片）。源码为 `b4740e986d95` 加本次补丁，GCC 14.2、Release、AVX2/FMA，固定 WSL2 guest CPU 2，kernel `6.18.58.1-microsoft-standard-WSL2`。SmolLM2-135M revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`，O2/packed，BF16 源权重转换为 FP32，FP32 activation 与 KV。每个 prompt 的第 `i` 个 token 为 `2+i%997`，`Generate(9)` 固定产生一枚 Prefill token 和八次 Decode 输出。
+- `CPUFlashDecoding*.*:CPUKernelAttention*.*:CPUAttentionOnline*.*:KVCacheUpdateKernel.*:KVCacheUpdateKV16Transaction.*` 覆盖标量归约、AVX2 对拍、因果边界、padding、非有限值、事务和分配。在三份构建中各通过 77 项。GCC `-fstack-usage` 显示双 head 分片的主函数栈帧为 5,568 B，调用的片内函数另有 864 B，均为有界栈空间。
+- 模型数值诊断在真实计划内捕获每步的 49,152 个 logits。比例使用逐分量绝对误差除以 `2e-5 + 2e-4 * abs(ref)`，每组比较 393,216 个分量。两种候选的逐步输入、Argmax token、公开 Generate 轨迹、提交水位均与基线一致。每种候选在每个长度各命中 480 次 Attention（内部计划与公开 Generate 各 240 次），无回放，所有步的 allocator requests 均为零。
+
+| Prompt tokens | ONLINE 最大预算占用 | SPLIT 最大预算占用 | 超预算分量 |
+|---:|---:|---:|---:|
+| 16 | 0% | 0% | 0 |
+| 512 | 33.8% | 33.8% | 0 |
+| 2048 | 83.1% | 82.2% | 0 |
+
+- 基线 profile 只在内部 Decode `Execute` 期间采样。2048-token prompt 的 118 个 PC 样本中，26 个落在两遍 Attention 计算函数内，14 个映射到第二遍的 QK 计算调用点。512-token prompt 对应 112、6、1 个样本。由此估计第二遍 QK 占 2048-token Decode 的约 12% CPU 采样，样本量仅供诊断。
+- 单层 Decode 算子以同一个已注册 descriptor 准备并校验绑定，再分别直接计时两遍、单片和多片的计算入口。每个形状一对独立进程 A/A，每个候选各一对 A→B 和 B→A，每进程五个 repetitions，先取进程内墙钟中位数。下表取各自 A/B 进程中位数的中位数，A/A 差值以较小值为分母。输入是两种交替 score，首块含全局最大值。
+
+| 可见 keys | 两遍（µs） | ONLINE（µs） | SPLIT（µs） | 两遍 A/A 差值 | ONLINE 配对降幅 | SPLIT 配对降幅 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 5.86 | 3.64 | 3.79 | 1.3% | 37.3% / 38.2% | 36.2% / 37.1% |
+| 513 | 185.70 | 107.58 | 112.67 | 2.5% | 41.4% / 42.8% | 38.0% / 41.8% |
+| 2049 | 758.50 | 439.66 | 454.62 | 0.3% | 41.7% / 45.2% | 39.6% / 40.4% |
+| 4096，轮转 4 组 KV | 1803.59 | 1136.29 | 1169.93 | 4.9% | 38.6% / 36.1% | 36.2% / 34.0% |
+
+- 模型两遍基线由 `tools/run_model_benchmark.py` 运行并验收。每个 prompt 以两个独立进程跑 A/A，每进程 0 个完整请求预热、1 次记录。Decode 取进程内八步 `Executor::Execute` 的墙钟中位数，按 `kv_after` 保留每一步的可见长度。公开 `Generate(9)` 计入整个请求，不含模型准备。
+
+| Prompt tokens | 两个进程的 Decode（ms/token） | Decode A/A 差值 | 两个进程的 Generate(9)（s） |
+|---:|---:|---:|---:|
+| 16 | 28.10 / 27.81 | 1.0% | 0.321 / 0.315 |
+| 512 | 35.39 / 33.11 | 6.9% | 3.673 / 3.787 |
+| 2048 | 52.71 / 52.48 | 0.4% | 34.441 / 33.648 |
+
+- Raw：`benchmark-results/operators/attention/20261201T151240Z_b4740e98_desktop-qhihogq_flash-decoding/`，包括构建与测试命令、二进制和模型 SHA-256、测量脚本、原始 logits、选路与模型报告、PC 采样及汇总。
+- 结论：**Accepted（单线程模型数值与算子级性能实验）**。局部计算缩短，但候选仍需真实模型配对计时和更广的数值校准，构建默认 `OFF`。
+
+## Flash-Decoding 真实模型单线程 A/B
+
+- 使用上一轮的 SmolLM2-135M 固定 revision、FP32/O2 packed、确定性 token 序列与三个 Release 动态库。计时使用同一 `aethermind_model_benchmark`，GCC 14.2、`-O3 -DNDEBUG`、AVX2/FMA、WSL2 guest CPU 2。两个 Prefill 实验选项均为 `OFF`。各进程均通过 runner 的二进制、模型、源码和机器身份校验。
+- 每个 prompt 先以两个 `OFF` 进程测 A/A，再对 `ONLINE` 和 `SPLIT` 各做一对 A→B 与 B→A。每进程 0 次完整请求预热、1 次记录。主指标为每进程八步 Decode `Executor::Execute` 的墙钟中位数。表中的延迟取该候选两组配对进程的中位数。配对降幅为 `(OFF−候选)/OFF`，正值表示延迟缩短。`Generate(9)` 测量完整请求，源码与库的 SHA-256、全部进程和逐步数据均保存在原始产物中。
+
+| Prompt | 候选 | Decode OFF → 候选（ms/token） | Decode 配对降幅 | Decode A/A 差值 | 公开 Generate(9) 配对降幅 |
+|---:|:---|---:|---:|---:|---:|
+| 16 | ONLINE | 27.54 → 26.39 | 0.7% / 7.6% | 3.7% | −0.5% / −14.3% |
+| 16 | SPLIT | 27.46 → 27.10 | 0.7% / 1.9% | 3.7% | 1.5% / 3.0% |
+| 512 | ONLINE | 32.58 → 33.19 | −10.9% / 7.2% | 1.8% | −3.7% / −1.0% |
+| 512 | SPLIT | 32.54 → 30.06 | 6.6% / 8.5% | 1.8% | 2.4% / −2.7% |
+| 2048 | ONLINE | 51.63 → 41.98 | 18.2% / 19.2% | 2.4% | −0.9% / −2.2% |
+| 2048 | SPLIT | 51.32 → 40.83 | 18.8% / 22.0% | 2.4% | −0.4% / −0.2% |
+
+- 2048-token 的六个 `OFF` 进程间最大 Decode 差值为 4.1%。四组配对的八步累计 Decode 耗时均下降 17.9%–20.7%，公开 `Generate(9)` 的耗时均略升。同组内部 Prefill 耗时上升 0.3%–1.9%，Prefill 占整请求的大部分时间。
+- 512-token 首轮有一个 `SPLIT` 进程的最后一步耗时 87 ms，其余七步为 29–34 ms。保留该样本，再重复整组 A/A 与 A/B。补测的 Decode 中位数降幅为 `ONLINE` 3.1% / 9.4%，`SPLIT` 8.3% / 10.2%。补测 A/A 差值为 3.4%，六个 `OFF` 进程间最大差值为 10.0%。`SPLIT` 四组配对的 Decode 中位数均下降，`ONLINE` 的降幅跨进程不稳定。公开 `Generate(9)` 的配对差值方向不一致。
+- 16-token 为核对首轮 `ONLINE` 的 14.3% 公开请求耗时升幅，额外采集一组 A/A 和两组 `ONLINE` 配对。补测的公开 `Generate(9)` 分别慢 1.8%、快 2.5%，首轮升幅未复现。
+- 共 46 份独立进程报告。每个 prompt 长度下，各进程的逐步输入、生成序列和 KV 提交轨迹一致，最终水位为 `prompt_len + 8`。原始产物保存在 `benchmark-results/operators/attention/20261201T153229Z_b4740e98_desktop-qhihogq_flash-decoding-model-ab/`，包含采集和分析脚本、报告、逐步延迟、比较结果和校验和。
+- **结论**。两种候选在本机 2048-token 单线程 Decode 上均超过同组 `OFF` 进程波动。更短历史的启用范围以及公开 `Generate(9)` 的收益均为 **Needs More Data**。
+
+## AVX2 浮点 helper 隔离与 Decode 相消回归
+
+- 使用 `b4740e986d95` 加工作树补丁。修复前的 Release 库上，三项有限值相消回归和 K/V 同址回归均失败。修复后 Attention、Flash-Decoding 和 KV 事务聚焦集 **81/81** 通过。GCC Debug 的两个 Attention AVX2 对象均未生成此前冲突的浮点 `std::max`、`std::isfinite` 定义。最终共享库中的这两个定义使用 SSE 指令。
+- 复用上一节的 SmolLM2-135M、FP32/O2 packed 与 WSL2 guest CPU 2。512 和 2048-token prompt 每个候选各对拍八步 Decode 的 393,216 个 logits，均无超预算分量。逐步输入、生成 token 和 KV 水位一致，Decode 执行区间的 allocator requests 均为零。
+
+| Prompt tokens | ONLINE 最大预算占用 / 回放 | SPLIT 最大预算占用 / 回放 |
+|---:|---:|---:|
+| 512 | 21.6% / 50.6% | 34.3% / 97.5% |
+| 2048 | 64.1% / 57.5% | 75.4% / 98.2% |
+
+- 回放比例按每次诊断的 4,320 个行/head 计算，包含内部执行计划与公开 Generate。GCC `-fstack-usage` 测得 `SPLIT` 双 head 合并函数的有界栈帧为 9,952 B，调用的片内函数另有 864 B。
+- 用同一 Release 算子基准测修复前后，每种形状一组独立进程 A/A 和两组反向 A/B，每进程五次 repetitions。2049 个可见 key 的合成输入上，修复后 `ONLINE` 计时中位数由 437.67 增至 466.93 µs，两组上升 8.2% / 5.3%，A/A 差值为 2.7%。`SPLIT` 由 428.34 增至 478.85 µs，两组上升 14.0% / 9.7%，A/A 为 0.7%。默认两遍路径两组变化为 −0.7% / +0.6%。
+- **结论**。已识别的正确性回归通过。上一节的真实模型延迟数据对应修复前实现。高回放率下的真实模型延迟为 **Needs More Data**。原始产物见 `benchmark-results/operators/attention/20261201T165546Z_b4740e98_desktop-qhihogq_attention-review-fixes/`。

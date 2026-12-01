@@ -8,6 +8,8 @@ CPU-04 第三段已接入 [Prefill 双 query 行](attention-optimization.md)：�
 
 长 Prefill 的 FP32 FlashAttention 候选中，B（严格回放 online softmax）因端到端回退被拒绝；C（双行完整 score 缓存）已通过真实执行计划、模型数值与 A/B 验收，在本机 FP32、head_dim 64、32–2048 行 Prefill 上使 2048-token 公开 Generate 快 37.4%–41.0%。C 默认 OFF，显式设置 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 启用；其他形状保持原路径。[实现方案](attention-optimization.md#flashattention-长-prefill-实现方案) · [C 验收记录](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
 
+Flash-Decoding 已有单线程 `ONLINE` 和 `SPLIT` 实验入口，默认 `OFF`。FP32 SmolLM2-135M 的 512 和 2048-token prompt 均完成逐步 logits、生成轨迹与 KV 水位对照。[单线程实现](attention-optimization.md#单线程实验实现) · [本机证据](benchmarks/desktop-qhihogq-attention.md#flash-decoding-单线程实验)
+
 ## 端口与布局（P3 O0）
 
 | 端口 | dtype | 逻辑 shape / 语义 |

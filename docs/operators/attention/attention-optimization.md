@@ -116,7 +116,7 @@ output[:] = u[:] / l
 
 ## Flash-Decoding 候选方案
 
-**状态：候选，排在长 Prefill 原型之后。** 首个目标是降低 SmolLM2-135M 在长历史下生成后续 token 的延迟。本机单核 FP32 基线中，512 和 2048-token prompt 后的 8 步 Decode 分别为 29.14 和 51.65 ms/token，Attention 占 Decode 执行时间的比例从 20.6% 升至 51.3%。前节的 31.3% 是第二遍 QK 占 **Prefill** 的估计值。Decode 需要单独测量 QK 重算成本，以及多个核读取同一份 KV 时的扩展性。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
+**状态：单线程实验。** 首个目标是降低 SmolLM2-135M 在长历史下生成后续 token 的延迟。此前单核 FP32 基线中，512 和 2048-token prompt 后的 8 步 Decode 分别为 29.14 和 51.65 ms/token，Attention 占 Decode 执行时间的比例从 20.6% 升至 51.3%。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
 
 ### 沿可见历史分片
 
@@ -131,6 +131,14 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 ```
 
 每个活动的「分片、query head」组合需要 `head_dim + 2` 个 FP32 元素保存合并状态。按计划允许的最大并发分片数和同时处理的 head 数预留 scratch，并计入对齐与片内临时空间。各 worker 独占局部状态，调用线程在同步归约后写出结果。所有 worker 在 kernel 返回前结束本次访问，KV 指针的借用和整份 plan 的提交仍遵循现有 execution 合同。
+
+### 单线程实验实现
+
+`AETHERMIND_EXPERIMENTAL_FLASH_DECODING` 默认 `OFF`，`ONLINE` 归约一个分片，`SPLIT` 依次计算并合并多个分片。入口沿用 GQA Decode 的约束，并要求 FP32 Q/KV/output、AVX2/FMA、`head_dim=64` 和连续 Q/output 列。实验继承现有 GQA 路径的 16-key 下限。片内每块 64 keys，`SPLIT` 以 256 keys 为目标片宽，并在更长历史里增大片宽以将分片数限制在 8 个。每次只为一个 query head 或一个同组 head 对保留局部状态，所有临时存储为固定栈空间。
+
+每个 query head 遇到非有限 score 时，按既有两遍语义重算。过大或非有限 V 触发读取该 V 的 query heads 重算。每片另记录未归一化分量的绝对峰值，包含重缩放前的峰值。发生重缩放或合并多片时，检查片内和片间的峰值。若某分量的峰值同时大于最终分子绝对值及 `1e-5 / epsilon(float) × denominator / key_end`，回放该 head。此经验门槛覆盖块间最大值变化、跨片相消与权重集中三类回归。
+
+有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 SmolLM2 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行所配置的路径。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_flash_decode_avx2_internal.h) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
 
 ### 实验顺序与启用条件
 

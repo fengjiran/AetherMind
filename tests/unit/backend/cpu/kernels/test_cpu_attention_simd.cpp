@@ -263,6 +263,16 @@ TEST(CPUKernelAttentionSimd, PrefillPairUsesItsOwnCausalDiagonalWithOddRowTail) 
     }
 }
 
+TEST(CPUKernelAttentionSimd, Dim64PrefillValidatesBindingsBeforeWriting) {
+    for (int64_t rows: {31, 32, 33}) {
+        for (const auto p: kPrecisions) {
+            CompareWithReference(p, 64, 1, rows, 63, Input::kMaskedDiagonalValue, 3, 2);
+        }
+        CompareWithReference(kPrecisions.front(), 64, 2, rows, 63, Input::kFinite, 1, 1);
+    }
+    CompareWithReference(kPrecisions.front(), 64, 1, 65, 0, Input::kFinite, 3, 1);
+}
+
 TEST(CPUKernelAttentionSimd, DecodeGroupPairsAndOddTailDoNotCrossKvHeads) {
     for (const auto p: kPrecisions) {
         CompareWithReference(p, 65, 1, 1, 255, Input::kFinite, 3, 2);

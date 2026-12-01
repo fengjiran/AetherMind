@@ -9,7 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <span>
 #include <utility>
@@ -112,13 +114,13 @@ StatusOr<LoweredGraph> BuildKVCacheUpdateGraph(int64_t sequence_length,
     return std::move(builder).Build();
 }
 
-Runtime MakeRuntime(uint32_t layer_count) {
+Runtime MakeRuntime(uint32_t layer_count, uint32_t head_dim = 2, uint32_t capacity = 8) {
     RuntimeOptions options;
     options.kv_cache.enable_manager = true;
     options.kv_cache.num_layers = layer_count;
     options.kv_cache.num_kv_heads = 2;
-    options.kv_cache.max_tokens = 8;
-    options.kv_cache.head_dim = 2;
+    options.kv_cache.max_tokens = capacity;
+    options.kv_cache.head_dim = head_dim;
     options.kv_cache.kv_dtype = DataType::Float32();
     options.kv_cache.alignment = 64;
     RuntimeBuilder builder;
@@ -150,15 +152,15 @@ ResolvedKernel MakeAttentionTestKernel(KernelFunc fn) {
 StatusOr<ExecutionPlan> BuildUpdateThenAttentionPlan(
         Runtime& runtime,
         ResolvedKernel attention_kernel,
-        int64_t sequence_length = 2) {
+        int64_t sequence_length = 2, int64_t head_dim = 2, int64_t capacity = 8) {
     AM_ASSIGN_OR_RETURN(Backend * backend, runtime.GetBackend(DeviceType::kCPU));
     AM_ASSIGN_OR_RETURN(const ResolvedKernel update_kernel,
                         backend->PrepareKernel(
                                 OpType::kKVCacheUpdate, F32CpuSelector(),
                                 OpParams{KVCacheUpdateParams{}}));
 
-    const TensorSpec activation = F32Spec({sequence_length, 4});
-    const TensorSpec cache = F32Spec({2, 8, 2});
+    const TensorSpec activation = F32Spec({sequence_length, 2 * head_dim});
+    const TensorSpec cache = F32Spec({2, capacity, head_dim});
     return ExecutionPlan::Create(
             {{.spec = activation, .kind = ExecutionValueKind::kModelInput},
              {.spec = activation, .kind = ExecutionValueKind::kModelInput},
@@ -698,6 +700,84 @@ TEST(KVCacheUpdateKernel, FP32AttentionReferenceRunsPrefillThenDecode) {
     EXPECT_EQ(view->current_pos(), 3U);
     EXPECT_FLOAT_EQ(ReadValue(*view, 0, 0, 2, 0), 50.0F);
     EXPECT_FLOAT_EQ(ReadValue(*view, 0, 1, 2, 1), 61.0F);
+}
+
+TEST(KVCacheUpdateKernel, Dim64PrefillPreservesGlobalReductionAndCommitsOnce) {
+    constexpr int64_t rows = 66, dims = 64, width = 2 * dims;
+    Runtime runtime = MakeRuntime(1, dims, rows);
+    auto view = runtime.GetKVCacheManager()->ReserveForSession(rows, 0);
+    ASSERT_TRUE(view.ok()) << view.status().ToString();
+    auto backend = runtime.GetBackend(DeviceType::kCPU);
+    ASSERT_TRUE(backend.ok());
+    auto kernel = (*backend)->PrepareKernel(OpType::kAttention, F32CpuSelector(DataType::Float32()),
+                                            AttentionParams{.num_q_heads = 2, .num_kv_heads = 2, .head_dim = dims});
+    ASSERT_TRUE(kernel.ok());
+    auto plan = BuildUpdateThenAttentionPlan(runtime, *kernel, rows, dims, rows);
+    ASSERT_TRUE(plan.ok()) << plan.status().ToString();
+
+    std::vector<float> keys(rows * width, 0.0F), values(rows * width, 1.0F);
+    for (int64_t row = 64; row < rows; ++row) {
+        for (int64_t head = 0; head < 2; ++head) {
+            keys[row * width + head * dims] = 4.0F;
+        }
+        std::fill_n(values.data() + row * width, width, -1.0F);
+    }
+    const int64_t shape[2] = {rows, width}, strides[2] = {width, 1};
+    auto context = MakeContext(runtime, *plan, *view, std::array<TensorView, 2>{TensorView(keys.data(), DataType::Float32(), shape, strides), TensorView(values.data(), DataType::Float32(), shape, strides)});
+    ASSERT_TRUE(context.ok()) << context.status().ToString();
+    ASSERT_EQ(view->current_pos(), 0U);
+    ASSERT_TRUE(Executor::Execute(*plan, *context).ok());
+    EXPECT_EQ(view->current_pos(), rows);
+
+    // The final pair sees 64 equal old scores, then one or two new maxima
+    // (score 2). Summing 64 rounded weights distinguishes the two paths.
+    const float weight = std::exp(-2.0F);
+    float two_pass_mass = 0.0F;
+    for (int i = 0; i < 64; ++i) two_pass_mass += weight;
+    const float online_mass = 64.0F * weight;
+    ASSERT_NE(two_pass_mass, online_mass);
+    const auto output = context->prepared_bindings()->values()[plan->steps().back().outputs.front().index].ReadView();
+    ASSERT_TRUE(output.is_valid());
+    const auto* data = static_cast<const float*>(output.data());
+    for (int64_t row = 0; row < rows; ++row) {
+        float expected = 1.0F;
+        if (row >= 64) {
+            const float tail = static_cast<float>(row - 63);
+            const float baseline = (two_pass_mass - tail) / (two_pass_mass + tail);
+            const float candidate = (online_mass - tail) / (online_mass + tail);
+            ASSERT_NE(candidate, baseline);
+            expected = baseline;
+        }
+        for (int64_t col = 0; col < width; ++col) {
+            ASSERT_EQ(data[row * width + col], expected) << row << ", " << col;
+        }
+    }
+}
+
+TEST(KVCacheUpdateKernel, Dim64PrefillRejectsWrongKVHeadCountBeforeOutputOrCommit) {
+    constexpr int64_t rows = 65, dims = 64, width = 2 * dims;
+    Runtime runtime = MakeRuntime(1, dims, rows);
+    auto view = runtime.GetKVCacheManager()->ReserveForSession(rows, 0);
+    ASSERT_TRUE(view.ok());
+    const auto backend = runtime.GetBackend(DeviceType::kCPU);
+    ASSERT_TRUE(backend.ok());
+    // The Q width is valid; only the invocation's cache has two KV heads.
+    const auto kernel = (*backend)->PrepareKernel(OpType::kAttention, F32CpuSelector(DataType::Float32()),
+                                                  AttentionParams{.num_q_heads = 2, .num_kv_heads = 1, .head_dim = dims});
+    ASSERT_TRUE(kernel.ok());
+    const auto plan = BuildUpdateThenAttentionPlan(runtime, *kernel, rows, dims, rows);
+    ASSERT_TRUE(plan.ok()) << plan.status().ToString();
+    const int64_t shape[2] = {rows, width}, strides[2] = {width, 1};
+    std::vector<float> keys(rows * width), values(rows * width, 1.0F);
+    auto context = MakeContext(runtime, *plan, *view, std::array<TensorView, 2>{TensorView(keys.data(), DataType::Float32(), shape, strides), TensorView(values.data(), DataType::Float32(), shape, strides)});
+    ASSERT_TRUE(context.ok()) << context.status().ToString();
+    const auto* output = context->prepared_bindings()->values()[plan->steps().back().outputs.front().index].TryGetWritableView();
+    ASSERT_NE(output, nullptr);
+    auto* data = static_cast<float*>(output->data());
+    std::fill_n(data, rows * width, -99.0F);
+    EXPECT_EQ(Executor::Execute(*plan, *context), StatusCode::kInvalidArgument);
+    EXPECT_EQ(view->current_pos(), 0U);
+    EXPECT_TRUE(std::all_of(data, data + rows * width, [](float value) { return value == -99.0F; }));
 }
 
 TEST(KVCacheUpdateKernel, AttentionRejectsStateGeometryThatDiffersFromKVCacheSessionView) {

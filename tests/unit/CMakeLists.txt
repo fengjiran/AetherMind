@@ -15,6 +15,13 @@ endif()
 add_executable(${TEST_TARGET} ${TEST_SRC_FILES})
 aethermind_apply_sanitizer(${TEST_TARGET})
 
+set(_attention_online_test backend/cpu/kernels/test_cpu_attention_online_softmax.cpp)
+if (MSVC)
+    set_property(SOURCE ${_attention_online_test} APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE ${_attention_online_test} APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
+endif ()
+
 # Compile the test-only A32W32 GEMM measurement candidates into this executable
 # rather than the library, matching the benchmark target.
 if (AETHERMIND_HAS_AVX2_FMA)

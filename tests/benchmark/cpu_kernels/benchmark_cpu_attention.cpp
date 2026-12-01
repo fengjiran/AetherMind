@@ -3,6 +3,7 @@
 #include "aethermind/dtypes/bfloat16.h"
 #include "aethermind/dtypes/half.h"
 #include "aethermind/operators/op_params.h"
+#include "backend/cpu/kernels/attention/attention_internal.h"
 
 #include <benchmark/benchmark.h>
 
@@ -15,6 +16,7 @@ namespace {
 
 using namespace aethermind;
 
+template<auto Compute = nullptr>
 void BenchmarkAttention(benchmark::State& state, DataType activation, DataType kv) {
     const int64_t rows = state.range(0);
     const int64_t context = state.range(1);
@@ -89,6 +91,24 @@ void BenchmarkAttention(benchmark::State& state, DataType activation, DataType k
         state.SkipWithError(check.message().c_str());
         return;
     }
+    const auto run = [&] {
+        if constexpr (Compute != nullptr) {
+            return Compute(*static_cast<const cpu::detail::AttentionA32KernelArgs*>(call.kernel_params), read);
+        } else {
+            return kernel->fn(call);
+        }
+    };
+    if constexpr (Compute != nullptr) {
+        if (kernel->name != "cpu::attention_f32_kv32_avx2") {
+            state.SkipWithMessage("Direct AVX2 Attention requires an eligible CPU");
+            return;
+        }
+        const auto direct_check = run();
+        if (!direct_check.ok()) {
+            state.SkipWithError(direct_check.message().c_str());
+            return;
+        }
+    }
     // Two alternating logits let the analytic oracle check every causal row.
     for (int64_t row = 0; row < rows; ++row) {
         const size_t end = read.query_begin + row + 1;
@@ -117,7 +137,7 @@ void BenchmarkAttention(benchmark::State& state, DataType activation, DataType k
         for (size_t set = 0; set < sets; ++set) {
             read.storage.key_data = keys.data() + set * set_bytes;
             read.storage.value_data = values.data() + set * set_bytes;
-            const auto status = kernel->fn(call);
+            const auto status = run();
             if (!status.ok()) {
                 state.SkipWithError(status.message().c_str());
                 return;
@@ -150,7 +170,24 @@ void Shapes(benchmark::Benchmark* benchmark) {
     benchmark->Unit(benchmark::kMillisecond);
 }
 
-BENCHMARK_CAPTURE(BenchmarkAttention, F32, DataType::Float32(), DataType::Float32())->Apply(Shapes);
+void SmolLM2Shapes(benchmark::Benchmark* benchmark) {
+    // SmolLM2-135M full Prefill, including a short-prompt control.
+    for (int64_t rows: {16, 512, 2048}) {
+        benchmark->Args({rows, rows, 1, 3, 64, 3});
+    }
+}
+
+void F32Shapes(benchmark::Benchmark* benchmark) {
+    Shapes(benchmark);
+    SmolLM2Shapes(benchmark);
+}
+
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32TwoPassAvx2>, TwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32OnlinePrefillAvx2>, OnlineCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32CachedPrefillAvx2>, CachedCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
+#endif
+BENCHMARK_CAPTURE(BenchmarkAttention, F32, DataType::Float32(), DataType::Float32())->Apply(F32Shapes);
 BENCHMARK_CAPTURE(BenchmarkAttention, KVF16, DataType::Float32(), DataType::Float(16))->Apply(Shapes);
 BENCHMARK_CAPTURE(BenchmarkAttention, KVBF16, DataType::Float32(), DataType::BFloat(16))->Apply(Shapes);
 BENCHMARK_CAPTURE(BenchmarkAttention, BF16A16, DataType::BFloat(16), DataType::BFloat(16))->Apply(Shapes);

@@ -28,6 +28,8 @@ cmake_dependent_option(
 option(BACKTRACE_ON_SEGFAULT "Set signal handler to print traceback on segfault" ON)
 option(BUILD_TESTS "Adding test targets." ON)
 option(BUILD_BENCHMARKS "Adding benchmark targets." ON)
+option(AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL "Use experimental FP32 AVX2 online Attention for eligible Prefill calls" OFF)
+option(AETHERMIND_EXPERIMENTAL_CACHED_PREFILL "Use experimental FP32 AVX2 score-cached Attention for eligible Prefill calls" OFF)
 option(BUILD_INFERENCE_TOOL "Build the standalone token-ID inference tool." OFF)
 option(USE_ALLOC_ALIGNMENT "Enable alloc alignment" ON)
 option(BUILD_DOCS "Build Doxygen documentation (requires doxygen)" OFF)

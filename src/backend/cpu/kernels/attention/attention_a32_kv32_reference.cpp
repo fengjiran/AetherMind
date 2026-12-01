@@ -2,19 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <limits>
 
 namespace aethermind::cpu::detail {
 namespace {
 
-float DotProduct(const float* query,
-                 int64_t query_col_stride,
-                 const float* key,
-                 int64_t head_dim) noexcept {
-    float sum = 0.0F;
-    for (int64_t dim = 0; dim < head_dim; ++dim) {
-        sum += query[dim * query_col_stride] * key[dim];
+float DotProduct(const float* query, int64_t query_col_stride,
+                 const float* key, int64_t head_dim) noexcept {
+    float sum = 0.0f;
+    for (int64_t i = 0; i < head_dim; ++i) {
+        sum += query[i * query_col_stride] * key[i];
     }
     return sum;
 }
@@ -28,8 +25,8 @@ Status RunAttentionF32Reference(const AttentionA32KernelArgs& args,
     const auto head_dim = static_cast<size_t>(args.head_dim);
 
     for (size_t q_row = 0; q_row < static_cast<size_t>(args.seq_len); ++q_row) {
-        const size_t key_end = read.query_begin + q_row + 1;
         const float* const q_row_data = args.query + q_row * args.query_row_stride;
+        const size_t key_end = read.query_begin + q_row + 1;
         float* const output_row_data = args.output + q_row * args.output_row_stride;
 
         for (size_t q_head = 0; q_head < static_cast<size_t>(args.num_q_heads); ++q_head) {

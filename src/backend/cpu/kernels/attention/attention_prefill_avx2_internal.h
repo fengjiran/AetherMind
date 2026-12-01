@@ -10,7 +10,7 @@ namespace {
 // the local A/B matrix and is independent of the invocation's KV capacity.
 constexpr int64_t kMinPairedPrefillRows = 32;
 
-template<KVElement Element, bool A16 = false, typename Args>
+template<KVElement Element, bool A16 = false, auto PairKernel = AccumulateHeadPair<Element, true>, typename Args>
 Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexcept {
     const size_t rows = static_cast<size_t>(args.seq_len);
     const size_t dims = static_cast<size_t>(args.head_dim);
@@ -33,7 +33,7 @@ Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexce
                     const auto* q1 = q0 + args.query_row_stride * act_bytes;
                     WidenQueryHead<Element>(q0, widened[0], dims);
                     WidenQueryHead<Element>(q1, widened[1], dims);
-                    AccumulateHeadPair<Element, true>(
+                    PairKernel(
                             widened[0], widened[1], accum[0], accum[1], dims, args.scale,
                             storage.key_data + kv_offset, storage.value_data + kv_offset,
                             storage.token_stride_bytes, key_end);
@@ -46,7 +46,7 @@ Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexce
                 } else {
                     const auto* q0 = args.query + query_offset;
                     auto* out0 = args.output + output_offset;
-                    AccumulateHeadPair<Element, true>(
+                    PairKernel(
                             q0, q0 + args.query_row_stride, out0, out0 + args.output_row_stride, dims, args.scale,
                             storage.key_data + kv_offset, storage.value_data + kv_offset,
                             storage.token_stride_bytes, key_end);

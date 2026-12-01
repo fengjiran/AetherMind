@@ -23,7 +23,7 @@ namespace {
 
 constexpr std::string_view kKernelName = "CPU Attention";
 
-Status ValidateMetadata(const AttentionF32KernelMetadata& metadata) noexcept {
+Status ValidateMetadata(const AttentionKernelMetadata& metadata) noexcept {
     if (metadata.num_q_heads <= 0 || metadata.num_kv_heads <= 0 ||
         metadata.head_dim <= 0 ||
         metadata.num_q_heads % metadata.num_kv_heads != 0 ||
@@ -39,13 +39,13 @@ Status ValidateMetadata(const AttentionF32KernelMetadata& metadata) noexcept {
     return Status::Ok();
 }
 
-StatusOr<AttentionF32KernelMetadata> ReadMetadata(std::span<const std::byte> attrs) noexcept {
-    if (attrs.size() != sizeof(AttentionF32KernelMetadata)) {
+StatusOr<AttentionKernelMetadata> ReadMetadata(std::span<const std::byte> attrs) noexcept {
+    if (attrs.size() != sizeof(AttentionKernelMetadata)) {
         return Status::InvalidArgument(
                 "CPU Attention requires frozen metadata in attrs");
     }
 
-    AttentionF32KernelMetadata metadata{};
+    AttentionKernelMetadata metadata{};
     std::memcpy(&metadata, attrs.data(), sizeof(metadata));
     AM_RETURN_IF_ERROR(ValidateMetadata(metadata));
     return metadata;
@@ -94,7 +94,7 @@ Status BuildAttentionA32Args(const KernelParamsBuildContext& context,
                 "CPU Attention requires one query input and one output");
     }
 
-    AM_ASSIGN_OR_RETURN(const AttentionF32KernelMetadata metadata, ReadMetadata(context.attrs));
+    AM_ASSIGN_OR_RETURN(const AttentionKernelMetadata metadata, ReadMetadata(context.attrs));
     const TensorView& query = context.inputs[0];
     const MutableTensorView& output = context.outputs[0];
     AM_RETURN_IF_ERROR(ValidateActivation(query, "query"));
@@ -257,15 +257,15 @@ Status ValidateReadBinding(const AttentionA32KernelArgs& args,
             value_footprint, "value cache");
 }
 
-Status BuildAttentionF32Metadata(const OpParams& params,
-                                 std::vector<std::byte>& attrs) {
+Status BuildAttentionMetadata(const OpParams& params,
+                              std::vector<std::byte>& attrs) {
     const auto* attention = std::get_if<AttentionParams>(&params);
     if (attention == nullptr) {
         return Status::InvalidArgument(
                 "CPU Attention kernel requires AttentionParams");
     }
 
-    const AttentionF32KernelMetadata metadata{
+    const AttentionKernelMetadata metadata{
             .num_q_heads = attention->num_q_heads,
             .num_kv_heads = attention->num_kv_heads,
             .head_dim = attention->head_dim,
@@ -292,9 +292,9 @@ Status AttentionF32Entry(const KernelContext& ctx) noexcept {
 }
 
 // --- KV16 (Q=F32, K/V cache F16/BF16) path ---
-// Q/output stay F32 and reuse the FP32 params/metadata builders; only the cache
-// element dtype differs. Cache addressing is byte-safe with two-byte elements
-// and no float alignment requirement.
+// Q/output stay F32 and reuse the A32 params builder and the shared metadata
+// builder; only the cache element dtype differs. Cache addressing is byte-safe
+// with two-byte elements and no float alignment requirement.
 
 StatusOr<StridedAddressFootprint> BuildKVFootprintKV16(
         const KVCacheLayerStorageBinding& storage,
@@ -426,7 +426,7 @@ Status BuildAttentionA16Args(const KernelParamsBuildContext& context,
                 "CPU A16 Attention requires one query input and one output");
     }
 
-    AM_ASSIGN_OR_RETURN(const AttentionF32KernelMetadata metadata, ReadMetadata(context.attrs));
+    AM_ASSIGN_OR_RETURN(const AttentionKernelMetadata metadata, ReadMetadata(context.attrs));
     const TensorView& query = context.inputs[0];
     const MutableTensorView& output = context.outputs[0];
     if (!query.is_valid() || !output.is_valid()) {
@@ -589,7 +589,7 @@ Status AttentionA16Entry(const KernelContext& ctx) noexcept {
 
 } // namespace
 
-static_assert(std::is_trivially_copyable_v<AttentionF32KernelMetadata>);
+static_assert(std::is_trivially_copyable_v<AttentionKernelMetadata>);
 static_assert(std::is_trivially_destructible_v<AttentionA32KernelArgs>);
 static_assert(alignof(AttentionA32KernelArgs) <= alignof(std::max_align_t));
 static_assert(sizeof(AttentionA32KernelArgs) <= kMaxKernelParamsSize);
@@ -613,7 +613,7 @@ KernelDef A32Attention(DataType state_dtype, KernelFunc fn, std::string_view nam
             .priority = 10,
             .params_size = sizeof(AttentionA32KernelArgs),
             .params_builder = &BuildAttentionA32Args,
-            .metadata_builder = &BuildAttentionF32Metadata,
+            .metadata_builder = &BuildAttentionMetadata,
             .name = name,
     };
 }
@@ -645,7 +645,7 @@ KernelDef A16Attention(std::string_view name, KernelFunc fn = &AttentionA16Entry
             .priority = 10,
             .params_size = sizeof(AttentionA16KernelArgs),
             .params_builder = &BuildAttentionA16Args<Bfloat>,
-            .metadata_builder = &BuildAttentionF32Metadata,
+            .metadata_builder = &BuildAttentionMetadata,
             .name = name,
     };
 }

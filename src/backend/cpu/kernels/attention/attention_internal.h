@@ -18,7 +18,7 @@ namespace aethermind::cpu::detail {
 /// Phase 1 uses the standard scaled dot-product factor `1 / sqrt(head_dim)`.
 /// Model-specific scaling remains outside the current Attention semantic
 /// parameters and therefore cannot vary per invocation.
-struct AttentionF32KernelMetadata {
+struct AttentionKernelMetadata {
     int64_t num_q_heads{};
     int64_t num_kv_heads{};
     int64_t head_dim{};
@@ -91,6 +91,10 @@ Status RunAttentionA16Reference(const AttentionA16KernelArgs& args,
 
 // Optional kernels accept the same prevalidated arguments as their references.
 Status RunAttentionF32Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
+Status RunAttentionF32TwoPassAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
+// Direct experimental compute entry. Requires validated FP32 bindings and AVX2/FMA.
+Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
+Status RunAttentionF32OnlinePrefillAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionKVF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionKVBF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionBF16Avx2(const AttentionA16KernelArgs&, const KVCacheReadBinding&) noexcept;

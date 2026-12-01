@@ -48,7 +48,7 @@ Decode 的生产决策与比较见 [本机证据](benchmarks/desktop-qhihogq-att
 
 ## FlashAttention 长 Prefill 实现方案
 
-**状态：O3 设计，待原型验证。** 首个目标是降低 SmolLM2-135M 在单核 CPU、O2/packed、FP32 下处理 2048-token prompt 的公开 `Generate(1)` 延迟。本机采样中，Attention 占 Prefill 执行时间的 75.3%，第二遍 QK 点积循环估计占整个 Prefill 的 31.3%；512-token 时后者约占 11.8%。这两个占比衡量现有路径的成本。候选实际能省下多少时间，还取决于 score 块读写、指数计算和输出累加器的重缩放。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
+**状态：候选 C（双行完整 score 缓存）已通过真实执行计划、模型数值与端到端 A/B 验收；默认构建仍为 OFF。** 本机 SmolLM2-135M、FP32、2048-token 的公开 `Generate(1)` 中位数由 A 的 29.42 s 降至 C 的 17.68 s，两组配对分别快 41.0% / 37.4%，超过同组 4.3% 的 A/A 差值。启用范围为 FP32、head_dim 64、32–2048 行 Prefill；其他形状保持原路径。[C 验收记录](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
 
 ### 分块与归约
 
@@ -76,17 +76,21 @@ for each nonempty visible KV block in token order:
 output[:] = u[:] / l
 ```
 
-生成 score 时同时求块内最大值。空块直接跳过，最大值持平时直接累加。双行 score 占 `2 × 64 × 4 = 512 B`，两个输出累加器占 `2 × 64 × 4 = 512 B`，另有每行标量与对齐开销。原型可使用调用内固定数组，记录实际栈占用和堆分配次数。候选沿用 FP32 点积的维度累加顺序、`expf` 和现行浮点编译选项，以便单独评估分块归约的影响。
+生成 score 时同时求块内最大值。空块直接跳过，最大值持平时直接累加。双行 score 占 `2 × 64 × 4 = 512 B`，两个输出累加器占 `2 × 64 × 4 = 512 B`，另有每行最大部分和向量、标量与对齐开销。本机 Release 编译器报告双行函数栈帧上界为 2184 B。候选沿用 FP32 点积的维度累加顺序、`expf` 和现行浮点编译选项，以便单独评估分块归约的影响。
 
 ### 接入位置与 KV 边界
 
-- 在 `RunAttentionF32Avx2` 的多行 Prefill 选路处接入实验候选，复用入口已有的 ISA、dtype、stride、alias 和读窗口校验。初始范围为 FP32 Q/K/V/output、`head_dim=64`、Q/output 列连续。现有 32 行阈值属于两遍内核，候选阈值由长短 prompt 对照确定。其他形状和 Decode 使用已有分支。[AVX2 入口](../../../src/backend/cpu/kernels/attention/attention_avx2.cpp) · [双行点积](../../../src/backend/cpu/kernels/attention/attention_pair_avx2_internal.h)
+- CMake 开关 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL` 默认 OFF。打开后，原 registered FP32 AVX2 入口完成 binding 校验，`RunAttentionF32Avx2` 对 Q/K/V/output 全 FP32、Q/output 列连续、`head_dim=64`、至少 32 个 query rows 的调用使用双行候选。32 沿用现有双行门槛，供本次实验覆盖边界；生产阈值留待性能验收。短 Prefill、Decode、非连续列和其他精度继续使用原分派。[AVX2 分派](../../../src/backend/cpu/kernels/attention/attention_avx2.cpp)
 - 沿用 MHA/GQA/MQA 的 query-head 到 KV-head 映射，以本次 binding 的字节 stride 寻址。第 `i` 行只访问绝对位置区间 `[0, query_begin + i + 1)`。共享前缀以外的对角 token 只参与第二行的归约；奇数末行可复用现有单行路径。共享加载也必须遵守各行的算术可见性。[Prefill driver](../../../src/backend/cpu/kernels/attention/attention_prefill_avx2_internal.h)
 - K/V 地址仅借用到本次同步调用结束。静态布局、每层写后可读和整份 plan 成功后提交均由现有 binding 与 execution 提供。首版的实现范围是单线程 backend compute body 和对应的测试、基准。[KVCacheReadBinding](../../../include/aethermind/base/kv_cache_binding.h) · [Attention 可见性合同](README.md)
 
 ### 数值与正确性验收
 
-先写标量分块候选，再接 AVX2，两者都与独立的现有 FP32 reference 比较。调参前按仓库浮点环境冻结有限值的绝对及相对误差预算，模型级核对 Prefill logits、首 token 和后续生成轨迹。Online softmax 改变块间归约顺序，应分别报告数值误差与特殊值分类。[FP32 数值合同](README.md) · [现有 SIMD 回归](../../../tests/unit/backend/cpu/kernels/test_cpu_attention_simd.cpp)
+单行标量原型仅编入单测目标。每行一个连续的 64 维 head，按绝对位置截取可见前缀，每 64 个 key 为一块。原型在 `FE_TONEAREST`、gradual underflow 下使用 FP32 点积和 `std::exp(float)`，关闭 fast-math 和 FMA contraction。有限输出的逐分量验收式为 `abs(actual - ref) <= 1e-5 + 1e-4 * abs(ref)`，其中 `ref` 取自现有独立两遍 FP32 reference。绝对项覆盖接近零的结果。NaN 比分类，无穷比符号。[标量原型与回归](../../../tests/unit/backend/cpu/kernels/test_cpu_attention_online_softmax.cpp) · [FP32 reference 合同](README.md)
+
+遇到非有限 score 或 V 时，原型从 token 0 用全局最大值重算该行。有限大数相消也可能超限：在 2048-key 回归中，前半段 V 为 16，后半段抬高最大值并抵消前缀；初版绝对误差达 `1.99e-5`。原型采用保守回放界限 `1e-5 / epsilon(float)`（约 83.9）。消费到的 V 绝对值越界，或发生过重缩放且任一未归一化分量的部分和绝对值曾越界，均用两遍 reference 重算该行。该界限用于保护已识别的相消情形，校准证据来自下列样本。AVX2 对拍沿用同一输出门槛，模型接入后另测回放频率、耗时、Prefill logits 与生成轨迹。
+
+标量校准覆盖 3 个固定种子和 9 个可见长度（1 至 2048，含 63/64/65 和 127/128/129）。27 行均走分块路径，1728 个输出分量的最大绝对误差为 `5.96e-8`，最大门槛占用率为 0.391%。另以解析结果和特殊值断言覆盖因果对角、下溢、溢出与整行回放。[本机数值记录](benchmarks/desktop-54h5mmi-attention.md#单行-fp32-online-softmax-数值校准)
 
 | 用例 | 验收重点 |
 |---|---|
@@ -94,13 +98,17 @@ output[:] = u[:] / l
 | Causal 对角与行隔离 | 把 NaN V 放在仅第二行可见的位置，检查第一行输出；单行 Q 为 NaN 时检查同行配对的另一行。掩蔽位置跳过乘加，避免 `0 × NaN`。 |
 | 块尾、布局和事务 | 覆盖 63/64/65 个可见 key、奇数 query 行、非零 `query_begin`、padded stride 和三种 head 映射。通过真实 ExecutionPlan 检查非法 binding 写输出前失败、合法请求的 KV 提交位置与基线一致。 |
 
+双行微内核复用 `DotPair`，同一块内公共 K/V 只加载一份，额外对角仅更新第二行。当对角恰好开启新块时，只有第二行产生新权重。异常行从位置 0 调用既有单行两遍 AVX2 算法重算，伙伴行使用自己的归约状态。[微内核源码](../../../src/backend/cpu/kernels/attention/attention_online_prefill_avx2_internal.h) · [直接计算对照记录](benchmarks/desktop-54h5mmi-attention.md#双行-avx2-online-prefill-微内核)
+
+真实模型验证比较了两种块间处理。直接微内核实验允许重缩放累计量；把它接入 SmolLM2 的全部 30 层后，即使生成 token 相同，接近零的 logits 也可能超出逐分量预算。实验分派现采用保留全局最大值归约顺序的版本：后续块抬高最大值时回放该行，最大值一直相同的行仅计算一次 QK。奇数末行继续走单行两遍内核。直接基准的 `OnlineCompute` 仍测原重缩放候选，`TwoPassCompute` 固定测两遍路径；普通 prepared F32 基准和模型使用所配置的实验分派。[执行计划、回放与模型对照](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界)
+
 ### A/B/C 实验与启用决策
 
 | 版本 | 目的与资源 |
 |---|---|
-| A · 现有双行两遍 Prefill | 生产基线。先用 A/A 估计跨进程波动，本机已有的两次 2048-token 内部 Prefill 为 29.21 s 和 33.61 s；另行采集同工作负载的公开 `Generate(1)` 基线。 |
-| B · 分块 online softmax | 首个候选为 2 × 64，固定两行后比较 KV 块宽 32、64、128。用同一 selector 的 prepared kernel 筛选块宽，记录实际选路、误差、临时空间和耗时。 |
-| C · 双行完整 score 缓存 | 第一遍保留可见 score 并求全局最大值，第二遍从缓存按原顺序求指数和 weighted-V。在 2048 keys 时两行需 16 KiB。它可以检验节省第二遍 QK 后，B 的固定小 scratch 与重缩放在目标机器上的净收益。对照原型限定容量；如进入生产评估，须计入请求的 workspace 预算。 |
+| A · 现有双行两遍 Prefill | 本机 2048-token 公开 `Generate(1)` 中位数为 29.47 s，四个独立进程的范围为 26.88–30.32 s；同形状单层 Attention 为 617.1 ms。候选对比时同步复测 A/A。[模型与算子基线](benchmarks/desktop-54h5mmi-attention.md#smollm2-首-token-与同形状-attention-基线) |
+| B · 分块 online softmax | 2 × 64 严格回放分派已通过模型数值验收，但 2048-token 公开 Generate 回退约 25%，生产启用被拒绝；不再优先调块宽。保留实验入口供后续对照。 |
+| C · 双行完整 score 缓存 | **Accepted（本机 FP32 / head_dim 64 / 32–2048 行）**。2 × 64 候选保留全局最大值与原 token 归约顺序，2048-token 公开 Generate 快 37.4%–41.0%；显式开启 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 启用，默认 OFF。 |
 
 在与基线相同的 checkpoint revision、token 序列、CPU affinity、精度和 Release 构建设置下，分别做 A/B、A/C 的独立进程交错比较。**主指标为 2048-token 公开 `Generate(1)` 延迟**。同时采集内部 Prefill、公开 `Generate(9)`、512-token 与更短 prompt、单 token Decode，并通过真实执行计划确认候选命中。计时与采样在不同进程中完成，记录预热、重复次数、进程中位数、配对差值和 raw 路径。[算子开发与优化工作流](../../guides/operator-development-workflow.md)
 

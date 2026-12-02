@@ -5,7 +5,7 @@
 #include <immintrin.h>
 #endif
 
-namespace aethermind::cpu {
+namespace aethermind::cpu::detail {
 namespace {
 
 #if defined(__AVX2__) && defined(__FMA__)
@@ -150,4 +150,4 @@ void DotProductF32MultiTargetAvx2(const float* lhs, const float* rhs, std::size_
 
 #endif
 
-} // namespace aethermind::cpu
+} // namespace aethermind::cpu::detail

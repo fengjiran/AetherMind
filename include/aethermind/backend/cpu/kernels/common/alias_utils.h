@@ -2,15 +2,16 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_COMMON_ALIAS_UTILS_H
 
 /// @file alias_utils.h
-/// @brief Shared address-range and view-alias checks for CPU kernels.
+/// @brief Shared buffer geometry and view-alias checks for CPU kernels.
 ///
 /// Hosts the buffer-aliasing primitives shared by kernels that must reject
-/// overlapping input/output storage: half-open byte-address ranges, exact
-/// in-place view checks, complete row-wise view analysis, and the status
+/// overlapping input/output storage: checked byte-address range construction,
+/// exact in-place view checks, complete row-wise view analysis, and the status
 /// mapping that turns a classification into a diagnostic. Kernels own which
 /// tensor pairs they validate and which exemptions they grant (such as exact
 /// in-place); they use these primitives instead of maintaining private copies.
 
+#include "aethermind/base/byte_address_range.h"
 #include "aethermind/base/macros.h"
 #include "aethermind/base/status.h"
 #include "aethermind/base/tensor_view.h"
@@ -21,12 +22,6 @@
 #include <string_view>
 
 namespace aethermind::cpu::detail {
-
-/// @brief Half-open byte-address interval [begin, end).
-struct ByteAddressRange {
-    std::uintptr_t begin{};
-    std::uintptr_t end{};
-};
 
 /// @brief Result of classifying whether a layout maps coordinates injectively.
 ///
@@ -161,24 +156,6 @@ private:
     InjectivityClassification injectivity_{InjectivityClassification::kUnknown};
     bool has_disjoint_row_envelopes_{};
 };
-
-/// @brief Reports whether two half-open address ranges intersect.
-///
-/// Only a shared element counts as an intersection: empty ranges
-/// (`begin == end`) never overlap, even when their address coincides with a
-/// point inside the other range. Ranges are required to be well-formed
-/// (`begin <= end`); a reversed or wrapped range is left undefined.
-///
-/// @param lhs First half-open byte interval `[begin, end)`.
-/// @param rhs Second half-open byte interval `[begin, end)`.
-/// @return True when the two ranges share at least one byte address.
-AM_NODISCARD inline bool ByteRangesOverlap(const ByteAddressRange& lhs,
-                                           const ByteAddressRange& rhs) noexcept {
-    if (lhs.begin >= lhs.end || rhs.begin >= rhs.end) {
-        return false;
-    }
-    return lhs.begin < rhs.end && rhs.begin < lhs.end;
-}
 
 /// @brief Builds a range from caller-proven contiguous storage geometry.
 ///

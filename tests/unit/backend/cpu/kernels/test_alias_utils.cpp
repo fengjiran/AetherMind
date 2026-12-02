@@ -44,15 +44,6 @@ StatusOr<RowwiseViewAnalysis> AnalyzeRowwiseTestView(const void* data,
             TensorView{data, DataType::Float32(), shape, strides}, context);
 }
 
-TEST(CpuAliasUtils, ByteRangesOverlapUsesHalfOpenIntervals) {
-    EXPECT_TRUE(ByteRangesOverlap(ByteAddressRange{.begin = 100, .end = 110},
-                                  ByteAddressRange{.begin = 105, .end = 115}));
-    EXPECT_FALSE(ByteRangesOverlap(ByteAddressRange{.begin = 100, .end = 110},
-                                   ByteAddressRange{.begin = 110, .end = 120}));
-    EXPECT_FALSE(ByteRangesOverlap(ByteAddressRange{.begin = 100, .end = 100},
-                                   ByteAddressRange{.begin = 90, .end = 110}));
-}
-
 TEST(CpuAliasUtils, ContiguousRangesSeparateAdjacentSlicesOfOneAllocation) {
     std::array<float, 8> storage{};
     const auto first_half = BuildContiguousByteRange(

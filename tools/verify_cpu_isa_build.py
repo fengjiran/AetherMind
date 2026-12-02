@@ -11,7 +11,9 @@ import sys
 
 LIBRARY_SOURCES = {
     "src/backend/cpu/kernels/add_rmsnorm/add_rmsnorm_a32_w32_avx2.cpp",
-    "src/backend/cpu/kernels/attention/attention_avx2.cpp",
+    "src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp",
+    "src/backend/cpu/kernels/attention/attention_a32_kvbf16_avx2.cpp",
+    "src/backend/cpu/kernels/attention/attention_abf16_kvbf16_avx2.cpp",
     "src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp",
     "src/backend/cpu/kernels/rmsnorm/rmsnorm_a32_w32_avx2.cpp",
     "src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp",
@@ -32,7 +34,7 @@ AVX2_CONVERSION_SOURCE = "src/backend/cpu/fp16_conversion_avx2.cpp"
 BF16_AVX2_CONVERSION_SOURCE = "src/backend/cpu/bf16_conversion_avx2.cpp"
 W16_F16_GEMM_SOURCE = "src/backend/cpu/kernels/gemm/gemm_a32_wf16_avx2.cpp"
 W16_F16_GEMM_MACRO = "GEMM_HAS_A32_F16_AVX2_FMA_KERNEL"
-KVF16_ATTENTION_SOURCE = "src/backend/cpu/kernels/attention/attention_kvf16_avx2.cpp"
+KVF16_ATTENTION_SOURCE = "src/backend/cpu/kernels/attention/attention_a32_kvf16_avx2.cpp"
 KVF16_ATTENTION_MACRO = "ATTENTION_HAS_KVF16_AVX2_KERNEL"
 
 A16_AVX2_SOURCES = {

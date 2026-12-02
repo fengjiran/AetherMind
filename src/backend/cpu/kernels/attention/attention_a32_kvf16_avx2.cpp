@@ -1,5 +1,4 @@
-#include "attention_decode_avx2_internal.h"
-#include "attention_prefill_avx2_internal.h"
+#include "attention_avx2_internal.h"
 
 namespace aethermind::cpu::detail {
 

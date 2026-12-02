@@ -188,7 +188,7 @@ AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素�
 GEMM 是 CPU 后端最复杂的 SIMD 内核之一，覆盖：
 - Reference：双精度累加的数值基线。
 - Scalar optimized：纯标量优化 driver，支持 N 连续和 K 连续的 RHS。
-- AVX2/FMA：`M=1..8` 的 2×4 行对、`M>=9` 的 6×16 blocked、B panel 打包与 6/4/2 行分解。
+- AVX2/FMA：`M=1..2` 的 full-N 2×4 行对、`M=3..9,K>=128,N>16` 的 16 列权重复用、受限 M=9 或 `M>=10` 的 6×16 blocked；N 连续 RHS 在 `M>=4,K>=128,N>=64` 时走 KC=128 direct。另有 B panel 打包与 6/4/2 行分解。
 - packed-B：消费 `[K-panel][N-block][K-row][N-lane]` artifact 的 scan 与 blocked driver。
 - A32/W16 与 A16/W16：F16/BF16 widening、幅值安全域与同型 FP32 累加。
 - AVX-512 BF16/FP16：同型半精度或混合精度的原生点积扩展路径。
@@ -303,7 +303,7 @@ Attention 入口展示了 CPU 后端典型的高层参数构建流程：
 - 校验 query、output 的 shape、dtype、stride 和对齐。
 - 通过 KV cache binding 构建 key/value 缓存视图。
 - 验证 output 注入性和 stride 不相交性。
-- 构造 `AttentionA32KernelArgs` 供后续 AVX2 Prefill/Decode 内核使用。
+- 构造 `AttentionA32KernelArgs` 供后续 AVX2 Prefill/Decode 内核使用；Cached/Online Prefill 与 Flash-Decoding 是编译期宏控制、默认 OFF 的实验分支，不新增 descriptor。
 
 **章节来源**
 - [src/backend/cpu/kernels/attention/attention_entry.cpp:1-200](../../../src/backend/cpu/kernels/attention/attention_entry.cpp#L1-L200)
@@ -347,8 +347,9 @@ graph LR
 | 内核 | 主要策略 | 关键约束 |
 |---|---|---|
 | 点积 | 8 条独立累加链，主循环 64 元素，尾部 32/16/8 分段 | 有效 AVX2/FMA 检测 |
-| GEMM 小 M | 2 行 × 4 列 × K8 行对复用 LHS | LHS K=1、RHS K=1、输出 N=1 |
-| GEMM blocked | 6/4/2 × 16 micro-kernel，B panel 预打包；F32 用 direct A | KC=512、NR=16、MR=6；M≥9 |
+| GEMM 小 M / K 连续 | 2 行 × 4 列 × K8 行对复用 LHS；`M=3..9,K>=128,N>16` 复用 16 列权重 | LHS K=1、RHS K=1、输出 N=1 |
+| GEMM N 连续 | KC=128、4/2/1 行、16 列 direct | M>=4、K>=128、N>=64、RHS N=1 |
+| GEMM blocked | 6/4/2 × 16 micro-kernel，B panel 预打包；F32 用 direct A | KC=512、NR=16、MR=6；M>=10，或受限 M=9 |
 | GEMM scalar | 4 列 K-contiguous、32×128 panel、NC/KC=128 | LHS K=1、输出 N=1，RHS K 或 N 连续 |
 | GEMM W16/A16 | widening + 同一 6×16 tile；A16 用 48×128 FP32 输出块 | 幅值安全域；A16 另需 K≥8、N≥16 |
 | RMSNorm | row-wise 归一化，按 hidden_size 向量吞吐 | weight float 对齐，output injective |
@@ -366,7 +367,7 @@ graph LR
 - 未来多线程属于 runtime 级扩展，不应在单个 kernel 内随意引入全局线程池。
 
 ### 缓存友好性
-- 使用 MC/NC/KC 分块降低 L1/L2 压力；F32 blocked 固定 KC=512、NR=16，W16/A16 另用 48 行 M block。
+- 使用 MC/NC/KC 分块降低 L1/L2 压力；F32 blocked 固定 KC=512、NR=16，N 连续 direct 使用独立 KC=128，W16/A16 另用 48 行 M block。
 - 避免过大的 panel 导致容量不足；行对路径的 K-panel 分块已移除，blocked 路径的 KC=512 不在同一结论内。
 - 对 small-M 路径保持短路径和低分支成本；M=1 主要受权重流带宽限制。
 

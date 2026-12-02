@@ -15,6 +15,9 @@
 - [gemm_abf16_wbf16_avx512bf16.cpp](../../../../src/backend/cpu/kernels/gemm/gemm_abf16_wbf16_avx512bf16.cpp)
 - [gemm_af16_wf16_avx512fp16.cpp](../../../../src/backend/cpu/kernels/gemm/gemm_af16_wf16_avx512fp16.cpp)
 - [linear_internal.h](../../../../src/backend/cpu/kernels/linear/linear_internal.h)
+- [linear_gemm_internal.h](../../../../src/backend/cpu/kernels/linear/linear_gemm_internal.h)
+- [linear_a32_w32_scalar.cpp](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp)
+- [linear_a32_w32_avx2.cpp](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp)
 - [linear_a32_optimized.cpp](../../../../src/backend/cpu/kernels/linear/linear_a32_optimized.cpp)
 - [linear_entry.cpp](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp)
 - [cpu_packed_weight_layout.h](../../../../include/aethermind/backend/cpu/cpu_packed_weight_layout.h)
@@ -65,7 +68,7 @@ output[m, n] = sum(k = 0..K-1) lhs[m, k] * rhs[k, n]
 | F32 × W16 | `TryRunGemmA32WBf16Avx2Fma`、`TryRunGemmA32WF16Avx2Fma` | F16/BF16 `[N, K]` 行主序 | F32 累加、F32 输出 | Linear、LM head、QKV、GateUp |
 | A16 × W16 | `RunGemmA16W16Avx2Fma`、AVX-512 BF16/FP16 | F16/BF16 同型 | F32 累加、同型或 F32 输出 | 同型 A16 Linear |
 
-本文覆盖实现结构、参数合同、分块与微内核、所有已采用的优化及其 trade-off、当前机器上的验证结果，以及后续方向。线程池、CUDA、INT8/INT4 与 `MatMul` 的 optimized 路径不在范围内；当前产品边界仍是单请求、单线程，热路径零堆分配。
+本文覆盖实现结构、参数合同、分块与微内核、所有已采用的优化及其 trade-off、当前机器上的验证结果，以及后续方向。线程池、CUDA、INT8/INT4 与 `MatMul` 的生产 optimized 路径不在范围内；MatMul 已有 A32 scalar/AVX2 内部候选，但默认仍为 reference。当前产品边界仍是单请求、单线程，热路径零堆分配。
 
 **章节来源**
 - [gemm_internal.h:24-194](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L194)
@@ -92,7 +95,10 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `gemm_a16_w16_avx2.cpp` | 同型 A16/W16 AVX2 widening 与 blocked | 48×128 FP32 输出块跨 K 面板保留 |
 | `gemm_abf16_wbf16_avx512bf16.cpp` | AVX-512 BF16 原生点积 | 仅通过 `IsBf16NativeDotProductSafe` 的域走原生指令 |
 | `gemm_af16_wf16_avx512fp16.cpp` | AVX-512 FP16 widening + F32 FMA | FP16 乘积在 F32 中精确，无额外域检查 |
-| `linear_a32_optimized.cpp` | Linear 参数到 `GemmArgs` 的适配 | 只做字段映射，不做形状分类 |
+| `linear_gemm_internal.h` | Linear 参数到 `GemmArgs` 的逻辑权重转置适配 | `MakeLinearGemmArgs` 只做字段映射，不做形状分类 |
+| `linear_a32_w32_scalar.cpp` | F32 scalar wrapper，调用 `RunGemmA32W32Scalar` | 不复制 GEMM 逻辑 |
+| `linear_a32_w32_avx2.cpp` | F32 AVX2/FMA wrapper，调用 `RunGemmA32W32Avx2Fma` | ISA 隔离在独立翻译单元 |
+| `linear_a32_optimized.cpp` | W16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 | `tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp` | DupA 候选 pack/tile/driver/入口 | 仅编译进单测/benchmark，不进入 AetherMind |
 
@@ -140,7 +146,9 @@ graph TB
 **图示来源**
 - [gemm_internal.h:24-194](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L194)
 - [gemm_avx2_internal.h:20-210](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L20-L210)
-- [linear_a32_optimized.cpp:26-50](../../../../src/backend/cpu/kernels/linear/linear_a32_optimized.cpp#L26-L50)
+- [linear_gemm_internal.h:1-30](../../../../src/backend/cpu/kernels/linear/linear_gemm_internal.h#L1-L30)
+- [linear_a32_w32_scalar.cpp:1-9](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp#L1-L9)
+- [linear_a32_w32_avx2.cpp:1-9](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp#L1-L9)
 
 **章节来源**
 - [gemm_internal.h:1-194](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L1-L194)
@@ -295,7 +303,9 @@ Linear 参数到 GEMM 参数的字段映射由 `MakeLinearGemmArgs` 完成，不
 
 **章节来源**
 - [linear_entry.cpp:820-849](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L820-L849)
-- [linear_a32_optimized.cpp:26-50](../../../../src/backend/cpu/kernels/linear/linear_a32_optimized.cpp#L26-L50)
+- [linear_gemm_internal.h:1-30](../../../../src/backend/cpu/kernels/linear/linear_gemm_internal.h#L1-L30)
+- [linear_a32_w32_scalar.cpp:1-9](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp#L1-L9)
+- [linear_a32_w32_avx2.cpp:1-9](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp#L1-L9)
 - [linear_internal.h:19-39](../../../../src/backend/cpu/kernels/linear/linear_internal.h#L19-L39)
 
 ### descriptor 与优先级
@@ -1117,7 +1127,7 @@ graph LR
 | P2 | AVX-512F F32 8×32 / 12×16 blocked | 32 个向量寄存器可容纳更大的 tile | 目标机实测；与 AVX2 同合同对拍 |
 | P3 | runtime 线程池下的 M/N 分片 | 当前产品边界是单线程；kernel 内不建线程 | 单线程不回退；无 false sharing；worker 栈预算满足 |
 | P3 | QKV/GateUp 跨 projection 共享 A panel | 目前逐 projection 调用，A 被重复读取 | fused/unfused 与 streaming 证据；输出 split 不变 |
-| P3 | MatMul optimized | 当前 MatMul 仍为 reference | 真实 consumer 出现后再复用同一 engine |
+| P3 | MatMul optimized | 默认仍为 reference；A32 scalar/AVX2 已有内部候选但未注册 | 真实 consumer 出现后再复用同一 engine |
 | P3 | W16/A16 的 6×16 专项 benchmark，以及 F32 direct K1 vs 共享 K4 | W16/A16 目前只有正确性门禁；F32 K1 与 W16/A16 K4 是两套实现 | 与 F32 相同的 shape 矩阵和噪声门禁 |
 
 优先级原则：先补齐裸机证据，再做布局/ISA 变更；没有 production-path 证据的 microbenchmark 不作为 promotion 依据。

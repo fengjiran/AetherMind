@@ -19,6 +19,12 @@ endif ()
 add_executable(${BENCHMARK_TARGET} ${TEST_SRC_FILES})
 aethermind_apply_sanitizer(${BENCHMARK_TARGET})
 
+# The dot product benchmark selects the compiled core at compile time, mirroring
+# the production per-ISA consumer contract.
+if (AETHERMIND_HAS_AVX2_FMA)
+    target_compile_definitions(${BENCHMARK_TARGET} PRIVATE DOT_PRODUCT_HAS_AVX2_FMA_KERNEL=1)
+endif ()
+
 target_include_directories(${BENCHMARK_TARGET}
         PRIVATE
         #        ${PROJECT_SOURCE_DIR}/include

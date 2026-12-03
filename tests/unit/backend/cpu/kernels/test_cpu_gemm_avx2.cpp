@@ -79,7 +79,7 @@ TEST_P(CPUKernelGemmAvx2FastPathTest, MatchesDoubleReferenceForKAndNTails) {
     const Avx2FastPathCase test_case = GetParam();
     const int64_t weight_row_stride = test_case.k + 3;
     std::vector<float> lhs(static_cast<size_t>(test_case.k));
-    std::vector<float> rhs(static_cast<size_t>(test_case.n * weight_row_stride));
+    std::vector<float> rhs(static_cast<size_t>((test_case.n - 1) * weight_row_stride + test_case.k));
     std::vector<float> candidate_output(static_cast<size_t>(test_case.n), 19.0F);
     std::vector<float> reference_output(static_cast<size_t>(test_case.n), -23.0F);
     FillValues(lhs);
@@ -121,6 +121,7 @@ INSTANTIATE_TEST_SUITE_P(
                 Avx2FastPathCase{127, 5},
                 Avx2FastPathCase{128, 7},
                 Avx2FastPathCase{129, 8},
+                Avx2FastPathCase{1000, 6},
                 Avx2FastPathCase{4095, 31},
                 Avx2FastPathCase{4096, 32},
                 Avx2FastPathCase{4097, 33}),

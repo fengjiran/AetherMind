@@ -85,6 +85,73 @@ AM_NOINLINE void AccumulateDirectF32Tile6x16Avx2(
     }
 }
 
+// Computes one K-contiguous GEMM output row. Each group shares the LHS
+// vector loads across four outputs with two accumulator chains per output.
+void ComputeF32RowAvx2(const float* lhs, const float* rhs, std::size_t k,
+                       std::size_t n, std::size_t rhs_n_stride, float* out) noexcept {
+    std::size_t col = 0;
+    for (; col + kAvx2ColBlock <= n; col += kAvx2ColBlock) {
+        const float* r0 = rhs + col * rhs_n_stride;
+        const float* r1 = r0 + rhs_n_stride;
+        const float* r2 = r1 + rhs_n_stride;
+        const float* r3 = r2 + rhs_n_stride;
+
+        __m256 sum00 = _mm256_setzero_ps();
+        __m256 sum01 = _mm256_setzero_ps();
+        __m256 sum10 = _mm256_setzero_ps();
+        __m256 sum11 = _mm256_setzero_ps();
+        __m256 sum20 = _mm256_setzero_ps();
+        __m256 sum21 = _mm256_setzero_ps();
+        __m256 sum30 = _mm256_setzero_ps();
+        __m256 sum31 = _mm256_setzero_ps();
+
+        std::size_t inner = 0;
+        for (; inner + 16 <= k; inner += 16) {
+            const __m256 lhs0 = _mm256_loadu_ps(lhs + inner);
+            const __m256 lhs1 = _mm256_loadu_ps(lhs + inner + 8);
+            sum00 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r0 + inner), sum00);
+            sum01 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r0 + inner + 8), sum01);
+            sum10 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r1 + inner), sum10);
+            sum11 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r1 + inner + 8), sum11);
+            sum20 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r2 + inner), sum20);
+            sum21 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r2 + inner + 8), sum21);
+            sum30 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r3 + inner), sum30);
+            sum31 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r3 + inner + 8), sum31);
+        }
+
+        if (inner + 8 <= k) {
+            const __m256 lhs0 = _mm256_loadu_ps(lhs + inner);
+            sum00 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r0 + inner), sum00);
+            sum10 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r1 + inner), sum10);
+            sum20 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r2 + inner), sum20);
+            sum30 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r3 + inner), sum30);
+            inner += 8;
+        }
+
+        float o0 = HorizontalSumAvx2(_mm256_add_ps(sum00, sum01));
+        float o1 = HorizontalSumAvx2(_mm256_add_ps(sum10, sum11));
+        float o2 = HorizontalSumAvx2(_mm256_add_ps(sum20, sum21));
+        float o3 = HorizontalSumAvx2(_mm256_add_ps(sum30, sum31));
+
+        for (; inner < k; ++inner) {
+            const float input = lhs[inner];
+            o0 += input * r0[inner];
+            o1 += input * r1[inner];
+            o2 += input * r2[inner];
+            o3 += input * r3[inner];
+        }
+
+        out[col] = o0;
+        out[col + 1] = o1;
+        out[col + 2] = o2;
+        out[col + 3] = o3;
+    }
+
+    for (; col < n; ++col) {
+        out[col] = DotProductF32Avx2(lhs, rhs + col * rhs_n_stride, k);
+    }
+}
+
 // Computes a 2-row x N K-contiguous GEMM tile and overwrites the output.
 // Two rows share each of four weight vectors across eight independent sums.
 void ComputeF32RowPairAvx2(const float* lhs0, const float* lhs1, const float* rhs,
@@ -279,7 +346,7 @@ void RunKContiguousRowPairAvx2(const GemmArgs& args, int64_t row_begin, int64_t 
     }
 
     if (row < row_end) {
-        DotProductF32MultiTargetAvx2(
+        ComputeF32RowAvx2(
                 lhs + row * args.lhs_m_stride, rhs,
                 static_cast<size_t>(args.k), static_cast<size_t>(cols),
                 static_cast<size_t>(args.rhs_n_stride),

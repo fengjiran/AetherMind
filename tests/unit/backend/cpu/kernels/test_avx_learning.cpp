@@ -2,7 +2,7 @@
 // unit. Only the helper implementation is compiled with optional ISA flags.
 #include "aethermind/backend/cpu/cpu_info.h"
 #include "avx_learning/test_avx_learning_helpers.h"
-#include "backend/cpu/kernels/dot_product/dot_product.h"
+#include "backend/cpu/kernels/dot_product/dot_product_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -127,7 +127,7 @@ TEST_F(CPUKernelAvxLearning, DotProduct) {
     alignas(32) constexpr float a[10] = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F, 9.0F, 10.0F};
     alignas(32) constexpr float b[10] = {10.0F, 9.0F, 8.0F, 7.0F, 6.0F, 5.0F, 4.0F, 3.0F, 2.0F, 1.0F};
 
-    const float actual = aethermind::cpu::DotProductF32(a, b, 10);
+    const float actual = aethermind::cpu::detail::DotProductF32Avx2(a, b, 10);
     const float expected = ReferenceDotProduct(a, b, 10);
 
     EXPECT_FLOAT_EQ(actual, expected);
@@ -142,7 +142,7 @@ TEST_F(CPUKernelAvxLearning, DotProductLargeVectorAligned32) {
         b[i] = i * 0.25F;
     }
 
-    const float actual = aethermind::cpu::DotProductF32(a.data(), b.data(), kSize);
+    const float actual = aethermind::cpu::detail::DotProductF32Avx2(a.data(), b.data(), kSize);
     const float expected = ReferenceDotProduct(a.data(), b.data(), kSize);
     ExpectClose(actual, expected);
 }
@@ -156,7 +156,7 @@ TEST_F(CPUKernelAvxLearning, DotProductVeryLargeVector) {
         b[i] = static_cast<float>(255 - (i & 0xFF)) * 0.1F;
     }
 
-    const float actual = aethermind::cpu::DotProductF32(a.data(), b.data(), kSize);
+    const float actual = aethermind::cpu::detail::DotProductF32Avx2(a.data(), b.data(), kSize);
     const float expected = ReferenceDotProduct(a.data(), b.data(), kSize);
     ExpectClose(actual, expected);
 }

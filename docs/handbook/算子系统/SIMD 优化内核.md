@@ -303,7 +303,7 @@ Attention 入口展示了 CPU 后端典型的高层参数构建流程：
 - 校验 query、output 的 shape、dtype、stride 和对齐。
 - 通过 KV cache binding 构建 key/value 缓存视图。
 - 验证 output 注入性和 stride 不相交性。
-- 构造 `AttentionA32KernelArgs` 供后续 AVX2 Prefill/Decode 内核使用；Cached/Online Prefill 与 Flash-Decoding 是编译期宏控制、默认 OFF 的实验分支，不新增 descriptor。
+- 构造 `AttentionA32KernelArgs` 供 AVX2 Prefill 和 Decode 内核使用。符合条件的 FP32 Prefill 走 FlashAttention。单测和 benchmark 直接调用 Cached Prefill 和 Flash-Decoding。
 
 **章节来源**
 - [src/backend/cpu/kernels/attention/attention_entry.cpp:1-200](../../../src/backend/cpu/kernels/attention/attention_entry.cpp#L1-L200)

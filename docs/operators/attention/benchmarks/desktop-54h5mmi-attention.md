@@ -87,6 +87,7 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 
 ## 双行 AVX2 online Prefill 微内核
 
+- 注：本节记录的是重写前的双行 pair 微内核（历史证据）。当前实现已改为（行 × GQA head）条目 tile，见下节初测；本节的数据与结论仅对应旧实现。
 - 比较同一 Release 库内的现有 FP32 AVX2 计算入口 A 和 2 × 64 online 候选入口 B。源码为 `109f7105` 加 raw 中的工作树补丁，GCC 14.2、AVX2/FMA 可用，ISA 编译单元关闭 fast-math、FMA contraction 和 LTO。生产 descriptor 仍指向 A。两侧均经同一 descriptor 准备、绑定并验证合法调用，再直接计时计算函数。
 - 单进程固定 guest CPU 2，9 Q / 3 KV heads、dim64，完整 causal Prefill，复用同组 KV。合成输入使用交替的两种 logits，各行先经过解析校验；长行的首块已含全局最大值。16 行时 A 走逐行两遍，512 和 2048 行时走双行两遍。含重缩放和回放的模型负载需单独测量。
 - 独立进程顺序为 A/A、A→B、B→A。每进程每个形状 3 次 repetition，先取墙钟中位数；表中 A、B 各汇总两个对照进程，配对降幅按 `(A-B)/A` 算，A/A 差值以较小值为分母。
@@ -101,9 +102,25 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 - **Accepted（直接调用的微内核候选）。** 本次结果支持进入真实执行计划 A/B，公开 `Generate(1)` 的延迟和训练权重下的回放率仍待验证。
 - 原始目录为 `benchmark-results/operators/attention/20261201T063700Z_109f7105_desktop-54h5mmi_online-avx2/`。其中 `measure.py` 记录完整命令，JSON 保留全部 repetitions；另附源码补丁、编译与栈记录、二进制校验和及 GTest XML。
 
+## Tile 化 FlashAttention Prefill 初测
+
+- 范围：重写后的（行 × GQA head）条目 tile 内核对 `FlashPrefillCompute`，对照两遍基线 `TwoPassCompute`。同机 Release、GCC 14.2、AVX2/FMA/F16C；Google Benchmark 进程内 `median` 聚合，未固定 CPU affinity、未做独立进程 A/A 配对，属初测数据；模型级门禁与 G=3（9 Q / 3 KV heads）形状待补。
+- 形状为 3 Q / 3 KV heads（GQA 分组 G=1）、head_dim 64、完整 causal Prefill，复用同组 KV。
+- 命令：`./build/tests/benchmark/aethermind_benchmark --benchmark_filter='(FlashPrefillCompute|TwoPassCompute)/' --benchmark_min_time=0.3s --benchmark_report_aggregates_only=true`。
+
+| Prefill 行数 | 两遍基线（ms） | Tile Flash（ms） | repetitions |
+|---:|---:|---:|---:|
+| 16 | 0.046 | 0.033 | 3 |
+| 512 | 39.6 | 24.0 | 5（首轮 38.7 / 23.3，3 次） |
+| 2048 | 635 | 372 | 3 |
+
+- 正确性：`CPUKernelAttention*:CPUAttentionFlashPrefill*:CPUFlashDecoding*` 64 项通过；新增 tile 行边界（8/9/16/17 行）、对角块跨界、GQA（9/3 heads）与 head_dim 65 标量尾用例，malloc interposer 断言零堆分配。
+- **Preliminary（初测）。** 结论仅覆盖直接入口延迟；配对 A/B、模型 logits 预算与长上下文 profile 仍待按 [算子开发与优化工作流](../../../guides/operator-development-workflow.md) 补齐。
+
 ## 真实 Prefill 分派与模型数值边界
 
 - 范围：同一 SmolLM2-135M、FP32/O2/packed 工作负载，比较默认两遍 A 与 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL=ON` 的严格分派 B。B 在后续块抬高最大值时回放受影响行；直接微内核的 `OnlineCompute` 仍代表允许重缩放的旧候选，不用其延迟代替 B。
+- 注：本条记录中的 `OnlineCompute` 基准标签与 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL` 开关均为当时名称；当前基准标签为 `FlashPrefillCompute`，FlashAttention Prefill 已默认启用。
 - 身份：源码为 `109f7105` 加工作树补丁。本机重新构建的 A/B 动态库 SHA-256 分别为 `729b3d5fdb4f8e8ff5761b17e2d69d9ed16519604eccce3dbb9d879cb1a2f9d7` 与 `07a76a0afae4676e46d8f9a65282344207ef74e9a26fc4ef2cfad0541092ece9`，与数值验证构建逐字节一致。构建均为 Release、GCC 14.2、AVX2/FMA，计时进程固定 guest CPU 2。
 - 正确性：A/B 构建各运行 `CPUAttentionOnline*.*:CPUKernelAttention*.*:KVCacheUpdateKernel.*:KVCacheUpdateKV16Transaction.*`，均 **69/69** 通过。真实 prepared 路径的 31/32/33 行边界表明 B 从 32 行命中；Decode 仍走原路径。
 - 模型数值：512 和 2048-token 各生成 9 个 token，公开 `Generate` 与内部计划一致。B 的 18 份 logits（每次 Prefill 及 8 次 Decode）与 A 逐分量、逐位一致，`changed=0`、预算违例 `0`、argmax 差异 `0`；公开与内部输入也逐位一致。最终 KV 水位为 `prompt+8`，每次 Decode 提交递增 1。

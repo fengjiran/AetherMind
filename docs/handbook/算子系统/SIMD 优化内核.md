@@ -9,7 +9,7 @@
 - [include/aethermind/backend/cpu/cpu_info.h](../../../include/aethermind/backend/cpu/cpu_info.h)
 - [src/backend/cpu/cpu_capabilities.cpp](../../../src/backend/cpu/cpu_capabilities.cpp)
 - [src/backend/cpu/cpu_info.cpp](../../../src/backend/cpu/cpu_info.cpp)
-- [src/backend/cpu/kernels/dot_product/dot_product_dispatch.cpp](../../../src/backend/cpu/kernels/dot_product/dot_product_dispatch.cpp)
+- [src/backend/cpu/kernels/dot_product/dot_product_internal.h](../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h)
 - [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp)
 - [src/backend/cpu/kernels/gemm/gemm_internal.h](../../../src/backend/cpu/kernels/gemm/gemm_internal.h)
 - [src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp)
@@ -163,35 +163,38 @@ sequenceDiagram
 
 ## 详细组件分析
 
-### 点积内核的分发机制
-FP32 点积微内核位于 CPU 后端私有目录 `src/backend/cpu/kernels/dot_product/`。FP32 AVX2 GEMM 直接调用同 ISA 实现来计算尾列或单行多目标点积。独立入口在 AVX2/FMA 实现已编译且运行时检测可用时选择 SIMD，否则使用标量实现。
+### 点积内核的调用方式
+FP32 点积微内核位于 CPU 后端私有目录 `src/backend/cpu/kernels/dot_product/`。点积作为被其他内核消费的 primitive，不经过 kernel registry 的运行时特征选择：调用方按其所在翻译单元的编译期 ISA 门控直连对应 core。AVX2/FMA 门控的翻译单元（如 GEMM 行尾路径）直连 `DotProductF32Avx2`；ISA 无关或跨步场景使用 `DotProductF32Scalar`，后者支持独立的 K 步幅。
 
 ```mermaid
 flowchart TD
-    Start["DotProductF32(a, b, n)"] --> CheckAvx2["检查有效 AVX2 与 FMA"]
-    CheckAvx2 -->|可用| Avx2Path["DotProductF32Avx2"]
-    CheckAvx2 -->|不可用| ScalarPath["DotProductF32Scalar"]
+    Start["调用方（per-ISA 翻译单元）"] --> CheckBuild["编译期 ISA 门控"]
+    CheckBuild -->|AVX2/FMA 构建| Avx2Path["DotProductF32Avx2"]
+    CheckBuild -->|其他构建| ScalarPath["DotProductF32Scalar"]
     Avx2Path --> End["返回浮点结果"]
     ScalarPath --> End
 ```
 
 **图示来源**
-- [src/backend/cpu/kernels/dot_product/dot_product_dispatch.cpp:1-45](../../../src/backend/cpu/kernels/dot_product/dot_product_dispatch.cpp#L1-L45)
+- [src/backend/cpu/kernels/dot_product/dot_product_internal.h:50-53](../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h#L50-L53)
+- [src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp:151](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L151)
 
-AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素，尾部按 32、16、8 分段处理，最后用标量收尾。多目标版本同时计算多个输出通道，使两个 LHS 向量被多次复用，八个累加器加上两个 LHS 寄存器恰好占用 16 个 YMM 寄存器，避免溢出到栈。
+AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素，尾部按 32、16、8 分段处理，最后用标量收尾。
 
 **章节来源**
-- [src/backend/cpu/kernels/dot_product/dot_product_dispatch.cpp:1-45](../../../src/backend/cpu/kernels/dot_product/dot_product_dispatch.cpp#L1-L45)
-- [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp:1-153](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp#L1-L153)
+- [src/backend/cpu/kernels/dot_product/dot_product_internal.h](../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h)
+- [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp)
 
 ### GEMM 内核架构
 GEMM 是 CPU 后端最复杂的 SIMD 内核之一，覆盖：
 - Reference：双精度累加的数值基线。
 - Scalar optimized：纯标量优化 driver，支持 N 连续和 K 连续的 RHS。
-- AVX2/FMA：`M=1..2` 的 full-N 2×4 行对、`M=3..9,K>=128,N>16` 的 16 列权重复用、受限 M=9 或 `M>=10` 的 6×16 blocked；N 连续 RHS 在 `M>=4,K>=128,N>=64` 时走 KC=128 direct。另有 B panel 打包与 6/4/2 行分解。
+- AVX2/FMA：`M=1` 的单行内核、`M=2` 的 full-N 2×4 行对、`M=3..9,K>=128,N>16` 的 16 列权重复用、受限 M=9 或 `M>=10` 的 6×16 blocked。N 连续 RHS 在 `M>=4,K>=128,N>=64` 时走 KC=128 direct。另有 B panel 打包与 6/4/2 行分解。
 - packed-B：消费 `[K-panel][N-block][K-row][N-lane]` artifact 的 scan 与 blocked driver。
 - A32/W16 与 A16/W16：F16/BF16 widening、幅值安全域与同型 FP32 累加。
 - AVX-512 BF16/FP16：同型半精度或混合精度的原生点积扩展路径。
+
+K 连续路径的 `ComputeF32RowAvx2` 处理单行输出和行对分块后剩余的行。每组同时计算 4 列，共享 LHS 向量加载。最后不足 4 列时，逐列调用单目标点积。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp)
 
 逐文件调用链、参数合同、性能数据与 trade-off 见 [GEMM 内核](算子实现详解/GEMM%20内核.md)。
 
@@ -346,7 +349,7 @@ graph LR
 ### 向量化策略总结
 | 内核 | 主要策略 | 关键约束 |
 |---|---|---|
-| 点积 | 8 条独立累加链，主循环 64 元素，尾部 32/16/8 分段 | 有效 AVX2/FMA 检测 |
+| 点积 | 8 条独立累加链，主循环 64 元素，尾部 32/16/8 分段 | 调用方编译期 ISA 门控，AVX2 core 仅限 AVX2/FMA 构建 |
 | GEMM 小 M / K 连续 | 2 行 × 4 列 × K8 行对复用 LHS；`M=3..9,K>=128,N>16` 复用 16 列权重 | LHS K=1、RHS K=1、输出 N=1 |
 | GEMM N 连续 | KC=128、4/2/1 行、16 列 direct | M>=4、K>=128、N>=64、RHS N=1 |
 | GEMM blocked | 6/4/2 × 16 micro-kernel，B panel 预打包；F32 用 direct A | KC=512、NR=16、MR=6；M>=10，或受限 M=9 |
@@ -378,8 +381,8 @@ graph LR
 - 不适合 SIMD fast path 的合法输入应委托 scalar 或 reference，而不是缩小 operator 合同。
 
 **章节来源**
-- [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp:1-153](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp#L1-L153)
-- [gemm_a32_w32_avx2.cpp:1-411](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L411)
+- [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp)
+- [gemm_a32_w32_avx2.cpp](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp)
 - [src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp:1-200](../../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L1-L200)
 - [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-129](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L129)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
@@ -482,8 +485,8 @@ AetherMind 的 CPU SIMD 内核采用“构建期工具链检测 + 运行期 CPU 
 - 对 tail 使用分段处理，而不是在热点路径中做复杂判断。
 
 **章节来源**
-- [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp:1-153](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp#L1-L153)
-- [gemm_a32_w32_avx2.cpp:1-411](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L411)
+- [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp)
+- [gemm_a32_w32_avx2.cpp](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp)
 
 ### 缓存分块与临时面板
 - 对大矩阵乘法使用 MC/NC/KC 分块。

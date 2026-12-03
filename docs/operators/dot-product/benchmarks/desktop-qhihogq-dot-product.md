@@ -9,7 +9,7 @@
 
 ## 四路累加与循环边界
 
-- 实验验证独立 FP32 累加链能否提高回退吞吐，并检查短输入开销。分组归约允许 FP32 舍入差异，接口支持零长度、输入别名和自然 `float` 对齐。[接口](../../../../src/backend/cpu/kernels/dot_product/dot_product.h)
+- 实验验证独立 FP32 累加链能否提高回退吞吐，并检查短输入开销。分组归约允许 FP32 舍入差异，接口支持零长度、输入别名和自然 `float` 对齐。[接口](../../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h)
 - 基线源自 `d9d82add03f9b19bb909732b512f1419620791f0`，包含工作树原有的浮点字面量后缀改动。两个版本的源码快照、补丁和反汇编随原始记录保存。
 - 复现时在 `d9d82add` 的工作树应用相应的 `candidate.patch`，再从仓库根目录运行 `bash <raw>/compile.sh` 和 `python3 <raw>/collect.py`。每组 6 对独立进程，交替 A→B 和 B→A，每进程重复 5 次，最短计时 0.02 s。先取进程内 CPU 时间中位数，再计算配对差。另跑 6 对 A/A 估计本机波动。
 - 首轮按元素索引结束主循环。长度 1024 的 A/B 配对中位耗时下降 77.4%，长度 4 增加 0.125 ns（8.3%）。改用完整块计数与显式余数边界后复测。首轮 raw 为 `benchmark-results/operators/dot-product/20261202T155134Z_d9d82add_qhihogq_scalar-four-accumulators/`。
@@ -29,11 +29,11 @@
 | 65536 | 30342.306 | 7629.745 | −75.6% / −74.8% / −74.2% | 1.5% / 2.7% |
 | 1048576 | 515973.599 | 161592.000 | −70.0% / −68.6% / −66.6% | 3.1% / 23.1% |
 
-Accepted。标量回退采用完整块计数与显式余数边界。本机 GCC 将四路累加编译为 `mulps` 和 `addps`。耗时结论限于表中形状及此机的点积微基准，余数路径由正确性测试覆盖。[标量实现](../../../../src/backend/cpu/kernels/dot_product/dot_product_f32_scalar.cpp)
+Accepted。标量回退采用完整块计数与显式余数边界。本机 GCC 将四路累加编译为 `mulps` 和 `addps`。耗时结论限于表中形状及此机的点积微基准，余数路径由正确性测试覆盖。[当前单目标标量实现](../../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h)
 
 ## 多目标标量回退共享 LHS 加载
 
-- 基线是 `d9d82add` 加单目标四路累加与命名空间迁移，逐目标调用单目标内核。候选每组处理 4 个或 2 个目标，共享每次四元素 LHS 加载。每个输出沿用单目标归约顺序。输出与输入重叠时按目标顺序写回，保留既有读写行为。[标量实现](../../../../src/backend/cpu/kernels/dot_product/dot_product_f32_scalar.cpp)
+- 基线是 `d9d82add` 加单目标四路累加与命名空间迁移，逐目标调用单目标内核。候选每组处理 4 个或 2 个目标，共享每次四元素 LHS 加载。每个输出沿用单目标归约顺序。输出与输入重叠时按目标顺序写回，保留既有读写行为。原始记录包含当时的 `dot_product_f32_scalar.cpp`。
 - 早期纯标量数组和调整 GCC 循环向量化的方案在部分本机形状回退。快速试验的源码、反汇编和结果保存在 raw 的 `initial/`、`novector/`、`loop-attribute/`、`lane-loops/` 中。采用 GCC 和 Clang 的四元素向量类型明确输入分组，由编译器按基线 ISA 生成代码。
 - 本轮以多目标分发调用为计时边界，重复读取相同的输入和权重，基准覆盖原有形状并补充双目标与非整块 K。用 `bash <raw>/compile.sh` 构建标量分发的配对程序，运行 `python3 <raw>/collect.py`。计时和配对方法沿用单目标记录。
 - Release 的点积、AVX2 GEMM 和 prepared Linear 回归通过 445 项。GCC 14.2 和 Clang 18.1 分别构建标量分发并通过 14 项，覆盖逐目标数值对照、归约余数、重叠权重行、输出与输入重叠以及零长度。[点积测试](../../../../tests/unit/backend/cpu/kernels/test_cpu_dot_product.cpp)
@@ -61,7 +61,7 @@ Accepted。本机 GCC 的标量回退在 `K=4096`、2–8 个目标的已测形�
 
 ## 独立正 K 步幅
 
-- 单目标和多目标入口增加 `lhs_k_stride` 与 `rhs_k_stride` 重载，步幅以 FP32 元素计。调用方校验偏移与可读范围。双侧单位步幅沿用原入口，跨步使用标量四路累加。多目标跨步按目标顺序写回，以保留输入和输出重叠时的读写行为。[接口](../../../../src/backend/cpu/kernels/dot_product/dot_product.h)
+- 单目标和多目标入口增加 `lhs_k_stride` 与 `rhs_k_stride` 重载，步幅以 FP32 元素计。调用方校验偏移与可读范围。双侧单位步幅沿用原入口，跨步使用标量四路累加。多目标跨步按目标顺序写回，以保留输入和输出重叠时的读写行为。[接口](../../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h)
 - 基线是 `d9d82add` 加此前的点积与字节区间工作树改动。候选包含跨步入口、共享的标量归约和空 K 分发处理。本机 GCC 14.2 的连续标量主循环指令一致，首个余数乘法交换了读取两侧操作数的顺序。
 - Release 的点积、AVX2 GEMM 和 prepared Linear 回归通过 451 项。以 GCC 14.2 和 Clang 18.1 独立编译的标量分发各通过 20 项。ASan/UBSan 构建在 AVX2 可用主机通过 22 项点积用例，使用 `ASAN_OPTIONS=detect_leaks=0`。[点积测试](../../../../tests/unit/backend/cpu/kernels/test_cpu_dot_product.cpp)
 - 用 `bash <raw>/compile.sh` 构建两种连续分发程序，运行 `python3 <raw>/collect.py`。每种分发各运行 6 对 A/B 和 6 对 A/A，交替 A→B 与 B→A，每进程重复 3 次，最短计时 0.015 s，固定 guest CPU 2。AVX2 主机探针通过。
@@ -99,7 +99,7 @@ Accepted。使用内联入口统一两种标量调用。已测形状的配对中
 
 ## 带默认 K 步幅的统一多目标标量入口
 
-- 基线为 `d9d82add` 加此前工作树中的跨步与单目标统一入口。候选的 `DotProductF32MultiTargetScalar` 在 `out` 后接受两个默认值为 1 的 K 步幅。内联入口为连续调用选择原有的六参数调用形式，通过同一循环生成连续与跨步实现。连续实现检查输出别名后对目标分组，跨步按目标顺序写回。[多目标标量入口](../../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h)
+- 基线为 `d9d82add` 加此前工作树中的跨步与单目标统一入口。候选的 `DotProductF32MultiTargetScalar` 在 `out` 后接受两个默认值为 1 的 K 步幅。内联入口为连续调用选择原有的六参数调用形式，通过同一循环生成连续与跨步实现。连续实现检查输出别名后对目标分组，跨步按目标顺序写回。
 - 八参数外部函数及拆出的分组 helper 在快速试验中使 `32 × 1` 慢约 25.5% 和 15.8%。源码、反汇编和快速数据分别归档于 `runtime-branch/` 和 `grouped-helper/`。
 - Release 点积、AVX2 GEMM 和 prepared Linear 回归通过 451 项，含多目标跨步写回顺序、零长度和重叠回归。独立标量分发的 GCC 14.2 与 Clang 18.1 构建各通过 20 项。
 - 运行 `bash <raw>/compile.sh` 和 `python3 <raw>/collect.py`，在 guest CPU 2 采集 6 对 A/B 和 6 对 A/A。交替 A/B 顺序，每进程重复 3 次，最短计时 0.015 s。跨步样本使用 LHS 步幅 2、RHS 步幅 3。
@@ -121,7 +121,7 @@ Accepted。采用统一的内联入口。已测形状中最大的配对中位耗
 
 ## 精简多目标标量实现
 
-- 基线为 `d9d82add` 加工作树的统一标量入口。候选在 `DotProductF32MultiTargetScalar` 内处理单目标和空 K，连续多目标进入六参数分组内核。跨步和连续分组后的尾目标复用同一个逐目标循环。输出与输入重叠时按目标顺序写回。[标量入口](../../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h) · [连续多目标实现](../../../../src/backend/cpu/kernels/dot_product/dot_product_f32_scalar.cpp)
+- 基线为 `d9d82add` 加工作树的统一标量入口。候选在 `DotProductF32MultiTargetScalar` 内处理单目标和空 K，连续多目标进入六参数分组内核。跨步和连续分组后的尾目标复用同一个逐目标循环。输出与输入重叠时按目标顺序写回。原始记录包含当时的 `dot_product_internal.h` 和 `dot_product_f32_scalar.cpp`。
 - Release 点积、AVX2 GEMM 和 prepared Linear 回归通过 451 项。独立标量分发的 GCC 14.2 与 Clang 18.1 构建各通过 20 项。
 - 运行 `bash <raw>/compile.sh` 和 `python3 <raw>/collect.py`，在 guest CPU 2 采集 6 对 A/B 和 6 对 A/A。每进程重复 3 次，最短计时 0.015 s。跨步样本使用 LHS 步幅 2、RHS 步幅 3。
 - raw 为 `benchmark-results/operators/dot-product/20261202T172752Z_d9d82add_qhihogq_multi-target-cleanup/`，含两侧源码、补丁、反汇编、命令、测试日志、JSON、完整结果表和校验和。

@@ -11,7 +11,7 @@
 | 机器 | 记录 | 状态 |
 |---|---|---|
 | 54H5MMI | [54h5mmi-gemm.md](benchmarks/54h5mmi-gemm.md) | CPU-03 identity 已验收（WSL2 限定），KC 选择与裸机证据待补 |
-| QHIHOGQ | 首次采集时新建 | 待重采（2026-09-21 清空） |
+| QHIHOGQ | [desktop-qhihogq-gemm.md](benchmarks/desktop-qhihogq-gemm.md) | FP32 AVX2 单行内核迁移已验证（WSL2 限定） |
 
 原始 artifact 目录 `benchmark-results/operators/gemm/<run-id>/` 被 `.gitignore` 忽略，只存在于各采集机本地。与机器无关、可由源码复核的部分（benchmark/测试/采集脚本、correctness 契约、候选入口与 fallback 边界）随代码评审，不进入本目录。
 

@@ -3,6 +3,7 @@
 #include "aethermind/dtypes/bfloat16.h"
 #include "aethermind/dtypes/half.h"
 #include "aethermind/operators/op_params.h"
+#include "backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2_internal.h"
 #include "backend/cpu/kernels/attention/attention_internal.h"
 
 #include <benchmark/benchmark.h>
@@ -193,7 +194,7 @@ void F32Shapes(benchmark::Benchmark* benchmark) {
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32TwoPassAvx2>, TwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32OnlinePrefillAvx2>, OnlineCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunOnlinePrefillAvx2>, OnlineCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32CachedPrefillAvx2>, CachedCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32TwoPassAvx2>, DecodeTwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2DecodeShapes);
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32OnlineDecodeAvx2>, DecodeOnlineCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2DecodeShapes);

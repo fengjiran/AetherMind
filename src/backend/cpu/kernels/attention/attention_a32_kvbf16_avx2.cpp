@@ -15,7 +15,7 @@ Status RunAttentionKVBF16Avx2(const AttentionA32KernelArgs& args,
     if (args.seq_len >= kMinPairedPrefillRows) {
         return RunPairedPrefill<KVElementFormat::kBF16>(args, read);
     }
-    return RunContiguousHeads<KVElementFormat::kBF16>(args, read);
+    return RunPerHeadTwoPass<KVElementFormat::kBF16>(args, read);
 }
 
 } // namespace aethermind::cpu::detail

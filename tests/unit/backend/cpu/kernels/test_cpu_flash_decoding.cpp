@@ -1,4 +1,5 @@
 #include "aethermind/backend/cpu/cpu_info.h"
+#include "backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2_internal.h"
 #include "backend/cpu/kernels/attention/attention_internal.h"
 #include "inference/test_malloc_interposer.h"
 #include "test_fp_environment_helpers.h"

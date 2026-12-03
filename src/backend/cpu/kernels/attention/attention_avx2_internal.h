@@ -22,6 +22,8 @@ namespace aethermind::cpu::detail {
 namespace {
 
 // NOLINTBEGIN(portability-simd-intrinsics)
+// --- Loads and widening ---
+
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
 
 enum class KVElementFormat {
@@ -29,11 +31,6 @@ enum class KVElementFormat {
     kF16,
     kBF16
 };
-
-void ClearHead(float* output, size_t dims) noexcept {
-    // Avoid a weak floating-point std::fill_n specialization in Debug.
-    std::memset(output, 0, dims * sizeof(float));
-}
 
 template<KVElementFormat Format>
 constexpr size_t kElementBytes = Format == KVElementFormat::kF32
@@ -88,6 +85,20 @@ __m256 LoadEight(const std::byte* data) noexcept {
 }
 
 template<KVElementFormat Format>
+void WidenQueryHead(const std::byte* query, float* widened, size_t dims) noexcept {
+    size_t d = 0;
+    for (; d + 8 <= dims; d += 8) {
+        _mm256_storeu_ps(widened + d, LoadEight<Format>(query + d * kElementBytes<Format>));
+    }
+
+    for (; d < dims; ++d) {
+        widened[d] = LoadScalar<Format>(query + d * kElementBytes<Format>);
+    }
+}
+
+// --- Dot products ---
+
+template<KVElementFormat Format>
 float Dot(const float* query, const std::byte* key, size_t dims) noexcept {
     float sum = 0.0f;
     size_t d = 0;
@@ -108,6 +119,43 @@ float Dot(const float* query, const std::byte* key, size_t dims) noexcept {
         sum += query[d] * LoadScalar<Format>(key + d * kElementBytes<Format>);
     }
     return sum;
+}
+
+struct HeadPair {
+    float first{};
+    float second{};
+};
+
+template<KVElementFormat Format>
+HeadPair DotPair(const float* q0, const float* q1, const std::byte* key, size_t head_dim) noexcept {
+    HeadPair sum;
+    size_t d = 0;
+    for (; d + 8 <= head_dim; d += 8) {
+        const __m256 k = LoadEight<Format>(key + d * kElementBytes<Format>);
+        float products0[8];
+        float products1[8];
+        _mm256_storeu_ps(products0, _mm256_mul_ps(_mm256_loadu_ps(q0 + d), k));
+        _mm256_storeu_ps(products1, _mm256_mul_ps(_mm256_loadu_ps(q1 + d), k));
+        // Interleave two independent chains without changing either head's order.
+        for (size_t lane = 0; lane < 8; ++lane) {
+            sum.first += products0[lane];
+            sum.second += products1[lane];
+        }
+    }
+
+    for (; d < head_dim; ++d) {
+        const float k = LoadScalar<Format>(key + d * kElementBytes<Format>);
+        sum.first += q0[d] * k;
+        sum.second += q1[d] * k;
+    }
+    return sum;
+}
+
+// --- Two-pass accumulation ---
+
+void ClearHead(float* output, size_t dims) noexcept {
+    // Avoid a weak floating-point std::fill_n specialization in Debug.
+    std::memset(output, 0, dims * sizeof(float));
 }
 
 template<KVElementFormat Format>
@@ -155,88 +203,6 @@ void AccumulateHead(const float* query, float* output, size_t head_dim, float sc
     for (; d < head_dim; ++d) {
         output[d] /= denominator;
     }
-}
-
-// A16 needs FP32 local storage for one widened Q and one accumulator. Larger
-// heads retain the reference's fixed-size blocked implementation.
-constexpr size_t kMaxA16HeadDim = 256;
-
-template<KVElementFormat Format, bool A16 = false, typename Args>
-Status RunContiguousHeads(const Args& args, const KVCacheReadBinding& read,
-                          size_t first_row = 0) noexcept {
-    constexpr size_t act_bytes = A16 ? kElementBytes<Format> : sizeof(float);
-    const auto dims = static_cast<size_t>(args.head_dim);
-    const auto& storage = read.storage;
-    const auto group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
-    for (size_t row = first_row; row < static_cast<size_t>(args.seq_len); ++row) {
-        const size_t key_end = read.query_begin + row + 1;
-        for (size_t head = 0; head < static_cast<size_t>(args.num_q_heads); ++head) {
-            const size_t kv_offset = (head / group_size) * storage.head_stride_bytes;
-            const auto* query = reinterpret_cast<const std::byte*>(args.query) +
-                                (row * args.query_row_stride + head * dims) * act_bytes;
-            auto* output = reinterpret_cast<std::byte*>(args.output) +
-                           (row * args.output_row_stride + head * dims) * act_bytes;
-            if constexpr (A16) {
-                float widened[kMaxA16HeadDim];
-                float accum[kMaxA16HeadDim];
-                size_t d = 0;
-                for (; d + 8 <= dims; d += 8) {
-                    _mm256_storeu_ps(widened + d, LoadEight<Format>(query + d * act_bytes));
-                }
-                for (; d < dims; ++d) {
-                    widened[d] = LoadScalar<Format>(query + d * act_bytes);
-                }
-                AccumulateHead<Format>(widened, accum, dims, args.scale,
-                                       storage.key_data + kv_offset, storage.value_data + kv_offset,
-                                       storage.token_stride_bytes, key_end);
-                for (d = 0; d < dims; ++d) {
-                    StoreA16Element(output + d * act_bytes, accum[d], args.act_dtype);
-                }
-            } else {
-                AccumulateHead<Format>(reinterpret_cast<const float*>(query),
-                                       reinterpret_cast<float*>(output), dims, args.scale,
-                                       storage.key_data + kv_offset, storage.value_data + kv_offset,
-                                       storage.token_stride_bytes, key_end);
-            }
-        }
-    }
-    return Status::Ok();
-}
-
-bool HasVectorWidth(const auto& args) noexcept {
-    return args.query_col_stride == 1 && args.output_col_stride == 1 && args.head_dim >= 8;
-}
-
-// --- Pair primitives: one key against two query heads ---
-
-struct HeadPair {
-    float first{};
-    float second{};
-};
-
-template<KVElementFormat Format>
-HeadPair DotPair(const float* q0, const float* q1, const std::byte* key, size_t head_dim) noexcept {
-    HeadPair sum;
-    size_t d = 0;
-    for (; d + 8 <= head_dim; d += 8) {
-        const __m256 k = LoadEight<Format>(key + d * kElementBytes<Format>);
-        float products0[8];
-        float products1[8];
-        _mm256_storeu_ps(products0, _mm256_mul_ps(_mm256_loadu_ps(q0 + d), k));
-        _mm256_storeu_ps(products1, _mm256_mul_ps(_mm256_loadu_ps(q1 + d), k));
-        // Interleave two independent chains without changing either head's order.
-        for (size_t lane = 0; lane < 8; ++lane) {
-            sum.first += products0[lane];
-            sum.second += products1[lane];
-        }
-    }
-
-    for (; d < head_dim; ++d) {
-        const float k = LoadScalar<Format>(key + d * kElementBytes<Format>);
-        sum.first += q0[d] * k;
-        sum.second += q1[d] * k;
-    }
-    return sum;
 }
 
 // ExtraKeyForSecondQuery is used only for consecutive Prefill rows. The
@@ -328,16 +294,55 @@ void AccumulateHeadPair(const float* q0, const float* q1, float* out0, float* ou
     }
 }
 
-template<KVElementFormat Format>
-void WidenQueryHead(const std::byte* query, float* widened, size_t dims) noexcept {
-    size_t d = 0;
-    for (; d + 8 <= dims; d += 8) {
-        _mm256_storeu_ps(widened + d, LoadEight<Format>(query + d * kElementBytes<Format>));
-    }
+// --- Per-head driver ---
 
-    for (; d < dims; ++d) {
-        widened[d] = LoadScalar<Format>(query + d * kElementBytes<Format>);
+bool HasVectorWidth(const auto& args) noexcept {
+    return args.query_col_stride == 1 && args.output_col_stride == 1 && args.head_dim >= 8;
+}
+
+// A16 needs FP32 local storage for one widened Q and one accumulator. Larger
+// heads retain the reference's fixed-size blocked implementation.
+constexpr size_t kMaxA16HeadDim = 256;
+
+template<KVElementFormat Format, bool A16 = false, typename Args>
+Status RunPerHeadTwoPass(const Args& args, const KVCacheReadBinding& read,
+                         size_t first_row = 0) noexcept {
+    constexpr size_t act_bytes = A16 ? kElementBytes<Format> : sizeof(float);
+    const auto head_dim = static_cast<size_t>(args.head_dim);
+    const auto seq_len = static_cast<size_t>(args.seq_len);
+    const auto num_q_heads = static_cast<size_t>(args.num_q_heads);
+    const auto group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
+    const auto& storage = read.storage;
+    for (size_t r = first_row; r < seq_len; ++r) {
+        const size_t key_end = read.query_begin + r + 1;
+        for (size_t head = 0; head < num_q_heads; ++head) {
+            const size_t kv_offset = (head / group_size) * storage.head_stride_bytes;
+            const auto* query = reinterpret_cast<const std::byte*>(args.query) +
+                                (r * args.query_row_stride + head * head_dim) * act_bytes;
+            auto* output = reinterpret_cast<std::byte*>(args.output) +
+                           (r * args.output_row_stride + head * head_dim) * act_bytes;
+            if constexpr (A16) {
+                float widened[kMaxA16HeadDim];
+                float accum[kMaxA16HeadDim];
+                WidenQueryHead<Format>(query, widened, head_dim);
+                AccumulateHead<Format>(widened, accum, head_dim, args.scale,
+                                       storage.key_data + kv_offset,
+                                       storage.value_data + kv_offset,
+                                       storage.token_stride_bytes, key_end);
+                for (size_t d = 0; d < head_dim; ++d) {
+                    StoreA16Element(output + d * act_bytes, accum[d], args.act_dtype);
+                }
+            } else {
+                AccumulateHead<Format>(reinterpret_cast<const float*>(query),
+                                       reinterpret_cast<float*>(output),
+                                       head_dim, args.scale,
+                                       storage.key_data + kv_offset,
+                                       storage.value_data + kv_offset,
+                                       storage.token_stride_bytes, key_end);
+            }
+        }
     }
+    return Status::Ok();
 }
 
 // --- Paired Prefill driver ---
@@ -402,7 +407,7 @@ Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexce
     if (r == seq_len) {
         return Status::Ok();
     }
-    return RunContiguousHeads<Format, A16>(args, read, r);
+    return RunPerHeadTwoPass<Format, A16>(args, read, r);
 }
 
 // --- Grouped Decode driver ---

@@ -1,4 +1,5 @@
 #include "aethermind/backend/cpu/cpu_info.h"
+#include "backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2_internal.h"
 #include "backend/cpu/kernels/attention/attention_internal.h"
 #include "inference/test_malloc_interposer.h"
 #include "test_fp_environment_helpers.h"
@@ -343,7 +344,7 @@ void CheckOnlinePair(RowInputs& data, const std::array<Head, 2>& queries, size_t
             .visible_end = data.keys.size(),
             .query_begin = end0 - 1,
             .query_end = end0 + 1};
-    ASSERT_TRUE(cpu::detail::RunAttentionF32OnlinePrefillAvx2(args, read).ok());
+    ASSERT_TRUE(cpu::detail::RunOnlinePrefillAvx2(args, read).ok());
     bool distinct = false;
     for (size_t i = 0; i < 2; ++i) {
         data.query = queries[i];
@@ -463,7 +464,7 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings)
     args.output = output.data();
     const bool count = test::MallocInterposerAvailable();
     if (count) test::BeginMallocCallCounting();
-    const auto status = cpu::detail::RunAttentionF32OnlinePrefillAvx2(args, read);
+    const auto status = cpu::detail::RunOnlinePrefillAvx2(args, read);
     if (count) {
         const auto c = test::EndMallocCallCounting();
         EXPECT_EQ(c.malloc_calls + c.calloc_calls + c.realloc_calls + c.free_calls + c.aligned_alloc_calls + c.posix_memalign_calls + c.memalign_calls, 0U);

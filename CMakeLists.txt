@@ -28,7 +28,7 @@ cmake_dependent_option(
 option(BACKTRACE_ON_SEGFAULT "Set signal handler to print traceback on segfault" ON)
 option(BUILD_TESTS "Adding test targets." ON)
 option(BUILD_BENCHMARKS "Adding benchmark targets." ON)
-option(AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL "Use experimental FP32 AVX2 online Attention for eligible Prefill calls" OFF)
+option(AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL "Use FP32 AVX2 FlashAttention Prefill with strict replay" ON)
 option(AETHERMIND_EXPERIMENTAL_CACHED_PREFILL "Use experimental FP32 AVX2 score-cached Attention for eligible Prefill calls" OFF)
 set(AETHERMIND_EXPERIMENTAL_FLASH_DECODING "OFF" CACHE STRING "FP32 AVX2 Decode experiment: OFF, ONLINE, or SPLIT")
 set_property(CACHE AETHERMIND_EXPERIMENTAL_FLASH_DECODING PROPERTY STRINGS OFF ONLINE SPLIT)

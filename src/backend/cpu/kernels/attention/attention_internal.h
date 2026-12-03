@@ -43,21 +43,6 @@ struct AttentionA32KernelArgs {
     float scale{};
 };
 
-/// @brief Runs prevalidated causal scaled dot-product FP32 Attention.
-Status RunAttentionF32Reference(const AttentionA32KernelArgs& args,
-                                const KVCacheReadBinding& read) noexcept;
-
-/// @brief Runs prevalidated causal scaled dot-product Attention over a KV16 cache.
-///
-/// Q/output stay F32; K/V are widened from the F16/BF16 cache on read. The
-/// reduction is fixed F32 (independent product/add, ascending head_dim and
-/// visible token order); this TU is compiled with FMA contraction disabled.
-/// `kv_dtype` must be scalar Float(16) or BFloat(16) and match the read
-/// binding's storage dtype (validated by the caller).
-Status RunAttentionKV16Reference(const AttentionA32KernelArgs& args,
-                                 const KVCacheReadBinding& read,
-                                 DataType kv_dtype) noexcept;
-
 /// @brief Cold-path-bound A16 query/output views for one Attention step.
 ///
 /// Q, K/V cache, and output share one 16-bit dtype. Score, softmax, and value
@@ -78,6 +63,21 @@ struct AttentionA16KernelArgs {
     float scale{};
 };
 
+/// @brief Runs prevalidated causal scaled dot-product FP32 Attention.
+Status RunAttentionF32Reference(const AttentionA32KernelArgs& args,
+                                const KVCacheReadBinding& read) noexcept;
+
+/// @brief Runs prevalidated causal scaled dot-product Attention over a KV16 cache.
+///
+/// Q/output stay F32; K/V are widened from the F16/BF16 cache on read. The
+/// reduction is fixed F32 (independent product/add, ascending head_dim and
+/// visible token order); this TU is compiled with FMA contraction disabled.
+/// `kv_dtype` must be scalar Float(16) or BFloat(16) and match the read
+/// binding's storage dtype (validated by the caller).
+Status RunAttentionKV16Reference(const AttentionA32KernelArgs& args,
+                                 const KVCacheReadBinding& read,
+                                 DataType kv_dtype) noexcept;
+
 /// @brief Runs prevalidated causal scaled dot-product A16 Attention.
 ///
 /// `act_dtype` must be scalar Float(16) or BFloat(16) and match the read
@@ -89,17 +89,14 @@ struct AttentionA16KernelArgs {
 Status RunAttentionA16Reference(const AttentionA16KernelArgs& args,
                                 const KVCacheReadBinding& read) noexcept;
 
-// Optional kernels accept the same prevalidated arguments as their references.
+// Registered AVX2 entries accept the same prevalidated arguments as their references.
 Status RunAttentionF32Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-Status RunAttentionF32TwoPassAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-// Direct experimental compute entry. Requires validated FP32 bindings and AVX2/FMA.
-Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-Status RunAttentionF32OnlinePrefillAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-Status RunAttentionF32OnlineDecodeAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-Status RunAttentionF32SplitDecodeAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionKVF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionKVBF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 Status RunAttentionBF16Avx2(const AttentionA16KernelArgs&, const KVCacheReadBinding&) noexcept;
+
+// FP32 AVX2 fallback and direct two-pass baseline.
+Status RunAttentionF32TwoPassAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 
 } // namespace aethermind::cpu::detail
 

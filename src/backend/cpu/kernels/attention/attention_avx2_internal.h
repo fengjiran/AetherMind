@@ -347,9 +347,14 @@ Status RunPerHeadTwoPass(const Args& args, const KVCacheReadBinding& read,
 
 // --- Paired Prefill driver ---
 
-// Short Prefill retains the per-head driver; the dispatch floor is covered by
-// the local A/B matrix and is independent of the invocation's KV capacity.
+// Short Prefill retains the per-head driver; the floor is covered by the
+// local A/B matrix and is independent of the invocation's KV capacity.
 constexpr int64_t kMinPairedPrefillRows = 32;
+
+// FlashAttention Prefill routing floor. The tile kernel accepts any row
+// count; 32 is carried over from the per-head baseline and stays under
+// review until short-shape A/B moves it.
+constexpr int64_t kMinFlashPrefillRows = 32;
 
 template<KVElementFormat Format, bool A16 = false,
          auto PairKernel = AccumulateHeadPair<Format, true>,

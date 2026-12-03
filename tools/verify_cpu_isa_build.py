@@ -12,6 +12,7 @@ import sys
 LIBRARY_SOURCES = {
     "src/backend/cpu/kernels/add_rmsnorm/add_rmsnorm_a32_w32_avx2.cpp",
     "src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp",
+    "src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp",
     "src/backend/cpu/kernels/attention/attention_a32_kvbf16_avx2.cpp",
     "src/backend/cpu/kernels/attention/attention_abf16_kvbf16_avx2.cpp",
     "src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp",

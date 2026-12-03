@@ -28,8 +28,8 @@ using Head = std::array<float, kHeadDim>;
 
 // Prevalidated contiguous single head. Only the two visible prefixes reach this
 // routine. On replay, the caller computes the complete row from token zero.
-bool TryOnlineRow(const Head& query, std::span<const Head> keys,
-                  std::span<const Head> values, Head& output) {
+bool TryFlashPrefillRow(const Head& query, std::span<const Head> keys,
+                        std::span<const Head> values, Head& output) {
     Head numerator{};
     std::array<float, kBlockKeys> scores;
     float maximum = -std::numeric_limits<float>::infinity();
@@ -118,7 +118,7 @@ struct RowInputs {
     }
 
     bool Compute(size_t end, Head& output) {
-        if (TryOnlineRow(query, std::span(keys).first(end), std::span(values).first(end), output)) {
+        if (TryFlashPrefillRow(query, std::span(keys).first(end), std::span(values).first(end), output)) {
             return true;
         }
         Reference(end, output);
@@ -126,7 +126,7 @@ struct RowInputs {
     }
 };
 
-class CPUAttentionOnlineSoftmax : public ::testing::Test {
+class CPUAttentionFlashPrefillScalar : public ::testing::Test {
 protected:
     void SetUp() override { ASSERT_TRUE(environment.ok()); }
 
@@ -134,7 +134,7 @@ private:
     test::ScopedNearestGradualUnderflow environment;
 };
 
-TEST_F(CPUAttentionOnlineSoftmax, RescalesBothSumsWhenKey65RaisesMaximum) {
+TEST_F(CPUAttentionFlashPrefillScalar, RescalesBothSumsWhenKey65RaisesMaximum) {
     RowInputs row(65);
     for (auto& v: row.values) {
         v.fill(-1.0F);
@@ -152,7 +152,7 @@ TEST_F(CPUAttentionOnlineSoftmax, RescalesBothSumsWhenKey65RaisesMaximum) {
     }
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, FiniteRowsMeetComponentBudgetThrough2048Keys) {
+TEST_F(CPUAttentionFlashPrefillScalar, FiniteRowsMeetComponentBudgetThrough2048Keys) {
     double max_error = 0.0;
     double max_budget_fraction = 0.0;
     for (unsigned seed: {17U, 83U, 219U}) {
@@ -184,7 +184,7 @@ TEST_F(CPUAttentionOnlineSoftmax, FiniteRowsMeetComponentBudgetThrough2048Keys) 
     RecordProperty("maximum_budget_fraction", ::testing::PrintToString(max_budget_fraction));
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, NegativeInfinityPrefixRecoversAtFirstFiniteKey) {
+TEST_F(CPUAttentionFlashPrefillScalar, NegativeInfinityPrefixRecoversAtFirstFiniteKey) {
     RowInputs row(65);
     for (size_t j = 0; j < 64; ++j) {
         row.keys[j][0] = -std::numeric_limits<float>::infinity();
@@ -201,7 +201,7 @@ TEST_F(CPUAttentionOnlineSoftmax, NegativeInfinityPrefixRecoversAtFirstFiniteKey
     }
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, RescaleFactorCanBeSubnormalOrRoundToZero) {
+TEST_F(CPUAttentionFlashPrefillScalar, RescaleFactorCanBeSubnormalOrRoundToZero) {
     RowInputs row(65);
     for (size_t j = 0; j < 64; ++j) {
         row.values[j].fill(1.0F);
@@ -217,7 +217,7 @@ TEST_F(CPUAttentionOnlineSoftmax, RescaleFactorCanBeSubnormalOrRoundToZero) {
     EXPECT_EQ(output, Head{});
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, ExceptionalScoresReplayTheEntireRow) {
+TEST_F(CPUAttentionFlashPrefillScalar, ExceptionalScoresReplayTheEntireRow) {
     RowInputs row(65);
     row.query[0] = 2.0F;
     for (float key: {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(),
@@ -231,7 +231,7 @@ TEST_F(CPUAttentionOnlineSoftmax, ExceptionalScoresReplayTheEntireRow) {
     }
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, OnlyTheSecondRowSeesTheDiagonalNaN) {
+TEST_F(CPUAttentionFlashPrefillScalar, OnlyTheSecondRowSeesTheDiagonalNaN) {
     RowInputs row(65);
     row.values.back()[3] = std::numeric_limits<float>::quiet_NaN();
     Head output;
@@ -247,7 +247,7 @@ TEST_F(CPUAttentionOnlineSoftmax, OnlyTheSecondRowSeesTheDiagonalNaN) {
     }
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, GlobalWeightDeterminesInfiniteValueClassification) {
+TEST_F(CPUAttentionFlashPrefillScalar, GlobalWeightDeterminesInfiniteValueClassification) {
     RowInputs row(65);
     row.values[0][0] = -std::numeric_limits<float>::infinity();
     row.values[0][1] = std::numeric_limits<float>::infinity();
@@ -262,7 +262,7 @@ TEST_F(CPUAttentionOnlineSoftmax, GlobalWeightDeterminesInfiniteValueClassificat
     EXPECT_EQ(output[2], 0.0F);
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, GlobalMaximumDeterminesWeightedValueOverflow) {
+TEST_F(CPUAttentionFlashPrefillScalar, GlobalMaximumDeterminesWeightedValueOverflow) {
     RowInputs row(65);
     row.values[0][0] = row.values[1][0] = std::numeric_limits<float>::max();
     Head output;
@@ -273,7 +273,7 @@ TEST_F(CPUAttentionOnlineSoftmax, GlobalMaximumDeterminesWeightedValueOverflow) 
     EXPECT_EQ(output, Head{});
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, LargeFiniteTermsCancelInReferenceOrder) {
+TEST_F(CPUAttentionFlashPrefillScalar, LargeFiniteTermsCancelInReferenceOrder) {
     RowInputs row(65);
     const float weight = std::exp(-1.0F);
     float prefix = 0.0F;
@@ -288,7 +288,7 @@ TEST_F(CPUAttentionOnlineSoftmax, LargeFiniteTermsCancelInReferenceOrder) {
     EXPECT_EQ(output, Head{});
 }
 
-TEST_F(CPUAttentionOnlineSoftmax, LongOppositeSignRunsMeetAbsoluteBudgetNearZero) {
+TEST_F(CPUAttentionFlashPrefillScalar, LongOppositeSignRunsMeetAbsoluteBudgetNearZero) {
     RowInputs row(2048);
     const float weight = std::exp(-1.0F);
     for (size_t j = 0; j < 1024; ++j) {
@@ -304,7 +304,7 @@ TEST_F(CPUAttentionOnlineSoftmax, LongOppositeSignRunsMeetAbsoluteBudgetNearZero
 }
 
 #if defined(AETHERMIND_TEST_HAS_AVX2_FMA)
-class CPUAttentionOnlinePrefillAvx2 : public ::testing::Test {
+class CPUAttentionFlashPrefillAvx2 : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(environment.ok());
@@ -321,8 +321,8 @@ private:
 
 // Compare each SIMD row to both the scalar prototype (including its decision
 // to replay) and the independent reference. NaN payloads are unspecified.
-void CheckOnlinePair(RowInputs& data, const std::array<Head, 2>& queries, size_t end0,
-                     std::array<bool, 2> expect_online, bool require_distinct_online_result = false) {
+void CheckFlashPrefillPair(RowInputs& data, const std::array<Head, 2>& queries, size_t end0,
+                           std::array<bool, 2> expect_flash, bool require_distinct_flash_result = false) {
     std::array<float, 2 * kHeadDim> flat_queries, output{};
     std::copy(queries[0].begin(), queries[0].end(), flat_queries.begin());
     std::copy(queries[1].begin(), queries[1].end(), flat_queries.begin() + kHeadDim);
@@ -344,12 +344,12 @@ void CheckOnlinePair(RowInputs& data, const std::array<Head, 2>& queries, size_t
             .visible_end = data.keys.size(),
             .query_begin = end0 - 1,
             .query_end = end0 + 1};
-    ASSERT_TRUE(cpu::detail::RunOnlinePrefillAvx2(args, read).ok());
+    ASSERT_TRUE(cpu::detail::RunFlashAttentionF32Avx2(args, read).ok());
     bool distinct = false;
     for (size_t i = 0; i < 2; ++i) {
         data.query = queries[i];
         Head scalar{}, reference{};
-        ASSERT_EQ(data.Compute(end0 + i, scalar), expect_online[i]);
+        ASSERT_EQ(data.Compute(end0 + i, scalar), expect_flash[i]);
         data.Reference(end0 + i, reference);
         for (size_t d = 0; d < kHeadDim; ++d) {
             if (std::isnan(reference[d])) {
@@ -365,12 +365,118 @@ void CheckOnlinePair(RowInputs& data, const std::array<Head, 2>& queries, size_t
             }
         }
     }
-    if (require_distinct_online_result) {
-        EXPECT_TRUE(distinct) << "The healthy row must distinguish online from two-pass rounding";
+    if (require_distinct_flash_result) {
+        EXPECT_TRUE(distinct) << "The healthy row must distinguish FlashAttention from two-pass rounding";
     }
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, MatchesScalarAcrossCausalBlockBoundaries) {
+TEST_F(CPUAttentionFlashPrefillAvx2, DispatchRescalesWhenLaterBlockRaisesMaximum) {
+    constexpr size_t rows = 32;
+    RowInputs data(kBlockKeys + rows);
+    for (size_t token = 0; token < kBlockKeys; ++token) {
+        data.values[token][0] = 1.0F;
+    }
+    data.keys[kBlockKeys][0] = 6.0F / kScale;
+
+    Head expected{}, two_pass{};
+    ASSERT_TRUE(data.Compute(kBlockKeys + 1, expected));
+    data.Reference(kBlockKeys + 1, two_pass);
+    ASSERT_NE(expected[0], two_pass[0]);
+
+    constexpr float padding = -99.0F;
+    const size_t capacity = data.keys.size();
+    for (int64_t dims: {8, 9, 63, 64, 65, 128, 257}) {
+        SCOPED_TRACE(dims);
+        const auto head_dim = static_cast<size_t>(dims);
+        const size_t output_stride = head_dim + 1;
+        std::vector<float> query(rows * head_dim), output(rows * output_stride, padding);
+        std::vector<float> keys(capacity * head_dim), values(keys.size());
+        for (size_t row = 0; row < rows; ++row) {
+            query[(row + 1) * head_dim - 1] = 1.0F;
+        }
+        keys[(kBlockKeys + 1) * head_dim - 1] = data.keys[kBlockKeys][0];
+        std::fill_n(values.begin(), kBlockKeys * head_dim, 1.0F);
+        const cpu::detail::AttentionA32KernelArgs args{
+                .query = query.data(),
+                .output = output.data(),
+                .seq_len = rows,
+                .num_q_heads = 1,
+                .num_kv_heads = 1,
+                .head_dim = dims,
+                .query_row_stride = static_cast<int64_t>(head_dim),
+                .query_col_stride = 1,
+                .output_row_stride = static_cast<int64_t>(output_stride),
+                .output_col_stride = 1,
+                .scale = kScale};
+        const KVCacheReadBinding read{
+                .storage = {.key_data = reinterpret_cast<std::byte*>(keys.data()),
+                            .value_data = reinterpret_cast<std::byte*>(values.data()),
+                            .dtype = DataType::Float32(),
+                            .num_kv_heads = 1,
+                            .head_dim = head_dim,
+                            .token_capacity = capacity,
+                            .token_stride_bytes = head_dim * sizeof(float),
+                            .head_stride_bytes = capacity * head_dim * sizeof(float)},
+                .committed_end = kBlockKeys,
+                .visible_end = capacity,
+                .query_begin = kBlockKeys,
+                .query_end = capacity};
+        ASSERT_TRUE(cpu::detail::RunAttentionF32Avx2(args, read).ok());
+        for (size_t d = 0; d < head_dim; ++d) {
+            EXPECT_EQ(output[d], expected[0]) << d;
+        }
+        for (size_t row = 0; row < rows; ++row) {
+            EXPECT_EQ(output[row * output_stride + head_dim], padding) << row;
+        }
+    }
+}
+TEST_F(CPUAttentionFlashPrefillAvx2, ScalarTailNaNReplaysOnlyItsVisibleRow) {
+    constexpr size_t dim = 9;
+    constexpr size_t capacity = kBlockKeys + 2;
+    std::array<float, 2 * dim> query{}, output{}, reference{};
+    std::array<float, capacity * dim> keys{}, values{};
+    query[dim - 1] = query.back() = 1.0F;
+    for (size_t token = 0; token < kBlockKeys; ++token) {
+        values[token * dim] = 1.0F;
+    }
+    keys[(kBlockKeys + 1) * dim - 1] = keys.back() = 6.0F / kScale;
+    values.back() = std::numeric_limits<float>::quiet_NaN();
+    cpu::detail::AttentionA32KernelArgs args{
+            .query = query.data(),
+            .output = reference.data(),
+            .seq_len = 2,
+            .num_q_heads = 1,
+            .num_kv_heads = 1,
+            .head_dim = dim,
+            .query_row_stride = dim,
+            .query_col_stride = 1,
+            .output_row_stride = dim,
+            .output_col_stride = 1,
+            .scale = kScale};
+    const KVCacheReadBinding read{
+            .storage = {.key_data = reinterpret_cast<std::byte*>(keys.data()),
+                        .value_data = reinterpret_cast<std::byte*>(values.data()),
+                        .dtype = DataType::Float32(),
+                        .num_kv_heads = 1,
+                        .head_dim = dim,
+                        .token_capacity = capacity,
+                        .token_stride_bytes = dim * sizeof(float),
+                        .head_stride_bytes = keys.size() * sizeof(float)},
+            .committed_end = kBlockKeys,
+            .visible_end = capacity,
+            .query_begin = kBlockKeys,
+            .query_end = capacity};
+    ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, read).ok());
+    args.output = output.data();
+    ASSERT_TRUE(cpu::detail::RunFlashAttentionF32Avx2(args, read).ok());
+    EXPECT_NE(output[0], reference[0]);
+    EXPECT_NEAR(output[0], reference[0], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[0]));
+    EXPECT_EQ(output[dim - 1], 0.0F);
+    EXPECT_EQ(output[dim], reference[dim]);
+    EXPECT_TRUE(std::isnan(output.back()));
+}
+
+TEST_F(CPUAttentionFlashPrefillAvx2, MatchesScalarAcrossCausalBlockBoundaries) {
     RowInputs data(2048);
     std::mt19937 random(219);
     auto sample = [&] { return (static_cast<int>(random() % 2049) - 1024) / 1024.0F; };
@@ -386,13 +492,13 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, MatchesScalarAcrossCausalBlockBoundaries) 
     }
     for (size_t end0: {1, 62, 63, 64, 65, 127, 128, 511, 2047}) {
         SCOPED_TRACE(end0);
-        CheckOnlinePair(data, queries, end0, {true, true}, end0 == 2047);
+        CheckFlashPrefillPair(data, queries, end0, {true, true}, end0 == 2047);
     }
     queries[0][0] = std::numeric_limits<float>::quiet_NaN();
-    CheckOnlinePair(data, queries, 2047, {false, true}, true);
+    CheckFlashPrefillPair(data, queries, 2047, {false, true}, true);
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, DiagonalPoisonAndRescaleAffectOnlyVisibleRow) {
+TEST_F(CPUAttentionFlashPrefillAvx2, DiagonalPoisonAndRescaleAffectOnlyVisibleRow) {
     for (size_t end0: {63, 64, 65}) {
         SCOPED_TRACE(end0);
         RowInputs data(end0 + 1);
@@ -402,29 +508,29 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, DiagonalPoisonAndRescaleAffectOnlyVisibleR
             v.fill(1.0F);
         }
         data.values.back().fill(0.0F);
-        CheckOnlinePair(data, queries, end0, {true, true});
+        CheckFlashPrefillPair(data, queries, end0, {true, true});
         data.values.back()[13] = std::numeric_limits<float>::quiet_NaN();
-        CheckOnlinePair(data, queries, end0, {true, false});
+        CheckFlashPrefillPair(data, queries, end0, {true, false});
         data.values[0][0] = std::numeric_limits<float>::infinity();
         data.keys.back()[0] = 128.0F / kScale;
-        CheckOnlinePair(data, queries, end0, {false, false});
+        CheckFlashPrefillPair(data, queries, end0, {false, false});
     }
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, ReplaysNegativeInfinityPrefixThroughSecondRowDiagonal) {
+TEST_F(CPUAttentionFlashPrefillAvx2, ReplaysNegativeInfinityPrefixThroughSecondRowDiagonal) {
     RowInputs data(65);
     std::array<Head, 2> queries{data.query, data.query};
     for (size_t j = 0; j < 64; ++j) {
         data.keys[j][0] = -std::numeric_limits<float>::infinity();
     }
     data.values.back().fill(-3.0F);
-    CheckOnlinePair(data, queries, 64, {false, false});
+    CheckFlashPrefillPair(data, queries, 64, {false, false});
     queries[1][0] = 2.0F;
     data.keys.back()[0] = std::numeric_limits<float>::max();
-    CheckOnlinePair(data, queries, 64, {false, false});
+    CheckFlashPrefillPair(data, queries, 64, {false, false});
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, ReplaysOnlyRescaledRowAfterLargePartial) {
+TEST_F(CPUAttentionFlashPrefillAvx2, ReplaysOnlyRescaledRowAfterLargePartial) {
     RowInputs data(2048);
     std::array<Head, 2> queries{data.query, data.query};
     queries[0][0] = 0.0F;
@@ -433,10 +539,10 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, ReplaysOnlyRescaledRowAfterLargePartial) {
         data.keys[1024 + j][0] = 1.0F / kScale;
         data.values[1024 + j][0] = -16.0F * std::exp(-1.0F);
     }
-    CheckOnlinePair(data, queries, 2047, {true, false});
+    CheckFlashPrefillPair(data, queries, 2047, {true, false});
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings) {
+TEST_F(CPUAttentionFlashPrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings) {
     constexpr size_t rows = 3, q_heads = 6, kv_heads = 2, width = q_heads * kHeadDim;
     constexpr size_t capacity = 68, token_stride = kHeadDim + 3, head_stride = capacity * token_stride + 5;
     constexpr size_t q_stride = width + 1, out_stride = width + 5;
@@ -464,7 +570,7 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings)
     args.output = output.data();
     const bool count = test::MallocInterposerAvailable();
     if (count) test::BeginMallocCallCounting();
-    const auto status = cpu::detail::RunOnlinePrefillAvx2(args, read);
+    const auto status = cpu::detail::RunFlashAttentionF32Avx2(args, read);
     if (count) {
         const auto c = test::EndMallocCallCounting();
         EXPECT_EQ(c.malloc_calls + c.calloc_calls + c.realloc_calls + c.free_calls + c.aligned_alloc_calls + c.posix_memalign_calls + c.memalign_calls, 0U);
@@ -475,6 +581,106 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings)
             EXPECT_EQ(output[i], reference[i]);
         } else {
             EXPECT_NEAR(output[i], reference[i], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[i]));
+        }
+    }
+}
+
+TEST_F(CPUAttentionFlashPrefillAvx2, TileRowBoundariesMatchReferenceWithScalarTail) {
+    constexpr size_t head_dim = 65, capacity = 96;
+    for (size_t rows: {8, 9, 16, 17}) {
+        for (size_t query_begin: {40, 70}) {
+            SCOPED_TRACE(rows);
+            SCOPED_TRACE(query_begin);
+            const size_t q_stride = head_dim + 1, out_stride = head_dim + 3;
+            std::vector<float> q(rows * q_stride), output(rows * out_stride, -99.0F), reference = output;
+            std::vector<float> keys(capacity * head_dim), values(keys.size());
+            for (size_t i = 0; i < q.size(); ++i) {
+                q[i] = static_cast<float>(i % 17) / 16.0F;
+            }
+            for (size_t j = 0; j < capacity; ++j) {
+                for (size_t d = 0; d < head_dim; ++d) {
+                    keys[j * head_dim + d] = static_cast<float>((j + d) % 19) / 16.0F;
+                    values[j * head_dim + d] = static_cast<float>((j * d) % 23) / 16.0F;
+                }
+            }
+            cpu::detail::AttentionA32KernelArgs args{.query = q.data(), .output = reference.data(), .seq_len = static_cast<int64_t>(rows), .num_q_heads = 1, .num_kv_heads = 1, .head_dim = head_dim, .query_row_stride = static_cast<int64_t>(q_stride), .query_col_stride = 1, .output_row_stride = static_cast<int64_t>(out_stride), .output_col_stride = 1, .scale = kScale};
+            const KVCacheReadBinding read{
+                    .storage = {.key_data = reinterpret_cast<std::byte*>(keys.data()), .value_data = reinterpret_cast<std::byte*>(values.data()), .dtype = DataType::Float32(), .num_kv_heads = 1, .head_dim = head_dim, .token_capacity = capacity, .token_stride_bytes = head_dim * sizeof(float), .head_stride_bytes = capacity * head_dim * sizeof(float)},
+                    .committed_end = static_cast<int64_t>(query_begin),
+                    .visible_end = capacity,
+                    .query_begin = static_cast<int64_t>(query_begin),
+                    .query_end = static_cast<int64_t>(query_begin + rows)};
+            ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, read).ok());
+            args.output = output.data();
+            const bool count = test::MallocInterposerAvailable();
+            if (count) test::BeginMallocCallCounting();
+            const auto status = cpu::detail::RunFlashAttentionF32Avx2(args, read);
+            if (count) {
+                const auto calls = test::EndMallocCallCounting();
+                EXPECT_EQ(calls.malloc_calls + calls.calloc_calls + calls.realloc_calls + calls.free_calls + calls.aligned_alloc_calls + calls.posix_memalign_calls + calls.memalign_calls, 0U);
+            }
+            ASSERT_TRUE(status.ok());
+            for (size_t i = 0; i < output.size(); ++i) {
+                if (i % out_stride >= head_dim) {
+                    EXPECT_EQ(output[i], reference[i]) << i;
+                } else if (std::isnan(reference[i])) {
+                    EXPECT_TRUE(std::isnan(output[i])) << i;
+                } else if (std::isfinite(reference[i])) {
+                    EXPECT_NEAR(output[i], reference[i], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[i])) << i;
+                } else {
+                    EXPECT_EQ(output[i], reference[i]) << i;
+                }
+            }
+        }
+    }
+}
+
+TEST_F(CPUAttentionFlashPrefillAvx2, GqaTilesMatchReferenceAcrossBlockBoundaries) {
+    constexpr size_t rows = 17, q_heads = 9, kv_heads = 3, capacity = 96;
+    constexpr size_t width = q_heads * kHeadDim, token_stride = kHeadDim + 1, head_stride = capacity * token_stride + 5;
+    constexpr size_t q_stride = width + 2, out_stride = width + 3;
+    std::vector<float> q(rows * q_stride), output(rows * out_stride, -99.0F), reference = output;
+    std::vector<float> keys(kv_heads * head_stride, std::numeric_limits<float>::quiet_NaN()), values = keys;
+    for (size_t i = 0; i < q.size(); ++i) {
+        q[i] = static_cast<float>(i % 17) / 16.0F;
+    }
+    for (size_t h = 0; h < kv_heads; ++h) {
+        for (size_t j = 0; j < capacity; ++j) {
+            for (size_t d = 0; d < kHeadDim; ++d) {
+                const size_t offset = h * head_stride + j * token_stride + d;
+                keys[offset] = static_cast<float>((j + d + h) % 19) / 16.0F;
+                values[offset] = static_cast<float>((j * d + h) % 23) / 16.0F;
+            }
+        }
+    }
+    for (size_t query_begin: {40, 62}) {
+        SCOPED_TRACE(query_begin);
+        cpu::detail::AttentionA32KernelArgs args{.query = q.data(), .output = reference.data(), .seq_len = static_cast<int64_t>(rows), .num_q_heads = q_heads, .num_kv_heads = kv_heads, .head_dim = kHeadDim, .query_row_stride = static_cast<int64_t>(q_stride), .query_col_stride = 1, .output_row_stride = static_cast<int64_t>(out_stride), .output_col_stride = 1, .scale = kScale};
+        const KVCacheReadBinding read{.storage = {.key_data = reinterpret_cast<std::byte*>(keys.data()), .value_data = reinterpret_cast<std::byte*>(values.data()), .dtype = DataType::Float32(), .num_kv_heads = kv_heads, .head_dim = kHeadDim, .token_capacity = capacity, .token_stride_bytes = token_stride * sizeof(float), .head_stride_bytes = head_stride * sizeof(float)},
+                                      .committed_end = static_cast<int64_t>(query_begin),
+                                      .visible_end = capacity,
+                                      .query_begin = static_cast<int64_t>(query_begin),
+                                      .query_end = static_cast<int64_t>(query_begin + rows)};
+        ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, read).ok());
+        args.output = output.data();
+        const bool count = test::MallocInterposerAvailable();
+        if (count) test::BeginMallocCallCounting();
+        const auto status = cpu::detail::RunFlashAttentionF32Avx2(args, read);
+        if (count) {
+            const auto calls = test::EndMallocCallCounting();
+            EXPECT_EQ(calls.malloc_calls + calls.calloc_calls + calls.realloc_calls + calls.free_calls + calls.aligned_alloc_calls + calls.posix_memalign_calls + calls.memalign_calls, 0U);
+        }
+        ASSERT_TRUE(status.ok());
+        for (size_t i = 0; i < output.size(); ++i) {
+            if (i % out_stride >= width) {
+                EXPECT_EQ(output[i], reference[i]) << i;
+            } else if (std::isnan(reference[i])) {
+                EXPECT_TRUE(std::isnan(output[i])) << i;
+            } else if (std::isfinite(reference[i])) {
+                EXPECT_NEAR(output[i], reference[i], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[i])) << i;
+            } else {
+                EXPECT_EQ(output[i], reference[i]) << i;
+            }
         }
     }
 }
@@ -513,7 +719,7 @@ void CheckCachedPair(RowInputs& data, const std::array<Head, 2>& queries, size_t
     }
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, CachedScoresMatchTwoPassAcrossBoundariesAndMaximumGrowth) {
+TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresMatchTwoPassAcrossBoundariesAndMaximumGrowth) {
     RowInputs data(2048);
     std::mt19937 random(219);
     auto sample = [&] { return (static_cast<int>(random() % 2049) - 1024) / 1024.0F; };
@@ -533,7 +739,7 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, CachedScoresMatchTwoPassAcrossBoundariesAn
     }
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, CachedScoresPreserveExceptionalClassifications) {
+TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresPreserveExceptionalClassifications) {
     for (size_t end0: {63, 64, 65, 2047}) {
         SCOPED_TRACE(end0);
         RowInputs data(end0 + 1);
@@ -556,14 +762,14 @@ TEST_F(CPUAttentionOnlinePrefillAvx2, CachedScoresPreserveExceptionalClassificat
     }
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, CachedScoresFallBackBeyondFixedCapacity) {
+TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresFallBackBeyondFixedCapacity) {
     RowInputs data(2049);
     const std::array<Head, 2> queries{data.query, data.query};
     CheckCachedPair(data, queries, 2047);
     CheckCachedPair(data, queries, 2048);
 }
 
-TEST_F(CPUAttentionOnlinePrefillAvx2, CachedScoresHonorOddTailPaddedGroupsWithoutAllocation) {
+TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresHonorOddTailPaddedGroupsWithoutAllocation) {
     constexpr size_t rows = 3, q_heads = 6, kv_heads = 2, width = q_heads * kHeadDim;
     constexpr size_t capacity = 68, token_stride = kHeadDim + 3, head_stride = capacity * token_stride + 5;
     constexpr size_t q_stride = width + 1, out_stride = width + 5;

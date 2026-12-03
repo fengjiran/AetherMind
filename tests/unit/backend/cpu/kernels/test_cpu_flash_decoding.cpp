@@ -94,29 +94,27 @@ private:
 };
 
 struct DecodeInputs {
-    static constexpr size_t kDim = 64;
     static constexpr size_t kQHeads = 9;
     static constexpr size_t kKVHeads = 3;
-    static constexpr size_t kTokenStride = kDim + 3;
-    static constexpr size_t kWidth = kDim * kQHeads;
-    static constexpr size_t kRowStride = kWidth + 5;
 
-    explicit DecodeInputs(size_t context)
-        : head_stride((context + 1) * kTokenStride + 5), keys(kKVHeads * head_stride, kNaN), values(keys) {
+    explicit DecodeInputs(size_t context, size_t head_dim = 64)
+        : dim(head_dim), token_stride(dim + 3), width(dim * kQHeads),
+          head_stride((context + 1) * token_stride + 5), keys(kKVHeads * head_stride, kNaN),
+          values(keys), query(width + 5) {
         for (size_t h = 0; h < kQHeads; ++h) {
-            query[h * kDim] = 1.0F;
-            query[h * kDim + 1] = static_cast<float>(h + 1) / 16.0F;
+            query[h * dim] = 1.0F;
+            query[h * dim + 1] = static_cast<float>(h + 1) / 16.0F;
         }
         for (size_t h = 0; h < kKVHeads; ++h) {
             for (size_t t = 0; t < context; ++t) {
-                const size_t offset = h * head_stride + t * kTokenStride;
-                for (size_t d = 0; d < kDim; ++d) {
+                const size_t offset = h * head_stride + t * token_stride;
+                for (size_t d = 0; d < dim; ++d) {
                     keys[offset + d] = static_cast<float>((t + d + h) % 19) / 8.0F;
                     values[offset + d] = static_cast<float>(static_cast<int>((t * 7 + d + h) % 23) - 11) / 8.0F;
                 }
                 keys[offset] += static_cast<float>(t / 64) * 4.0F;
             }
-            const size_t current = h * head_stride + (context - 1) * kTokenStride;
+            const size_t current = h * head_stride + (context - 1) * token_stride;
             keys[current] += 32.0F;
             values[current] = static_cast<float>(h + 1) * 3.0F;
         }
@@ -124,9 +122,9 @@ struct DecodeInputs {
                         .value_data = reinterpret_cast<std::byte*>(values.data()),
                         .dtype = DataType::Float32(),
                         .num_kv_heads = kKVHeads,
-                        .head_dim = kDim,
+                        .head_dim = dim,
                         .token_capacity = context + 1,
-                        .token_stride_bytes = kTokenStride * sizeof(float),
+                        .token_stride_bytes = token_stride * sizeof(float),
                         .head_stride_bytes = head_stride * sizeof(float)};
         read.committed_end = context - 1;
         read.query_begin = context - 1;
@@ -134,32 +132,32 @@ struct DecodeInputs {
         read.visible_end = context + 1;
     }
 
-    size_t head_stride;
+    size_t dim, token_stride, width, head_stride;
     std::vector<float> keys, values;
-    std::array<float, kRowStride> query{};
+    std::vector<float> query;
     KVCacheReadBinding read{};
 };
 
-void CompareDecode(DecodeInputs& data) {
+void CompareDecode(DecodeInputs& data, bool expect_flash = true) {
     constexpr float kUnwritten = -999.0F;
-    std::array<float, DecodeInputs::kRowStride> expected, output;
-    expected.fill(kUnwritten);
+    std::vector<float> expected(data.query.size(), kUnwritten), output(expected.size());
     cpu::detail::AttentionA32KernelArgs args{
             .query = data.query.data(),
             .output = expected.data(),
             .seq_len = 1,
             .num_q_heads = DecodeInputs::kQHeads,
             .num_kv_heads = DecodeInputs::kKVHeads,
-            .head_dim = DecodeInputs::kDim,
-            .query_row_stride = DecodeInputs::kRowStride,
+            .head_dim = static_cast<int64_t>(data.dim),
+            .query_row_stride = static_cast<int64_t>(data.query.size()),
             .query_col_stride = 1,
-            .output_row_stride = DecodeInputs::kRowStride,
+            .output_row_stride = static_cast<int64_t>(data.query.size()),
             .output_col_stride = 1,
             .scale = 0.125F};
+    EXPECT_EQ(cpu::detail::UseFlashDecode(args, data.read), expect_flash);
     ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, data.read).ok());
     args.output = output.data();
-    for (const auto run: {cpu::detail::RunAttentionF32OnlineDecodeAvx2, cpu::detail::RunAttentionF32SplitDecodeAvx2}) {
-        output.fill(kUnwritten);
+    for (const auto run: {cpu::detail::RunFlashDecode<1>, cpu::detail::RunFlashDecode<>}) {
+        std::fill(output.begin(), output.end(), kUnwritten);
         const bool interpose = test::MallocInterposerAvailable();
         if (interpose) {
             test::BeginMallocCallCounting();
@@ -175,7 +173,7 @@ void CompareDecode(DecodeInputs& data) {
         for (size_t i = 0; i < output.size(); ++i) {
             if (std::isnan(expected[i])) {
                 EXPECT_TRUE(std::isnan(output[i])) << i;
-            } else if (std::isinf(expected[i]) || i >= DecodeInputs::kWidth) {
+            } else if (std::isinf(expected[i]) || i >= data.width) {
                 EXPECT_EQ(output[i], expected[i]) << i;
             } else {
                 EXPECT_NEAR(output[i], expected[i], kAbsoluteTolerance + kRelativeTolerance * std::abs(expected[i])) << i;
@@ -188,16 +186,29 @@ TEST_F(CPUFlashDecodingAvx2, MatchesReferenceAcrossBlockAndSplitBoundaries) {
     for (const size_t context: {1, 15, 16, 63, 64, 65, 255, 256, 257, 513, 2048, 2049, 4096}) {
         SCOPED_TRACE(context);
         DecodeInputs data(context);
+        CompareDecode(data, context >= 16);
+    }
+}
+
+TEST_F(CPUFlashDecodingAvx2, SupportsRuntimeHeadDimensionsAcrossSplits) {
+    for (size_t dim: {8, 9, 63, 65, 128, 257, 512}) {
+        SCOPED_TRACE(dim);
+        DecodeInputs data(dim == 512 ? 2048 : 513, dim);
         CompareDecode(data);
     }
+}
+
+TEST_F(CPUFlashDecodingAvx2, FallsBackWhenHeadExceedsScratchBudget) {
+    DecodeInputs data(513, 513);
+    CompareDecode(data, false);
 }
 
 TEST_F(CPUFlashDecodingAvx2, PreservesNearZeroResultAfterChangingTheMaximum) {
     constexpr size_t context = 2048;
     DecodeInputs data(context);
     for (size_t token = 0; token < context; ++token) {
-        const size_t offset = token * DecodeInputs::kTokenStride;
-        std::fill_n(data.keys.data() + offset, DecodeInputs::kDim, 0.0F);
+        const size_t offset = token * data.token_stride;
+        std::fill_n(data.keys.data() + offset, data.dim, 0.0F);
         data.keys[offset] = token < 1024 ? 0.0F : 8.0F;
         data.values[offset] = token < 1024 ? 16.0F : -16.0F * std::exp(-1.0F);
     }
@@ -206,12 +217,12 @@ TEST_F(CPUFlashDecodingAvx2, PreservesNearZeroResultAfterChangingTheMaximum) {
 
 TEST_F(CPUFlashDecodingAvx2, PreservesNearZeroResultWhenSplitsRegroupTheValueSum) {
     constexpr size_t context = 2048;
-    DecodeInputs data(context);
+    DecodeInputs data(context, 65);
     for (size_t token = 0; token < context; ++token) {
-        const size_t offset = token * DecodeInputs::kTokenStride;
-        std::fill_n(data.keys.data() + offset, DecodeInputs::kDim, 0.0F);
-        data.values[offset] = token < 512 ? 80.0F : token < 1536 ? 0.001F
-                                                                 : -80.0F;
+        const size_t offset = token * data.token_stride;
+        std::fill_n(data.keys.data() + offset, data.dim, 0.0F);
+        data.values[offset + data.dim - 1] = token < 512 ? 80.0F : token < 1536 ? 0.001F
+                                                                                : -80.0F;
     }
     CompareDecode(data);
 }
@@ -220,8 +231,8 @@ TEST_F(CPUFlashDecodingAvx2, PreservesNearZeroResultWithConcentratedWeights) {
     constexpr size_t context = 2048;
     DecodeInputs data(context);
     for (size_t token = 0; token < context; ++token) {
-        const size_t offset = token * DecodeInputs::kTokenStride;
-        std::fill_n(data.keys.data() + offset, DecodeInputs::kDim, 0.0F);
+        const size_t offset = token * data.token_stride;
+        std::fill_n(data.keys.data() + offset, data.dim, 0.0F);
         data.keys[offset] = token == 0 || token == context - 1 ? 0.0F : -88.0F;
         data.values[offset] = token == 0 ? 80.0F : token == context - 1 ? -80.0F
                                                                         : 0.001F;
@@ -232,18 +243,18 @@ TEST_F(CPUFlashDecodingAvx2, PreservesNearZeroResultWithConcentratedWeights) {
 TEST_F(CPUFlashDecodingAvx2, NonFiniteScoresReplayOnlyAffectedQueryHeads) {
     DecodeInputs data(513);
     data.query[0] = kNaN;
-    const size_t last_key_in_second_kv_head = data.head_stride + 512 * DecodeInputs::kTokenStride;
+    const size_t last_key_in_second_kv_head = data.head_stride + 512 * data.token_stride;
     data.keys[last_key_in_second_kv_head] = std::numeric_limits<float>::infinity();
-    data.query[6 * DecodeInputs::kDim] = 2.0F;
+    data.query[6 * data.dim] = 2.0F;
     data.keys[2 * data.head_stride] = std::numeric_limits<float>::max();
     CompareDecode(data);
 }
 
 TEST_F(CPUFlashDecodingAvx2, ReplaysLargeCancellationAndNonFiniteValues) {
-    DecodeInputs data(513);
+    DecodeInputs data(513, 65);
     data.values[0] = std::numeric_limits<float>::max();
-    data.values[DecodeInputs::kTokenStride] = -std::numeric_limits<float>::max();
-    data.values[2 * data.head_stride + 512 * DecodeInputs::kTokenStride + 1] = std::numeric_limits<float>::infinity();
+    data.values[data.token_stride] = -std::numeric_limits<float>::max();
+    data.values[2 * data.head_stride + 512 * data.token_stride + data.dim - 1] = std::numeric_limits<float>::infinity();
     const size_t second_head = data.head_stride;
     data.keys[second_head] = -4096.0F;
     data.values[second_head + 2] = std::numeric_limits<float>::infinity();

@@ -178,27 +178,29 @@ void SmolLM2Shapes(benchmark::Benchmark* benchmark) {
     }
 }
 
-void SmolLM2DecodeShapes(benchmark::Benchmark* benchmark) {
+void FlashDecodeShapes(benchmark::Benchmark* benchmark) {
     for (int64_t context: {16, 128, 513, 520, 2049, 2056, 4096}) {
         benchmark->Args({1, context, 1, 3, 64, 3});
     }
     benchmark->Args({1, 4096, 4, 3, 64, 3});
+    benchmark->Args({1, 513, 1, 3, 65, 3});
+    benchmark->Args({1, 513, 1, 3, 128, 3});
     benchmark->Unit(benchmark::kMillisecond);
 }
 
 void F32Shapes(benchmark::Benchmark* benchmark) {
     Shapes(benchmark);
     SmolLM2Shapes(benchmark);
-    SmolLM2DecodeShapes(benchmark);
+    FlashDecodeShapes(benchmark);
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32TwoPassAvx2>, TwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunOnlinePrefillAvx2>, OnlineCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashAttentionF32Avx2>, FlashPrefillCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32CachedPrefillAvx2>, CachedCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32TwoPassAvx2>, DecodeTwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2DecodeShapes);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32OnlineDecodeAvx2>, DecodeOnlineCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2DecodeShapes);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32SplitDecodeAvx2>, DecodeSplitCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2DecodeShapes);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionF32TwoPassAvx2>, DecodeTwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashDecode<1>>, DecodeOnlineCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashDecode<>>, DecodeSplitCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
 #endif
 BENCHMARK_CAPTURE(BenchmarkAttention, F32, DataType::Float32(), DataType::Float32())->Apply(F32Shapes);
 BENCHMARK_CAPTURE(BenchmarkAttention, KVF16, DataType::Float32(), DataType::Float(16))->Apply(Shapes);

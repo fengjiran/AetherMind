@@ -6,7 +6,7 @@ CPU-04 第二段已接入 [Decode GQA/KV 复用](attention-optimization.md)：�
 
 CPU-04 第三段已接入 [Prefill 双 query 行](attention-optimization.md)：兼容的 AVX2 Prefill 从 32 行起复用相邻行的公共 K/V 前缀，并按行处理 causal 对角。保留两遍扫描与原 FP32 归约，不增加 workspace。
 
-长 Prefill 的 FP32 FlashAttention 候选中，B（严格回放 online softmax）因端到端回退被拒绝；C（双行完整 score 缓存）已通过真实执行计划、模型数值与 A/B 验收，在本机 FP32、head_dim 64、32–2048 行 Prefill 上使 2048-token 公开 Generate 快 37.4%–41.0%。C 默认 OFF，显式设置 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 启用；其他形状保持原路径。[实现方案](attention-optimization.md#flashattention-长-prefill-实现方案) · [C 验收记录](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
+默认构建在 AVX2/FMA、FP32 Q/K/V/output、Q 与输出列连续、`head_dim=64` 且至少 32 行的 Prefill 调用中使用严格回放版 FlashAttention（B）。其余选项取默认值时，设置 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL=OFF` 可恢复两遍路径。历史 A/B 在本机 2048-token 公开 `Generate(1)` 上测得 B 延迟增加约 25%。双行完整 score 缓存（C）仍通过 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 显式选择，本机同一长度相对两遍基线的配对延迟降低了 37.4%–41.0%。[实现方案](attention-optimization.md#flashattention-长-prefill-实现方案) · [B 测量记录](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-端到端-ab-验收) · [C 验收记录](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
 
 Flash-Decoding 已有单线程 `ONLINE` 和 `SPLIT` 实验入口，默认 `OFF`。FP32 SmolLM2-135M 的 512 和 2048-token prompt 均完成逐步 logits、生成轨迹与 KV 水位对照。[单线程实现](attention-optimization.md#单线程实验实现) · [本机证据](benchmarks/desktop-qhihogq-attention.md#flash-decoding-单线程实验)
 

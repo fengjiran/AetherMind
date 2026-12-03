@@ -80,8 +80,8 @@ output[:] = u[:] / l
 
 ### 接入位置与 KV 边界
 
-- CMake 开关 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL` 默认 OFF。打开后，原 registered FP32 AVX2 入口完成 binding 校验，`RunAttentionF32Avx2` 对 Q/K/V/output 全 FP32、Q/output 列连续、`head_dim=64`、至少 32 个 query rows 的调用使用双行候选。32 沿用现有双行门槛，供本次实验覆盖边界；生产阈值留待性能验收。短 Prefill、Decode、非连续列和其他精度继续使用原分派。[AVX2 分派](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp)
-- 沿用 MHA/GQA/MQA 的 query-head 到 KV-head 映射，以本次 binding 的字节 stride 寻址。第 `i` 行只访问绝对位置区间 `[0, query_begin + i + 1)`。共享前缀以外的对角 token 只参与第二行的归约；奇数末行可复用现有单行路径。共享加载也必须遵守各行的算术可见性。[Prefill driver](../../../src/backend/cpu/kernels/attention/attention_avx2_internal.h#L343-L406)
+- CMake 开关 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL` 默认 ON。注册 FP32 AVX2 入口完成 binding 校验后，`RunAttentionF32Avx2` 对 Q/K/V/output 全 FP32、Q/output 列连续、`head_dim=64` 且至少 32 行的 Prefill 使用双行严格回放版本。显式开启 score 缓存时，分派优先选择该候选。其余选项取默认值时，关闭 online Prefill 开关可恢复两遍基线。[AVX2 分派](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp)
+- 沿用 MHA/GQA/MQA 的 query-head 到 KV-head 映射，以本次 binding 的字节 stride 寻址。第 `i` 行只访问绝对位置区间 `[0, query_begin + i + 1)`。共享前缀以外的对角 token 只参与第二行的归约；奇数末行可复用现有单行路径。共享加载也必须遵守各行的算术可见性。[Prefill driver](../../../src/backend/cpu/kernels/attention/attention_avx2_internal.h#L348-L411)
 - K/V 地址仅借用到本次同步调用结束。静态布局、每层写后可读和整份 plan 成功后提交均由现有 binding 与 execution 提供。首版的实现范围是单线程 backend compute body 和对应的测试、基准。[KVCacheReadBinding](../../../include/aethermind/base/kv_cache_binding.h) · [Attention 可见性合同](README.md)
 
 ### 数值与正确性验收
@@ -98,16 +98,16 @@ output[:] = u[:] / l
 | Causal 对角与行隔离 | 把 NaN V 放在仅第二行可见的位置，检查第一行输出；单行 Q 为 NaN 时检查同行配对的另一行。掩蔽位置跳过乘加，避免 `0 × NaN`。 |
 | 块尾、布局和事务 | 覆盖 63/64/65 个可见 key、奇数 query 行、非零 `query_begin`、padded stride 和三种 head 映射。通过真实 ExecutionPlan 检查非法 binding 写输出前失败、合法请求的 KV 提交位置与基线一致。 |
 
-双行微内核复用 `DotPair`，同一块内公共 K/V 只加载一份，额外对角仅更新第二行。当对角恰好开启新块时，只有第二行产生新权重。异常行从位置 0 调用既有单行两遍 AVX2 算法重算，伙伴行使用自己的归约状态。[微内核源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2_internal.h#L18-L158) · [直接计算对照记录](benchmarks/desktop-54h5mmi-attention.md#双行-avx2-online-prefill-微内核)
+双行微内核复用 `DotPair`，同一块内公共 K/V 只加载一份，额外对角仅更新第二行。当对角恰好开启新块时，只有第二行产生新权重。异常行从位置 0 调用既有单行两遍 AVX2 算法重算，伙伴行使用自己的归约状态。[微内核源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp#L65-L210) · [直接计算对照记录](benchmarks/desktop-54h5mmi-attention.md#双行-avx2-online-prefill-微内核)
 
-真实模型验证比较了两种块间处理。直接微内核实验允许重缩放累计量；把它接入 SmolLM2 的全部 30 层后，即使生成 token 相同，接近零的 logits 也可能超出逐分量预算。实验分派现采用保留全局最大值归约顺序的版本：后续块抬高最大值时回放该行，最大值一直相同的行仅计算一次 QK。奇数末行继续走单行两遍内核。直接基准的 `OnlineCompute` 仍测原重缩放候选，`TwoPassCompute` 固定测两遍路径；普通 prepared F32 基准和模型使用所配置的实验分派。[执行计划、回放与模型对照](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界)
+真实模型验证比较了两种块间处理。直接微内核实验允许重缩放累计量；把它接入 SmolLM2 的全部 30 层后，即使生成 token 相同，接近零的 logits 也可能超出逐分量预算。实验分派现采用保留全局最大值归约顺序的版本：后续块抬高最大值时回放该行，最大值一直相同的行仅计算一次 QK。奇数末行继续走单行两遍内核。`OnlineCompute` 通过 `RunOnlinePrefillAvx2` 测量重缩放候选。`TwoPassCompute` 固定走两遍路径。普通 prepared F32 基准和模型使用 `RunAttentionF32Avx2` 的生产分派。[执行计划、回放与模型对照](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界)
 
 ### A/B/C 实验与启用决策
 
 | 版本 | 目的与资源 |
 |---|---|
 | A · 现有双行两遍 Prefill | 本机 2048-token 公开 `Generate(1)` 中位数为 29.47 s，四个独立进程的范围为 26.88–30.32 s；同形状单层 Attention 为 617.1 ms。候选对比时同步复测 A/A。[模型与算子基线](benchmarks/desktop-54h5mmi-attention.md#smollm2-首-token-与同形状-attention-基线) |
-| B · 分块 online softmax | 2 × 64 严格回放分派已通过模型数值验收，但 2048-token 公开 Generate 回退约 25%，生产启用被拒绝；不再优先调块宽。保留实验入口供后续对照。 |
+| B · 分块 online softmax | 2 × 64 严格回放分派通过模型数值验收，现为符合形状条件的 FP32 AVX2 Prefill 默认路径。历史 A/B 在本机 2048-token 公开 `Generate(1)` 上测得延迟增加约 25%。 |
 | C · 双行完整 score 缓存 | **Accepted（本机 FP32 / head_dim 64 / 32–2048 行）**。2 × 64 候选保留全局最大值与原 token 归约顺序，2048-token 公开 Generate 快 37.4%–41.0%；显式开启 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 启用，默认 OFF。 |
 
 在与基线相同的 checkpoint revision、token 序列、CPU affinity、精度和 Release 构建设置下，分别做 A/B、A/C 的独立进程交错比较。**主指标为 2048-token 公开 `Generate(1)` 延迟**。同时采集内部 Prefill、公开 `Generate(9)`、512-token 与更短 prompt、单 token Decode，并通过真实执行计划确认候选命中。计时与采样在不同进程中完成，记录预热、重复次数、进程中位数、配对差值和 raw 路径。[算子开发与优化工作流](../../guides/operator-development-workflow.md)
@@ -120,7 +120,7 @@ output[:] = u[:] / l
 
 ### 沿可见历史分片
 
-单 token Decode 只有一行 query。Flash-Decoding 沿 KV 的 token 维度切出互不重叠的连续区间，各片并行计算局部 Attention，再合并为完整输出。首版候选沿用 FP32 AVX2、`head_dim=64` 和静态 KV；SmolLM2 的 9 个 query heads 分属 3 个 KV heads，片内可沿用同组 query heads 共享 K/V 加载的做法。[Flash-Decoding 原始方案](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) · [当前 GQA Decode 内核](../../../src/backend/cpu/kernels/attention/attention_avx2_internal.h#L408-L464)
+单 token Decode 只有一行 query。Flash-Decoding 沿 KV 的 token 维度切出互不重叠的连续区间，各片并行计算局部 Attention，再合并为完整输出。首版候选沿用 FP32 AVX2、`head_dim=64` 和静态 KV；SmolLM2 的 9 个 query heads 分属 3 个 KV heads，片内可沿用同组 query heads 共享 K/V 加载的做法。[Flash-Decoding 原始方案](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) · [当前 GQA Decode 内核](../../../src/backend/cpu/kernels/attention/attention_avx2_internal.h#L413-L469)
 
 对本次已通过校验的 Decode 调用，各片合起来恰好覆盖 `[0, query_end)`，包括本层 KVCacheUpdate 刚写好的当前 token。每片沿 binding 的实际 stride 读 K/V，每个 query head 独立保留局部最大值 `m_c`、指数和 `l_c`、未归一化的 weighted-V 向量 `u_c`。所有片结束后，按 token 区间起点升序归约。有限值路径对各非空片使用下式，空片跳过。[KV 读窗口](../../../include/aethermind/base/kv_cache_binding.h)
 
@@ -138,7 +138,7 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 
 每个 query head 遇到非有限 score 时，按既有两遍语义重算。过大或非有限 V 触发读取该 V 的 query heads 重算。每片另记录未归一化分量的绝对峰值，包含重缩放前的峰值。发生重缩放或合并多片时，检查片内和片间的峰值。若某分量的峰值同时大于最终分子绝对值及 `1e-5 / epsilon(float) × denominator / key_end`，回放该 head。此经验门槛覆盖块间最大值变化、跨片相消与权重集中三类回归。
 
-有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 SmolLM2 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行所配置的路径。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2_internal.h#L160-L343) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
+有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 SmolLM2 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行所配置的路径。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp#L212-L394) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
 
 ### 实验顺序与启用条件
 

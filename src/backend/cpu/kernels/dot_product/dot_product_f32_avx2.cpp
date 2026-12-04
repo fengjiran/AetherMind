@@ -1,14 +1,10 @@
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "dot_product_internal.h"
 
-#if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
-#endif
 
 namespace aethermind::cpu::detail {
 namespace {
-
-#if defined(__AVX2__) && defined(__FMA__)
 
 // Lane width of one accumulator chain. Every vector stage below the main
 // block is a multiple of this, so each tail stage executes at most once.
@@ -17,11 +13,7 @@ constexpr std::size_t kMainBlock = 64; // 8 chains x 8 lanes
 constexpr std::size_t kTail32 = 32;
 constexpr std::size_t kTail16 = 16;
 
-#endif
-
 } // namespace
-
-#if defined(__AVX2__) && defined(__FMA__)
 
 // NOLINTBEGIN(portability-simd-intrinsics)
 // These entry points are intentionally AVX2/FMA-specific; per-ISA kernels are
@@ -76,7 +68,5 @@ float DotProductF32Avx2(const float* a, const float* b, std::size_t n) noexcept 
     return result;
 }
 // NOLINTEND(portability-simd-intrinsics)
-
-#endif
 
 } // namespace aethermind::cpu::detail

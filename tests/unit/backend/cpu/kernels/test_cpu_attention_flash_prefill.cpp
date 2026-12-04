@@ -26,19 +26,14 @@ constexpr double kAbsoluteTolerance = 1e-5;
 constexpr double kRelativeTolerance = 1e-4;
 using Head = std::array<float, kHeadDim>;
 
-// Prevalidated contiguous single head. Only the two visible prefixes reach this
-// routine. On replay, the caller computes the complete row from token zero.
-bool TryFlashPrefillRow(const Head& query, std::span<const Head> keys,
+// Prevalidated contiguous single head mirroring the kernel's online
+// arithmetic without replay: non-finite scores and values propagate.
+void RunFlashPrefillRow(const Head& query, std::span<const Head> keys,
                         std::span<const Head> values, Head& output) {
     Head numerator{};
     std::array<float, kBlockKeys> scores;
     float maximum = -std::numeric_limits<float>::infinity();
     float denominator = 0.0F;
-    float largest_partial = 0.0F;
-    bool rescaled = false;
-    // A rounding difference at a large value or prefix-sum scale can survive
-    // later cancellation even when the final reference output is zero.
-    constexpr float replay_limit = static_cast<float>(kAbsoluteTolerance / std::numeric_limits<float>::epsilon());
     for (size_t begin = 0; begin < keys.size(); begin += kBlockKeys) {
         const size_t count = std::min(kBlockKeys, keys.size() - begin);
         float block_max = -std::numeric_limits<float>::infinity();
@@ -48,10 +43,9 @@ bool TryFlashPrefillRow(const Head& query, std::span<const Head> keys,
                 dot += query[d] * keys[begin + j][d];
             }
             scores[j] = dot * kScale;
-            if (!std::isfinite(scores[j])) {
-                return false;
+            if (scores[j] > block_max) {
+                block_max = scores[j];
             }
-            block_max = std::max(block_max, scores[j]);
         }
         if (begin == 0) {
             maximum = block_max;
@@ -62,28 +56,18 @@ bool TryFlashPrefillRow(const Head& query, std::span<const Head> keys,
                 component *= factor;
             }
             maximum = block_max;
-            rescaled = true;
         }
         for (size_t j = 0; j < count; ++j) {
             const float weight = std::exp(scores[j] - maximum);
             denominator += weight;
             for (size_t d = 0; d < kHeadDim; ++d) {
-                const float value = values[begin + j][d];
-                if (!(std::abs(value) <= replay_limit)) {
-                    return false;
-                }
-                numerator[d] += weight * value;
-                largest_partial = std::max(largest_partial, std::abs(numerator[d]));
+                numerator[d] += weight * values[begin + j][d];
             }
         }
-    }
-    if (rescaled && largest_partial > replay_limit) {
-        return false;
     }
     for (size_t d = 0; d < kHeadDim; ++d) {
         output[d] = numerator[d] / denominator;
     }
-    return true;
 }
 
 struct RowInputs {
@@ -117,12 +101,8 @@ struct RowInputs {
         ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, read).ok());
     }
 
-    bool Compute(size_t end, Head& output) {
-        if (TryFlashPrefillRow(query, std::span(keys).first(end), std::span(values).first(end), output)) {
-            return true;
-        }
-        Reference(end, output);
-        return false;
+    void Compute(size_t end, Head& output) {
+        RunFlashPrefillRow(query, std::span(keys).first(end), std::span(values).first(end), output);
     }
 };
 
@@ -142,7 +122,7 @@ TEST_F(CPUAttentionFlashPrefillScalar, RescalesBothSumsWhenKey65RaisesMaximum) {
     row.keys.back()[0] = 32.0F; // score 4
     row.values.back().fill(2.0F);
     Head actual, reference;
-    ASSERT_TRUE(row.Compute(65, actual));
+    row.Compute(65, actual);
     row.Reference(65, reference);
     const double old_mass = 64.0 * std::exp(-4.0);
     const double expected = (2.0 - old_mass) / (1.0 + old_mass);
@@ -168,7 +148,7 @@ TEST_F(CPUAttentionFlashPrefillScalar, FiniteRowsMeetComponentBudgetThrough2048K
         for (size_t end: {1, 63, 64, 65, 127, 128, 129, 512, 2048}) {
             SCOPED_TRACE(::testing::Message() << "seed=" << seed << " end=" << end);
             Head actual, reference;
-            ASSERT_TRUE(row.Compute(end, actual));
+            row.Compute(end, actual);
             row.Reference(end, reference);
             for (size_t d = 0; d < kHeadDim; ++d) {
                 ASSERT_TRUE(std::isfinite(actual[d]) && std::isfinite(reference[d])) << "dimension=" << d;
@@ -184,20 +164,22 @@ TEST_F(CPUAttentionFlashPrefillScalar, FiniteRowsMeetComponentBudgetThrough2048K
     RecordProperty("maximum_budget_fraction", ::testing::PrintToString(max_budget_fraction));
 }
 
-TEST_F(CPUAttentionFlashPrefillScalar, NegativeInfinityPrefixRecoversAtFirstFiniteKey) {
+TEST_F(CPUAttentionFlashPrefillScalar, NegativeInfinityPrefixPropagatesNaN) {
     RowInputs row(65);
     for (size_t j = 0; j < 64; ++j) {
         row.keys[j][0] = -std::numeric_limits<float>::infinity();
     }
     row.values.back().fill(-3.0F);
     Head output;
-    ASSERT_FALSE(row.Compute(64, output));
+    row.Compute(64, output);
     for (float value: output) {
         EXPECT_TRUE(std::isnan(value));
     }
-    ASSERT_FALSE(row.Compute(65, output));
+    // exp(-Inf - -Inf) is NaN, so the finite key in the second block cannot
+    // recover the row under mainstream propagation semantics.
+    row.Compute(65, output);
     for (float value: output) {
-        EXPECT_EQ(value, -3.0F);
+        EXPECT_TRUE(std::isnan(value));
     }
 }
 
@@ -208,23 +190,23 @@ TEST_F(CPUAttentionFlashPrefillScalar, RescaleFactorCanBeSubnormalOrRoundToZero)
     }
     Head output, reference;
     row.keys.back()[0] = 96.0F / kScale;
-    ASSERT_TRUE(row.Compute(65, output));
+    row.Compute(65, output);
     row.Reference(65, reference);
     EXPECT_EQ(std::fpclassify(output[0]), FP_SUBNORMAL);
     EXPECT_EQ(output, reference);
     row.keys.back()[0] = 128.0F / kScale;
-    ASSERT_TRUE(row.Compute(65, output));
+    row.Compute(65, output);
     EXPECT_EQ(output, Head{});
 }
 
-TEST_F(CPUAttentionFlashPrefillScalar, ExceptionalScoresReplayTheEntireRow) {
+TEST_F(CPUAttentionFlashPrefillScalar, ExceptionalScoresPropagateNaN) {
     RowInputs row(65);
     row.query[0] = 2.0F;
     for (float key: {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(),
                      std::numeric_limits<float>::max()}) {
         row.keys.back()[0] = key;
         Head output;
-        ASSERT_FALSE(row.Compute(65, output));
+        row.Compute(65, output);
         for (float value: output) {
             EXPECT_TRUE(std::isnan(value));
         }
@@ -235,9 +217,9 @@ TEST_F(CPUAttentionFlashPrefillScalar, OnlyTheSecondRowSeesTheDiagonalNaN) {
     RowInputs row(65);
     row.values.back()[3] = std::numeric_limits<float>::quiet_NaN();
     Head output;
-    ASSERT_TRUE(row.Compute(64, output));
+    row.Compute(64, output);
     EXPECT_EQ(output, Head{});
-    ASSERT_FALSE(row.Compute(65, output));
+    row.Compute(65, output);
     for (size_t d = 0; d < kHeadDim; ++d) {
         if (d == 3) {
             EXPECT_TRUE(std::isnan(output[d]));
@@ -252,55 +234,29 @@ TEST_F(CPUAttentionFlashPrefillScalar, GlobalWeightDeterminesInfiniteValueClassi
     row.values[0][0] = -std::numeric_limits<float>::infinity();
     row.values[0][1] = std::numeric_limits<float>::infinity();
     Head output;
-    ASSERT_FALSE(row.Compute(65, output));
+    row.Compute(65, output);
     EXPECT_EQ(output[0], -std::numeric_limits<float>::infinity());
     EXPECT_EQ(output[1], std::numeric_limits<float>::infinity());
     row.keys.back()[0] = 1024.0F; // exp(-128) rounds to zero in FP32.
-    ASSERT_FALSE(row.Compute(65, output));
+    row.Compute(65, output);
     EXPECT_TRUE(std::isnan(output[0]));
     EXPECT_TRUE(std::isnan(output[1]));
     EXPECT_EQ(output[2], 0.0F);
 }
 
-TEST_F(CPUAttentionFlashPrefillScalar, GlobalMaximumDeterminesWeightedValueOverflow) {
+TEST_F(CPUAttentionFlashPrefillScalar, WeightedValueOverflowPropagatesThroughRescale) {
     RowInputs row(65);
     row.values[0][0] = row.values[1][0] = std::numeric_limits<float>::max();
     Head output;
-    ASSERT_FALSE(row.Compute(64, output));
+    row.Compute(64, output);
     EXPECT_EQ(output[0], std::numeric_limits<float>::infinity());
     row.keys.back()[0] = 1024.0F;
-    ASSERT_FALSE(row.Compute(65, output));
-    EXPECT_EQ(output, Head{});
-}
-
-TEST_F(CPUAttentionFlashPrefillScalar, LargeFiniteTermsCancelInReferenceOrder) {
-    RowInputs row(65);
-    const float weight = std::exp(-1.0F);
-    float prefix = 0.0F;
-    for (size_t j = 0; j < 64; ++j) {
-        row.values[j][0] = 1.0e8F;
-        prefix += weight * row.values[j][0];
+    row.Compute(65, output);
+    // The rescale multiplies the overflowed numerator by zero: Inf * 0 is NaN.
+    EXPECT_TRUE(std::isnan(output[0]));
+    for (size_t d = 1; d < kHeadDim; ++d) {
+        EXPECT_EQ(output[d], 0.0F);
     }
-    row.keys.back()[0] = 1.0F / kScale;
-    row.values.back()[0] = -prefix;
-    Head output;
-    ASSERT_FALSE(row.Compute(65, output));
-    EXPECT_EQ(output, Head{});
-}
-
-TEST_F(CPUAttentionFlashPrefillScalar, LongOppositeSignRunsMeetAbsoluteBudgetNearZero) {
-    RowInputs row(2048);
-    const float weight = std::exp(-1.0F);
-    for (size_t j = 0; j < 1024; ++j) {
-        row.values[j][0] = 16.0F;
-        row.keys[1024 + j][0] = 1.0F / kScale;
-        row.values[1024 + j][0] = -16.0F * weight;
-    }
-    Head actual, reference;
-    ASSERT_FALSE(row.Compute(2048, actual));
-    row.Reference(2048, reference);
-    EXPECT_LT(std::abs(reference[0]), kAbsoluteTolerance);
-    EXPECT_NEAR(actual[0], reference[0], kAbsoluteTolerance);
 }
 
 #if defined(AETHERMIND_TEST_HAS_AVX2_FMA)
@@ -319,10 +275,12 @@ private:
     test::ScopedNearestGradualUnderflow environment;
 };
 
-// Compare each SIMD row to both the scalar prototype (including its decision
-// to replay) and the independent reference. NaN payloads are unspecified.
+// Compare each SIMD row to the scalar prototype (same online semantics: the
+// frozen budget for finite components, classification for non-finite ones)
+// and, for finite components, to the independent reference. NaN payloads are
+// unspecified.
 void CheckFlashPrefillPair(RowInputs& data, const std::array<Head, 2>& queries, size_t end0,
-                           std::array<bool, 2> expect_flash, bool require_distinct_flash_result = false) {
+                           bool require_distinct_flash_result = false) {
     std::array<float, 2 * kHeadDim> flat_queries, output{};
     std::copy(queries[0].begin(), queries[0].end(), flat_queries.begin());
     std::copy(queries[1].begin(), queries[1].end(), flat_queries.begin() + kHeadDim);
@@ -349,18 +307,19 @@ void CheckFlashPrefillPair(RowInputs& data, const std::array<Head, 2>& queries, 
     for (size_t i = 0; i < 2; ++i) {
         data.query = queries[i];
         Head scalar{}, reference{};
-        ASSERT_EQ(data.Compute(end0 + i, scalar), expect_flash[i]);
+        data.Compute(end0 + i, scalar);
         data.Reference(end0 + i, reference);
         for (size_t d = 0; d < kHeadDim; ++d) {
-            if (std::isnan(reference[d])) {
-                ASSERT_TRUE(std::isnan(output[i * kHeadDim + d]));
+            const float actual = output[i * kHeadDim + d];
+            if (std::isnan(scalar[d])) {
+                ASSERT_TRUE(std::isnan(actual)) << "row " << i << " dimension " << d;
+            } else if (!std::isfinite(scalar[d])) {
+                ASSERT_EQ(actual, scalar[d]) << "row " << i << " dimension " << d;
             } else {
-                ASSERT_EQ(output[i * kHeadDim + d], scalar[d]) << "row " << i << " dimension " << d;
+                ASSERT_NEAR(actual, scalar[d], kAbsoluteTolerance + kRelativeTolerance * std::abs(scalar[d])) << "row " << i << " dimension " << d;
                 if (std::isfinite(reference[d])) {
-                    ASSERT_NEAR(output[i * kHeadDim + d], reference[d], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[d]));
-                    distinct |= output[i * kHeadDim + d] != reference[d];
-                } else {
-                    ASSERT_EQ(output[i * kHeadDim + d], reference[d]);
+                    ASSERT_NEAR(actual, reference[d], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[d]));
+                    distinct |= actual != reference[d];
                 }
             }
         }
@@ -379,7 +338,7 @@ TEST_F(CPUAttentionFlashPrefillAvx2, DispatchRescalesWhenLaterBlockRaisesMaximum
     data.keys[kBlockKeys][0] = 6.0F / kScale;
 
     Head expected{}, two_pass{};
-    ASSERT_TRUE(data.Compute(kBlockKeys + 1, expected));
+    data.Compute(kBlockKeys + 1, expected);
     data.Reference(kBlockKeys + 1, two_pass);
     ASSERT_NE(expected[0], two_pass[0]);
 
@@ -430,7 +389,7 @@ TEST_F(CPUAttentionFlashPrefillAvx2, DispatchRescalesWhenLaterBlockRaisesMaximum
         }
     }
 }
-TEST_F(CPUAttentionFlashPrefillAvx2, ScalarTailNaNReplaysOnlyItsVisibleRow) {
+TEST_F(CPUAttentionFlashPrefillAvx2, ScalarTailNaNPropagatesOnlyInVisibleRow) {
     constexpr size_t dim = 9;
     constexpr size_t capacity = kBlockKeys + 2;
     std::array<float, 2 * dim> query{}, output{}, reference{};
@@ -472,7 +431,7 @@ TEST_F(CPUAttentionFlashPrefillAvx2, ScalarTailNaNReplaysOnlyItsVisibleRow) {
     EXPECT_NE(output[0], reference[0]);
     EXPECT_NEAR(output[0], reference[0], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[0]));
     EXPECT_EQ(output[dim - 1], 0.0F);
-    EXPECT_EQ(output[dim], reference[dim]);
+    EXPECT_NEAR(output[dim], reference[dim], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[dim]));
     EXPECT_TRUE(std::isnan(output.back()));
 }
 
@@ -492,10 +451,10 @@ TEST_F(CPUAttentionFlashPrefillAvx2, MatchesScalarAcrossCausalBlockBoundaries) {
     }
     for (size_t end0: {1, 62, 63, 64, 65, 127, 128, 511, 2047}) {
         SCOPED_TRACE(end0);
-        CheckFlashPrefillPair(data, queries, end0, {true, true}, end0 == 2047);
+        CheckFlashPrefillPair(data, queries, end0, end0 == 2047);
     }
     queries[0][0] = std::numeric_limits<float>::quiet_NaN();
-    CheckFlashPrefillPair(data, queries, 2047, {false, true}, true);
+    CheckFlashPrefillPair(data, queries, 2047, true);
 }
 
 TEST_F(CPUAttentionFlashPrefillAvx2, DiagonalPoisonAndRescaleAffectOnlyVisibleRow) {
@@ -508,38 +467,26 @@ TEST_F(CPUAttentionFlashPrefillAvx2, DiagonalPoisonAndRescaleAffectOnlyVisibleRo
             v.fill(1.0F);
         }
         data.values.back().fill(0.0F);
-        CheckFlashPrefillPair(data, queries, end0, {true, true});
+        CheckFlashPrefillPair(data, queries, end0);
         data.values.back()[13] = std::numeric_limits<float>::quiet_NaN();
-        CheckFlashPrefillPair(data, queries, end0, {true, false});
+        CheckFlashPrefillPair(data, queries, end0);
         data.values[0][0] = std::numeric_limits<float>::infinity();
         data.keys.back()[0] = 128.0F / kScale;
-        CheckFlashPrefillPair(data, queries, end0, {false, false});
+        CheckFlashPrefillPair(data, queries, end0);
     }
 }
 
-TEST_F(CPUAttentionFlashPrefillAvx2, ReplaysNegativeInfinityPrefixThroughSecondRowDiagonal) {
+TEST_F(CPUAttentionFlashPrefillAvx2, NegativeInfinityPrefixPropagatesNaN) {
     RowInputs data(65);
     std::array<Head, 2> queries{data.query, data.query};
     for (size_t j = 0; j < 64; ++j) {
         data.keys[j][0] = -std::numeric_limits<float>::infinity();
     }
     data.values.back().fill(-3.0F);
-    CheckFlashPrefillPair(data, queries, 64, {false, false});
+    CheckFlashPrefillPair(data, queries, 64);
     queries[1][0] = 2.0F;
     data.keys.back()[0] = std::numeric_limits<float>::max();
-    CheckFlashPrefillPair(data, queries, 64, {false, false});
-}
-
-TEST_F(CPUAttentionFlashPrefillAvx2, ReplaysOnlyRescaledRowAfterLargePartial) {
-    RowInputs data(2048);
-    std::array<Head, 2> queries{data.query, data.query};
-    queries[0][0] = 0.0F;
-    for (size_t j = 0; j < 1024; ++j) {
-        data.values[j][0] = 16.0F;
-        data.keys[1024 + j][0] = 1.0F / kScale;
-        data.values[1024 + j][0] = -16.0F * std::exp(-1.0F);
-    }
-    CheckFlashPrefillPair(data, queries, 2047, {true, false});
+    CheckFlashPrefillPair(data, queries, 64);
 }
 
 TEST_F(CPUAttentionFlashPrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings) {

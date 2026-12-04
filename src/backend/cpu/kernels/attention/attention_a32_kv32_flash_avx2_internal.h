@@ -21,8 +21,8 @@ Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs&, const KVC
 ///
 /// Callers must validate the bindings and AVX2/FMA support and provide
 /// head_dim>=8, at least two query rows, and unit Q/output column strides.
-/// The online update permits rescaling and can replay individual rows with
-/// two-pass Attention.
+/// The online update permits rescaling; non-finite scores and values
+/// propagate through the online arithmetic without per-row replay.
 Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 
 inline constexpr size_t kMaxDecodeSplits = 8;

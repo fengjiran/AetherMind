@@ -1172,7 +1172,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 | F32 N 连续 KC | 128 | `RunNContiguousDriverAvx2` 的 K panel |
 | F32 N 连续阈值 | `M>=4,K>=128,N>=64` | `CanUseF32NContiguousAvx2` |
 | K 连续 16 列组 | `3<=M<=9,K>=128,N>16` | `PlanF32Avx2` 的 `kRowPairNBlocked` |
-| 宽奇数尾行阈值 | `K>=2048,N>=1024` | `PlanF32Avx2` 的 `include_odd_row` |
+| 宽奇数尾行阈值 | `M 为奇数,K>=2048,N>=1024` | `PlanF32Avx2` 的 `m_full` |
 | W16 `kDirectRows` | 252 | direct-A 的行 block 上限 |
 | A16 `kOutputColumns` | 128 | FP32 sums 的 N block |
 | scalar `kScalarKContiguousOutputBlock` | 4 | K-contiguous 列块 |

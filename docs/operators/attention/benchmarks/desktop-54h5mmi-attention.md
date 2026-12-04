@@ -117,6 +117,44 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 - 正确性：`CPUKernelAttention*:CPUAttentionFlashPrefill*:CPUFlashDecoding*` 64 项通过；新增 tile 行边界（8/9/16/17 行）、对角块跨界、GQA（9/3 heads）与 head_dim 65 标量尾用例，malloc interposer 断言零堆分配。
 - **Preliminary（初测）。** 结论仅覆盖直接入口延迟；配对 A/B、模型 logits 预算与长上下文 profile 仍待按 [算子开发与优化工作流](../../../guides/operator-development-workflow.md) 补齐。
 
+## Score 归约改 lane 向量累加后复测
+
+- 变更：满块 QK 点积由逐 lane 升序串行加改为 8 条目分组、每条目 lane 向量累加 + 每 key 一次水平归约；放弃与两遍 `Dot` 的逐位对齐，改为冻结容差预算验收。该轮 replay 与对角块仍走原升序 `Dot`（下一节删除 replay）。
+- 范围与命令同上节；同机 Release、GCC 14.2、AVX2/FMA/F16C，Google Benchmark 进程内 `median` 聚合，5 repetitions。
+
+| Prefill 行数 | 两遍基线（ms） | Tile Flash（ms） | 上节 Tile Flash（ms） |
+|---:|---:|---:|---:|
+| 16 | 0.045 | 0.032 | 0.033 |
+| 512 | 38.5 | 13.1 | 24.0 |
+| 2048 | 613 | 173 | 372 |
+
+- 复跑确认（5 repetitions）：512 为 12.3 ms、2048 为 175 ms；同轮两遍基线波动到 45.5 / 656 ms（cv 13.8% / 15.3%），未固定 CPU affinity，绝对值以配对进程比较为准。
+
+- 正确性：全部 Attention 相关单测 132 项通过；Flash 聚焦 23 项覆盖 GQA、tile 行边界、标量尾、特殊值分类与零分配。
+- **Preliminary（复测）。** 仅覆盖直接入口延迟；模型 logits 预算、回放频率与独立进程配对 A/B 仍待补齐。
+
+## 删除在线回放后复测
+
+- 变更：FlashAttention Prefill 在线路径删除逐行 replay（`peak`/`rescaled`/`replay` 状态、非有限检测与两遍重算）；非有限 score/V 按主流语义传播，有限输出仍按冻结预算对两遍 reference 验收。对角块与 Decode 路径不受影响。
+- 范围与命令同上节；同机 Release、GCC 14.2、AVX2/FMA/F16C，`median`，两次独立运行（5 与 7 repetitions）。
+
+| Prefill 行数 | 两遍基线（ms） | 无回放 Tile Flash（ms） | 上轮带回放（ms） |
+|---:|---:|---:|---:|
+| 16 | 0.050 | 0.028 | 0.032 |
+| 512 | 41.5 | 11.0–11.7 | 12.3–13.1 |
+| 2048 | 654 | 159–175 | 173–175 |
+
+- 正确性：全部 Attention 相关单测 129 项通过；Flash 聚焦 20 项覆盖 GQA、tile 行边界、标量尾、非有限传播分类与零分配。删除 3 项回放专用用例（相消恢复、参照顺序对拍）。
+- 追加（score FMA）：`ComputeFlashPrefillScoreColumn` 的 chunk 累加改为 `fmadd`，V 累加与对角/两遍路径不变；传播合同允许单一舍入与中间溢出的吸收。同轮对照（7 repetitions）：16 行 0.028→0.028、512 行 12.3→11.2、2048 行 161→148 ms；首次 5-repetition 复跑为 12.2/158 ms，与 cv≈3% 的噪声量级一致。
+- **Preliminary（复测）。** 未固定 CPU affinity；16/512 行约 8%–13% 提升，2048 行收益落在噪声内。模型 logits 预算与生成轨迹的重新验收仍是 O3/O4 剩余项。
+
+## softmax 更新向量化尝试（已回退）
+
+- 尝试：`UpdateOnlineSoftmax` 的块内 max 扫描与指数和改为 8 宽向量化，`expf` 保持标量。
+- 同轮 A/B（9–11 repetitions）：16 行 0.028→0.029、512 行 10.9→10.9–11.6、2048 行 145→147–154 ms；回退后复测 0.028 / 10.6 / 142 ms。无可测收益：`expf` 主导该阶段，标量比较与加法链已被其延迟掩盖，向量化权重循环还引入了 delta/weight 的栈往返。
+- 附带影响：指数和结合序变化会让两处位级对拍用例需要放宽为容差；收益为零时不保留这一合同代价。
+- **Rejected。** 保留标量 `UpdateOnlineSoftmax`。若未来引入经独立数值验收的近似向量 `exp`，再与向量化归约一并评估。
+
 ## 真实 Prefill 分派与模型数值边界
 
 - 范围：同一 SmolLM2-135M、FP32/O2/packed 工作负载，比较默认两遍 A 与 `AETHERMIND_EXPERIMENTAL_ONLINE_PREFILL=ON` 的严格分派 B。B 在后续块抬高最大值时回放受影响行；直接微内核的 `OnlineCompute` 仍代表允许重缩放的旧候选，不用其延迟代替 B。

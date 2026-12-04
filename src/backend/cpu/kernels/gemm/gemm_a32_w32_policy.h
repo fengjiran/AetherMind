@@ -46,14 +46,12 @@ enum class F32Avx2Strategy {
 /// @brief Pure dispatch decision for RunGemmA32W32Avx2Fma.
 ///
 /// `m_full`/`n_full` describe the rectangle covered by the selected driver;
-/// the caller owns the remaining N and M tails. `include_odd_row` asks the
-/// blocked driver to fold the final M row into its B-panel loop.
+/// the caller owns the remaining N and M tails.
 struct F32Avx2Plan {
     F32RhsContiguity rhs_contiguity = F32RhsContiguity::kUnsupported;
     F32Avx2Strategy strategy = F32Avx2Strategy::kNone;
     int64_t m_full = 0;
     int64_t n_full = 0;
-    bool include_odd_row = false;
 };
 
 /// @brief Whether the N-contiguous AVX2 driver amortizes its tile setup.
@@ -70,7 +68,7 @@ inline F32Avx2Plan PlanF32Avx2(const GemmArgs& args) noexcept {
 
     if (args.rhs_k_stride == 1) {
         constexpr int64_t kMaxRowPairMRows = 8;
-        constexpr int64_t kMaxNBlockedRows = 9;
+        constexpr int64_t kMaxRowPairNBlockedMRows = 9;
         constexpr int64_t kMinNBlockedK = 128;
         constexpr int64_t kBlockedOddRowMinK = 2048;
         constexpr int64_t kBlockedOddRowMinN = 1024;
@@ -78,39 +76,41 @@ inline F32Avx2Plan PlanF32Avx2(const GemmArgs& args) noexcept {
         if (args.n < kF32Avx2NR) {
             return {F32RhsContiguity::kKContiguous,
                     F32Avx2Strategy::kRowPairFullN,
-                    args.m, args.n, false};
+                    args.m, args.n};
         }
 
         // Sharing each 16-row weight group across all row pairs amortizes the
         // extra calls only once K is long enough.
-        const bool n_blocked = args.m > 2 && args.m <= kMaxNBlockedRows &&
-                               args.k >= kMinNBlockedK && args.n > kF32Avx2NR;
-        if (n_blocked) {
+        const bool use_row_pair_n_blocked = args.m > 2 && args.m <= kMaxRowPairNBlockedMRows &&
+                                            args.k >= kMinNBlockedK && args.n > kF32Avx2NR;
+        if (use_row_pair_n_blocked) {
             return {F32RhsContiguity::kKContiguous,
                     F32Avx2Strategy::kRowPairNBlocked,
-                    args.m, args.n, false};
+                    args.m, args.n};
         }
 
         if (args.m <= kMaxRowPairMRows) {
             return {F32RhsContiguity::kKContiguous,
                     F32Avx2Strategy::kRowPairFullN,
-                    args.m, args.n, false};
+                    args.m, args.n};
         }
 
         // Wide projections amortize folding the final M row into the B-panel
         // loop; shorter shapes keep it on the row-pair tail, where rereading
         // the RHS costs less.
-        bool include_odd_row = args.k >= kBlockedOddRowMinK && args.n >= kBlockedOddRowMinN;
+        const bool fold_odd_row = args.m % 2 != 0 &&
+                                  args.k >= kBlockedOddRowMinK &&
+                                  args.n >= kBlockedOddRowMinN;
         return {F32RhsContiguity::kKContiguous,
                 F32Avx2Strategy::kPackedPanelTile6x16,
-                include_odd_row ? args.m : args.m - args.m % 2,
-                args.n - args.n % kF32Avx2NR, include_odd_row};
+                fold_odd_row ? args.m : args.m - args.m % 2,
+                args.n - args.n % kF32Avx2NR};
     }
 
     if (args.rhs_n_stride == 1 && CanUseF32NContiguousAvx2(args.m, args.k, args.n)) {
         return {F32RhsContiguity::kNContiguous,
                 F32Avx2Strategy::kNone,
-                args.m, args.n - args.n % kF32Avx2NR, false};
+                args.m, args.n - args.n % kF32Avx2NR};
     }
     return {};
 }

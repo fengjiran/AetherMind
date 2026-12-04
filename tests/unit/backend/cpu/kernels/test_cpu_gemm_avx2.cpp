@@ -617,7 +617,6 @@ TEST(CPUKernelGemmAvx2Policy, SelectsRowPairFullNForNarrowColumns) {
     EXPECT_EQ(plan.strategy, F32Avx2Strategy::kRowPairFullN);
     EXPECT_EQ(plan.m_full, 9);
     EXPECT_EQ(plan.n_full, 15);
-    EXPECT_FALSE(plan.include_odd_row);
 }
 
 TEST(CPUKernelGemmAvx2Policy, SelectsRowPairNBlockedForSmallM) {
@@ -643,7 +642,6 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
     EXPECT_EQ(even.strategy, F32Avx2Strategy::kPackedPanelTile6x16);
     EXPECT_EQ(even.m_full, 10);
     EXPECT_EQ(even.n_full, 64);
-    EXPECT_FALSE(even.include_odd_row);
 
     const cpu::detail::F32Avx2Plan odd =
             cpu::detail::PlanF32Avx2(MakePlanArgs(11, 64, 1024, 1, 1));
@@ -655,13 +653,11 @@ TEST(CPUKernelGemmAvx2Policy, AlignsBlockedRectangleToColumnTiles) {
             cpu::detail::PlanF32Avx2(MakePlanArgs(11, 1025, 2047, 1, 1));
     EXPECT_EQ(plan.m_full, 10);
     EXPECT_EQ(plan.n_full, 1024);
-    EXPECT_FALSE(plan.include_odd_row);
 }
 
 TEST(CPUKernelGemmAvx2Policy, IncludesOddRowOnWideProjections) {
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32Avx2(MakePlanArgs(11, 1024, 2048, 1, 1));
-    EXPECT_TRUE(plan.include_odd_row);
     EXPECT_EQ(plan.m_full, 11);
     EXPECT_EQ(plan.n_full, 1024);
 }

@@ -21,15 +21,11 @@
 #include <algorithm>
 #include <cstddef>
 
-#if defined(__AVX2__) && defined(__FMA__)
 #include "gemm_avx2_internal.h"
 #include <immintrin.h>
-#endif
 
 namespace aethermind::cpu::detail {
 namespace {
-
-#if defined(__AVX2__) && defined(__FMA__)
 
 constexpr int64_t kAvx2RowsPerPair = 2;
 constexpr int64_t kAvx2ColBlock = 4;
@@ -457,7 +453,6 @@ Status RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 }
 
 // NOLINTEND(portability-simd-intrinsics)
-#endif
 
 } // namespace
 

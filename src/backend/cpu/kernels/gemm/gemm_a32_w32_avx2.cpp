@@ -325,9 +325,10 @@ void RunBlockedTile6DriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_f
 
 // Overwrites a nonempty rectangle directly from K-contiguous weight rows.
 void RunKContiguousRowPairAvx2(const GemmArgs& args, int64_t row_begin, int64_t row_end,
-                               int64_t col_begin, int64_t cols) noexcept {
+                               int64_t col_begin, int64_t col_end) noexcept {
     AM_DCHECK(row_begin < row_end);
-    AM_DCHECK(cols > 0);
+    AM_DCHECK(col_begin < col_end);
+    const int64_t cols = col_end - col_begin;
     const auto* lhs = reinterpret_cast<const float*>(args.lhs);
     const auto* rhs = reinterpret_cast<const float*>(args.rhs) + col_begin * args.rhs_n_stride;
     auto* output = reinterpret_cast<float*>(args.output) + col_begin;
@@ -409,7 +410,7 @@ AM_NOINLINE Status RunBlockedWithRowPairTailsAvx2(const GemmArgs& args, int64_t 
     RunCore(args, m_full, n_full);
     if (n_full < args.n) {
         RunKContiguousRowPairAvx2(
-                args, 0, m_full, n_full, args.n - n_full);
+                args, 0, m_full, n_full, args.n);
     }
 
     if (m_full < args.m) {
@@ -428,9 +429,9 @@ Status RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noe
     if (plan.strategy == F32Avx2Strategy::kRowPairNBlocked) {
         int64_t col = 0;
         while (col < args.n) {
-            const int64_t cols = std::min(kBlockedNR, args.n - col);
-            RunKContiguousRowPairAvx2(args, 0, args.m, col, cols);
-            col += cols;
+            const int64_t col_end = col + std::min(kBlockedNR, args.n - col);
+            RunKContiguousRowPairAvx2(args, 0, args.m, col, col_end);
+            col = col_end;
         }
         return Status::Ok();
     }

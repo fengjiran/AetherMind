@@ -627,6 +627,24 @@ TEST(CPUKernelGemmAvx2Policy, SelectsRowPairNBlockedForSmallM) {
               F32Avx2Strategy::kRowPairNBlocked);
 }
 
+TEST(CPUKernelGemmAvx2Policy, SelectsNineRowStrategyAtColumnTileBoundary) {
+    using cpu::detail::F32Avx2Strategy;
+    using cpu::detail::F32RhsContiguity;
+    const cpu::detail::F32Avx2Plan tile =
+            cpu::detail::PlanF32Avx2(MakePlanArgs(9, 16, 128, 1, 128));
+    EXPECT_EQ(tile.rhs_contiguity, F32RhsContiguity::kKContiguous);
+    EXPECT_EQ(tile.strategy, F32Avx2Strategy::kPackedPanelTile6x16);
+    EXPECT_EQ(tile.m_full, 8);
+    EXPECT_EQ(tile.n_full, 16);
+
+    const cpu::detail::F32Avx2Plan above =
+            cpu::detail::PlanF32Avx2(MakePlanArgs(9, 17, 128, 1, 128));
+    EXPECT_EQ(above.rhs_contiguity, F32RhsContiguity::kKContiguous);
+    EXPECT_EQ(above.strategy, F32Avx2Strategy::kRowPairNBlocked);
+    EXPECT_EQ(above.m_full, 9);
+    EXPECT_EQ(above.n_full, 17);
+}
+
 TEST(CPUKernelGemmAvx2Policy, KeepsRowPairFullNForShortKOrTinyM) {
     using cpu::detail::F32Avx2Strategy;
     EXPECT_EQ(cpu::detail::PlanF32Avx2(MakePlanArgs(8, 17, 127, 1, 1)).strategy,

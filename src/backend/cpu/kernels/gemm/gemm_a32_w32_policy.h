@@ -20,6 +20,12 @@ namespace aethermind::cpu::detail {
 /// AVX2 B-panel lane count; must match kGemmAvx2NR in gemm_avx2_internal.h.
 inline constexpr int64_t kF32Avx2NR = 16;
 
+inline constexpr int64_t kMaxRowPairMRows = 8;
+inline constexpr int64_t kMaxRowPairNBlockedMRows = 9;
+inline constexpr int64_t kMinNBlockedK = 128;
+inline constexpr int64_t kBlockedOddRowMinK = 2048;
+inline constexpr int64_t kBlockedOddRowMinN = 1024;
+
 /// @brief Contiguous RHS dimension selected for an F32 AVX2 GEMM.
 enum class F32RhsContiguity {
     kUnsupported,
@@ -54,63 +60,64 @@ struct F32Avx2Plan {
     int64_t n_full = 0;
 };
 
+/// @brief Builds a full-extent K-contiguous row-pair plan.
+constexpr F32Avx2Plan MakeF32Avx2RowPairPlan(const GemmArgs& args,
+                                             F32Avx2Strategy strategy) noexcept {
+    return {F32RhsContiguity::kKContiguous, strategy, args.m, args.n};
+}
+
+/// @brief Builds the K-contiguous packed-panel plan and its aligned core extents.
+constexpr F32Avx2Plan MakeF32Avx2PackedPanelPlan(const GemmArgs& args) noexcept {
+    // Wide projections amortize folding the final M row into the B-panel loop;
+    // shorter shapes keep it on the row-pair tail, where rereading the RHS costs less.
+    const bool fold_odd_row = args.m % 2 != 0 &&
+                              args.k >= kBlockedOddRowMinK &&
+                              args.n >= kBlockedOddRowMinN;
+    return {F32RhsContiguity::kKContiguous,
+            F32Avx2Strategy::kPackedPanelTile6x16,
+            fold_odd_row ? args.m : args.m - args.m % 2,
+            args.n - args.n % kF32Avx2NR};
+}
+
+/// @brief Whether 16-column N blocking amortizes its calls across row pairs.
+constexpr bool CanUseF32RowPairNBlockedAvx2(const GemmArgs& args) noexcept {
+    return args.m > 2 && args.m <= kMaxRowPairNBlockedMRows &&
+           args.k >= kMinNBlockedK && args.n > kF32Avx2NR;
+}
+
+/// @brief Selects the ordered K-contiguous strategy for pre-validated args.
+constexpr F32Avx2Plan PlanF32KContiguousAvx2(const GemmArgs& args) noexcept {
+    if (CanUseF32RowPairNBlockedAvx2(args)) {
+        return MakeF32Avx2RowPairPlan(args, F32Avx2Strategy::kRowPairNBlocked);
+    }
+
+    if (args.n < kF32Avx2NR || args.m <= kMaxRowPairMRows) {
+        return MakeF32Avx2RowPairPlan(args, F32Avx2Strategy::kRowPairFullN);
+    }
+    return MakeF32Avx2PackedPanelPlan(args);
+}
+
 /// @brief Whether the N-contiguous AVX2 driver amortizes its tile setup.
 constexpr bool CanUseF32NContiguousAvx2(int64_t m, int64_t k, int64_t n) noexcept {
     return m >= 4 && k >= 128 && n >= 64;
 }
 
 /// @brief Selects the AVX2 RHS contiguity and blocking strategy for pre-validated args.
-inline F32Avx2Plan PlanF32Avx2(const GemmArgs& args) noexcept {
+constexpr F32Avx2Plan PlanF32Avx2(const GemmArgs& args) noexcept {
     if (args.m <= 0 || args.n <= 0 || args.k <= 0 ||
         args.lhs_k_stride != 1 || args.output_n_stride != 1) {
         return {};
     }
 
     if (args.rhs_k_stride == 1) {
-        constexpr int64_t kMaxRowPairMRows = 8;
-        constexpr int64_t kMaxRowPairNBlockedMRows = 9;
-        constexpr int64_t kMinNBlockedK = 128;
-        constexpr int64_t kBlockedOddRowMinK = 2048;
-        constexpr int64_t kBlockedOddRowMinN = 1024;
-
-        if (args.n < kF32Avx2NR) {
-            return {F32RhsContiguity::kKContiguous,
-                    F32Avx2Strategy::kRowPairFullN,
-                    args.m, args.n};
-        }
-
-        // Sharing each 16-row weight group across all row pairs amortizes the
-        // extra calls only once K is long enough.
-        const bool use_row_pair_n_blocked = args.m > 2 && args.m <= kMaxRowPairNBlockedMRows &&
-                                            args.k >= kMinNBlockedK && args.n > kF32Avx2NR;
-        if (use_row_pair_n_blocked) {
-            return {F32RhsContiguity::kKContiguous,
-                    F32Avx2Strategy::kRowPairNBlocked,
-                    args.m, args.n};
-        }
-
-        if (args.m <= kMaxRowPairMRows) {
-            return {F32RhsContiguity::kKContiguous,
-                    F32Avx2Strategy::kRowPairFullN,
-                    args.m, args.n};
-        }
-
-        // Wide projections amortize folding the final M row into the B-panel
-        // loop; shorter shapes keep it on the row-pair tail, where rereading
-        // the RHS costs less.
-        const bool fold_odd_row = args.m % 2 != 0 &&
-                                  args.k >= kBlockedOddRowMinK &&
-                                  args.n >= kBlockedOddRowMinN;
-        return {F32RhsContiguity::kKContiguous,
-                F32Avx2Strategy::kPackedPanelTile6x16,
-                fold_odd_row ? args.m : args.m - args.m % 2,
-                args.n - args.n % kF32Avx2NR};
+        return PlanF32KContiguousAvx2(args);
     }
 
     if (args.rhs_n_stride == 1 && CanUseF32NContiguousAvx2(args.m, args.k, args.n)) {
         return {F32RhsContiguity::kNContiguous,
                 F32Avx2Strategy::kNone,
-                args.m, args.n - args.n % kF32Avx2NR};
+                args.m,
+                args.n - args.n % kF32Avx2NR};
     }
     return {};
 }

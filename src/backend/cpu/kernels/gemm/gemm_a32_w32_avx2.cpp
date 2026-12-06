@@ -396,18 +396,17 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 
 // ---- L4 orchestration -----------------------------------------------------
 
-// Runs the core over the aligned m_full x n_full rectangle, then overwrites the
-// N and M tails with the row-pair driver. RunCore must write every element of
-// the rectangle itself: its first K panel overwrites the output and later
-// panels accumulate into it. Keep it out of line to limit code size in the
-// dispatcher.
-template<void (*RunCore)(const GemmArgs&, int64_t, int64_t) noexcept>
-AM_NOINLINE Status RunBlockedWithRowPairTailsAvx2(const GemmArgs& args, int64_t m_full,
-                                                  int64_t n_full) noexcept {
+// Runs the blocked core over the aligned m_full x n_full rectangle, then
+// overwrites the N and M tails with the row-pair driver. The core must write
+// every element of the rectangle itself: its first K panel overwrites the
+// output and later panels accumulate into it. Keep it out of line to limit
+// code size in the dispatcher.
+AM_NOINLINE void RunBlockedWithRowPairTailsAvx2(const GemmArgs& args, int64_t m_full,
+                                                int64_t n_full) noexcept {
     AM_DCHECK(m_full >= 0 && m_full <= args.m);
     AM_DCHECK(n_full >= 0 && n_full <= args.n);
 
-    RunCore(args, m_full, n_full);
+    RunBlockedTile6DriverAvx2(args, m_full, n_full);
     if (n_full < args.n) {
         RunKContiguousRowPairAvx2(
                 args, 0, m_full, n_full, args.n);
@@ -417,13 +416,12 @@ AM_NOINLINE Status RunBlockedWithRowPairTailsAvx2(const GemmArgs& args, int64_t 
         RunKContiguousRowPairAvx2(
                 args, m_full, args.m, 0, args.n);
     }
-    return Status::Ok();
 }
 
-Status RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexcept {
+void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexcept {
     if (plan.strategy == F32Avx2Strategy::kRowPairFullN) {
         RunKContiguousRowPairAvx2(args, 0, args.m, 0, args.n);
-        return Status::Ok();
+        return;
     }
 
     if (plan.strategy == F32Avx2Strategy::kRowPairNBlocked) {
@@ -433,11 +431,11 @@ Status RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noe
             RunKContiguousRowPairAvx2(args, 0, args.m, col, col_end);
             col = col_end;
         }
-        return Status::Ok();
+        return;
     }
 
     AM_DCHECK(plan.strategy == F32Avx2Strategy::kPackedPanelTile6x16);
-    return RunBlockedWithRowPairTailsAvx2<RunBlockedTile6DriverAvx2>(args, plan.m_full, plan.n_full);
+    RunBlockedWithRowPairTailsAvx2(args, plan.m_full, plan.n_full);
 }
 
 Status RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
@@ -461,7 +459,8 @@ Status RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 Status RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept {
     const F32Avx2Plan plan = PlanF32Avx2(args);
     if (plan.rhs_contiguity == F32RhsContiguity::kKContiguous) {
-        return RunKContiguousPlanAvx2(args, plan);
+        RunKContiguousPlanAvx2(args, plan);
+        return Status::Ok();
     }
 
     if (plan.rhs_contiguity == F32RhsContiguity::kNContiguous) {

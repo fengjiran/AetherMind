@@ -54,15 +54,13 @@ Status RunGemmAF16WF16Avx512Fp16(const GemmA16W16Args& params) noexcept {
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
     for (int64_t row = 0; row < args.m; ++row) {
         const std::byte* const input_row =
-                args.lhs + static_cast<size_t>(row * args.lhs_m_stride) * sizeof(uint16_t);
+                args.lhs + (row * args.lhs_m_stride) * sizeof(uint16_t);
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
-                    args.rhs +
-                    static_cast<size_t>(col * args.rhs_n_stride) * sizeof(uint16_t);
+                    args.rhs + (col * args.rhs_n_stride) * sizeof(uint16_t);
             StoreA16Element(
                     args.output +
-                            static_cast<size_t>(row * args.output_m_stride +
-                                                col * args.output_n_stride) *
+                            (row * args.output_m_stride + col * args.output_n_stride) *
                                     output_bytes,
                     DotProduct(input_row, weight_row, args.k),
                     params.output_dtype);

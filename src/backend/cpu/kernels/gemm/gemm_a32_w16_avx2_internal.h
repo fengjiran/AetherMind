@@ -46,7 +46,7 @@ bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
 
         for (int c = 0; c < Cols; ++c) {
             const __m256 weights = WeightOps::LoadEight(
-                    args.rhs + static_cast<size_t>((col + c) * args.rhs_n_stride + k) * sizeof(uint16_t));
+                    args.rhs + ((col + c) * args.rhs_n_stride + k) * sizeof(uint16_t));
             __m256& magnitude = weight_magnitude[c % kMagnitudeChains];
             magnitude = _mm256_max_ps(magnitude, _mm256_andnot_ps(sign, weights));
             for (int r = 0; r < Rows; ++r) {
@@ -77,8 +77,7 @@ bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
     for (; k < args.k; ++k) {
         for (int c = 0; c < Cols; ++c) {
             const float weight = WeightOps::LoadOne(
-                    args.rhs + static_cast<size_t>((col + c) * args.rhs_n_stride + k) *
-                                       sizeof(uint16_t));
+                    args.rhs + ((col + c) * args.rhs_n_stride + k) * sizeof(uint16_t));
             max_weight = std::max(max_weight, std::fabs(weight));
             for (int r = 0; r < Rows; ++r) {
                 results[r][c] += input[(row + r) * args.lhs_m_stride + k] * weight;
@@ -151,7 +150,7 @@ bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
     const int64_t a_stride = PackA ? kGemmAvx2KC : args.lhs_m_stride;
     alignas(32) float panel_a[PackA ? kGemmAvx2MB * kGemmAvx2KC : 1];
     alignas(32) float panel_b[kGemmAvx2KC * kGemmAvx2NR];
-    const size_t weight_row_bytes = static_cast<size_t>(args.rhs_n_stride) * sizeof(uint16_t);
+    const size_t weight_row_bytes = args.rhs_n_stride * sizeof(uint16_t);
     for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
         const int64_t kc = std::min(kGemmAvx2KC, args.k - kb);
         for (int64_t mb = 0; mb < m_full; mb += row_block) {
@@ -170,8 +169,7 @@ bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
 
             const float* a = PackA ? panel_a : src_a;
             for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
-                const auto* src = args.rhs +
-                                  static_cast<size_t>(nb * args.rhs_n_stride + kb) * sizeof(uint16_t);
+                const auto* src = args.rhs + (nb * args.rhs_n_stride + kb) * sizeof(uint16_t);
                 if (const float max_b = PackGemmW16BPanelAvx2<WeightOps>(
                             src, weight_row_bytes, kc, panel_b);
                     !GemmReductionMagnitudeIsSafe(max_a, max_b, args.k)) {
@@ -240,7 +238,7 @@ bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
         GemmArgs edge = args;
         edge.m = m_full;
         edge.n -= n_full;
-        edge.rhs += static_cast<size_t>(n_full * args.rhs_n_stride) * sizeof(uint16_t);
+        edge.rhs += (n_full * args.rhs_n_stride) * sizeof(uint16_t);
         edge.output = reinterpret_cast<std::byte*>(output + n_full);
         if (!TryGemmW16Direct<WeightOps>(edge)) {
             return false;

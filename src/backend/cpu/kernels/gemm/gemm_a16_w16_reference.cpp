@@ -11,8 +11,8 @@ bool IsBf16NativeDotProductSafe(const std::byte* input,
     for (int64_t index = 0; index < element_count; ++index) {
         uint16_t input_bits = 0;
         uint16_t weight_bits = 0;
-        std::memcpy(&input_bits, input + static_cast<size_t>(index) * sizeof(uint16_t), sizeof(input_bits));
-        std::memcpy(&weight_bits, weight + static_cast<size_t>(index) * sizeof(uint16_t), sizeof(weight_bits));
+        std::memcpy(&input_bits, input + index * sizeof(uint16_t), sizeof(input_bits));
+        std::memcpy(&weight_bits, weight + index * sizeof(uint16_t), sizeof(weight_bits));
         const unsigned input_exponent = (input_bits >> 7U) & 0xFFU;
         const unsigned weight_exponent = (weight_bits >> 7U) & 0xFFU;
         if (input_exponent == 0xFFU || weight_exponent == 0xFFU) {
@@ -55,7 +55,7 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
             for (int64_t col = 0; col < args.n; ++col) {
                 std::byte* const destination =
                         args.output +
-                        (static_cast<size_t>(row * args.output_m_stride + col * args.output_n_stride)) *
+                        (row * args.output_m_stride + col * args.output_n_stride) *
                                 output_bytes;
                 if (params.output_dtype == DataType::Float32()) {
                     std::memcpy(destination, &zero, sizeof(zero));
@@ -71,23 +71,21 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
     for (int64_t row = 0; row < args.m; ++row) {
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
-                    args.rhs +
-                    static_cast<size_t>(col * args.rhs_n_stride) * weight_bytes;
+                    args.rhs + (col * args.rhs_n_stride) * weight_bytes;
             float sum = 0.0F;
             for (int64_t k = 0; k < args.k; ++k) {
                 const std::byte* const input_element =
                         args.lhs +
-                        (static_cast<size_t>(row * args.lhs_m_stride + k * args.lhs_k_stride)) *
+                        (row * args.lhs_m_stride + k * args.lhs_k_stride) *
                                 input_bytes;
                 const std::byte* const weight_element =
-                        weight_row +
-                        static_cast<size_t>(k * args.rhs_k_stride) * weight_bytes;
+                        weight_row + (k * args.rhs_k_stride) * weight_bytes;
                 sum += LoadA16Element(input_element, params.operand_dtype) *
                        LoadA16Element(weight_element, params.operand_dtype);
             }
             std::byte* const destination =
                     args.output +
-                    (static_cast<size_t>(row * args.output_m_stride + col * args.output_n_stride)) *
+                    (row * args.output_m_stride + col * args.output_n_stride) *
                             output_bytes;
             StoreA16Element(destination, sum, params.output_dtype);
         }

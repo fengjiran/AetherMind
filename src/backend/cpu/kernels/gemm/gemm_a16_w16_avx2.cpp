@@ -37,7 +37,7 @@ float PackActivationRows(const std::byte* source, size_t row_bytes,
     __m256 max_vector = _mm256_setzero_ps();
     float max_tail = 0.0F;
     for (int64_t row = 0; row < rows; ++row) {
-        const auto* input = source + static_cast<size_t>(row) * row_bytes;
+        const auto* input = source + row * row_bytes;
         auto* dest = panel + row * kGemmAvx2KC;
         int64_t k = 0;
         for (; k + 8 <= kc; k += 8) {
@@ -69,7 +69,7 @@ float PackWeightTail(const std::byte* source, size_t row_bytes,
     for (int64_t k = 0; k < kc; ++k) {
         float* dest = panel + k * kGemmAvx2NR;
         for (int64_t col = 0; col < cols; ++col) {
-            dest[col] = Widen::LoadOne(source + static_cast<size_t>(col) * row_bytes + k * sizeof(uint16_t));
+            dest[col] = Widen::LoadOne(source + col * row_bytes + k * sizeof(uint16_t));
             magnitude = std::max(magnitude, std::fabs(dest[col]));
         }
         std::fill(dest + cols, dest + kGemmAvx2NR, 0.0F);
@@ -87,8 +87,8 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
     alignas(32) float panel_a[kGemmAvx2MB * kGemmAvx2KC];
     alignas(32) float panel_b[kGemmAvx2KC * kGemmAvx2NR];
     alignas(32) float sums[kGemmAvx2MB * kOutputColumns];
-    const size_t input_row_bytes = static_cast<size_t>(args.lhs_m_stride) * sizeof(uint16_t);
-    const size_t weight_row_bytes = static_cast<size_t>(args.rhs_n_stride) * sizeof(uint16_t);
+    const size_t input_row_bytes = args.lhs_m_stride * sizeof(uint16_t);
+    const size_t weight_row_bytes = args.rhs_n_stride * sizeof(uint16_t);
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
 
     for (int64_t mb = 0; mb < args.m; mb += kGemmAvx2MB) {
@@ -102,12 +102,12 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
             std::fill_n(sums, padded_rows * padded_cols, 0.0F);
             for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
                 const int64_t kc = std::min(args.k - kb, kGemmAvx2KC);
-                const size_t k_offset = static_cast<size_t>(kb) * sizeof(uint16_t);
+                const size_t k_offset = kb * sizeof(uint16_t);
                 const float max_a = PackActivationRows<Widen>(
-                        args.lhs + static_cast<size_t>(mb) * input_row_bytes + k_offset,
+                        args.lhs + mb * input_row_bytes + k_offset,
                         input_row_bytes, rows, padded_rows, kc, panel_a);
                 for (int64_t col = 0; col < cols; col += kGemmAvx2NR) {
-                    const auto* weight = args.rhs + static_cast<size_t>(nb + col) * weight_row_bytes + k_offset;
+                    const auto* weight = args.rhs + (nb + col) * weight_row_bytes + k_offset;
                     const float max_b = cols - col >= kGemmAvx2NR
                                                 ? PackGemmW16BPanelAvx2<Widen>(weight, weight_row_bytes, kc, panel_b)
                                                 : PackWeightTail<Widen>(weight, weight_row_bytes, cols - col, kc, panel_b);
@@ -136,7 +136,7 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
             }
             for (int64_t row = 0; row < rows; ++row) {
                 auto* dest = args.output +
-                             static_cast<size_t>((mb + row) * args.output_m_stride + nb) * output_bytes;
+                             ((mb + row) * args.output_m_stride + nb) * output_bytes;
                 for (int64_t col = 0; col < cols; ++col) {
                     const float value = sums[row * padded_cols + col];
                     if (!std::isfinite(value)) {
@@ -173,15 +173,14 @@ Status RunAvx2(const GemmA16W16Args& params) noexcept {
 
     for (int64_t row = 0; row < args.m; ++row) {
         const std::byte* const input_row =
-                args.lhs + static_cast<size_t>(row * args.lhs_m_stride) * input_bytes;
+                args.lhs + (row * args.lhs_m_stride) * input_bytes;
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
-                    args.rhs + static_cast<size_t>(col * args.rhs_n_stride) * weight_bytes;
+                    args.rhs + (col * args.rhs_n_stride) * weight_bytes;
             const float sum = DotProduct<Widen>(input_row, weight_row, args.k);
             StoreA16Element(
                     args.output +
-                            static_cast<size_t>(row * args.output_m_stride +
-                                                col * args.output_n_stride) *
+                            (row * args.output_m_stride + col * args.output_n_stride) *
                                     output_bytes,
                     sum, params.output_dtype);
         }

@@ -54,11 +54,10 @@ Status RunGemmABf16WBf16Avx512Bf16(const GemmA16W16Args& params) noexcept {
     const int64_t vector_elements = args.k - args.k % 32;
     for (int64_t row = 0; row < args.m; ++row) {
         const std::byte* const input_row =
-                args.lhs + static_cast<size_t>(row * args.lhs_m_stride) * sizeof(uint16_t);
+                args.lhs + (row * args.lhs_m_stride) * sizeof(uint16_t);
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
-                    args.rhs +
-                    static_cast<size_t>(col * args.rhs_n_stride) * sizeof(uint16_t);
+                    args.rhs + (col * args.rhs_n_stride) * sizeof(uint16_t);
             if (!IsBf16NativeDotProductSafe(input_row, weight_row, vector_elements)) {
                 // Input/weight are disjoint from output. Recomputing the whole
                 // invocation safely replaces any outputs already produced.
@@ -66,8 +65,7 @@ Status RunGemmABf16WBf16Avx512Bf16(const GemmA16W16Args& params) noexcept {
             }
             StoreA16Element(
                     args.output +
-                            static_cast<size_t>(row * args.output_m_stride +
-                                                col * args.output_n_stride) *
+                            (row * args.output_m_stride + col * args.output_n_stride) *
                                     output_bytes,
                     DotProduct(input_row, weight_row, args.k),
                     params.output_dtype);

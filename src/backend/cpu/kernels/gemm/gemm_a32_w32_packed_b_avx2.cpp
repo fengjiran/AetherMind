@@ -82,7 +82,7 @@ void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
 
         for (; col + kPackedBNR <= args.n; col += kPackedBNR) {
             const int64_t weight_n = packed.weight_n_offset + col;
-            const size_t n_block = static_cast<size_t>(weight_n / kPackedBNR);
+            const size_t n_block = weight_n / kPackedBNR;
             __m256 acc0 = _mm256_setzero_ps();
             __m256 acc1 = _mm256_setzero_ps();
             int64_t kb = 0;
@@ -90,8 +90,7 @@ void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
             while (kb < args.k) {
                 const int64_t kc_len = std::min(kPackedBKC, args.k - kb);
                 const size_t panel_index =
-                        (k_panel * static_cast<size_t>(packed.n_blocks) + n_block) *
-                        static_cast<size_t>(kPackedBKC * kPackedBNR);
+                        (k_panel * packed.n_blocks + n_block) * (kPackedBKC * kPackedBNR);
                 const float* const b_panel = packed_b_data + panel_index;
                 for (int64_t kk = 0; kk < kc_len; ++kk) {
                     const __m256 x = _mm256_broadcast_ss(
@@ -133,7 +132,7 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
     float* const output_data = reinterpret_cast<float*>(args.output);
     const float* const packed_b_data = reinterpret_cast<const float*>(packed.packed_b);
 
-    alignas(32) float buf_a[static_cast<size_t>(kPackedBMB * kPackedBKC)];
+    alignas(32) float buf_a[kPackedBMB * kPackedBKC];
     int64_t kb = 0;
     size_t k_panel = 0;
     while (kb < args.k) {
@@ -145,10 +144,9 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
                                kc_len, buf_a);
             for (int64_t nb = 0; nb < n_full; nb += kPackedBNR) {
                 const int64_t weight_n = packed.weight_n_offset + nb;
-                const size_t n_block = static_cast<size_t>(weight_n / kPackedBNR);
+                const size_t n_block = weight_n / kPackedBNR;
                 const size_t panel_index =
-                        (k_panel * static_cast<size_t>(packed.n_blocks) + n_block) *
-                        static_cast<size_t>(kPackedBKC * kPackedBNR);
+                        (k_panel * packed.n_blocks + n_block) * (kPackedBKC * kPackedBNR);
                 const float* const b_panel = packed_b_data + panel_index;
                 for (int64_t row = 0; row < mb_rows;) {
                     const int64_t remaining = mb_rows - row;

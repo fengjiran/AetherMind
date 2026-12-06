@@ -43,7 +43,7 @@ struct F32GemmWeightOps {
 // backend's design, so the portability check does not apply.
 // A source row holds eight consecutive K values from one weight row. Write
 // each transposed row to eight adjacent N lanes of the F32 compute panel.
-inline void StoreGemmBTile8x8Avx2(const __m256 (&rows)[8], float* out) noexcept {
+inline void TransposeGemmBBlock8x8Avx2(const __m256 (&rows)[8], float* out) noexcept {
     const __m256 pair01_lo = _mm256_unpacklo_ps(rows[0], rows[1]);
     const __m256 pair01_hi = _mm256_unpackhi_ps(rows[0], rows[1]);
     const __m256 pair23_lo = _mm256_unpacklo_ps(rows[2], rows[3]);
@@ -71,7 +71,7 @@ inline void StoreGemmBTile8x8Avx2(const __m256 (&rows)[8], float* out) noexcept 
 
 // Packs NR full B rows (row stride in bytes) into the k-major panel layout
 // used by the F32 tile kernels: full 8x8 K blocks are transposed with
-// StoreGemmBTile8x8Avx2, the K remainder is scalar. With TrackMagnitude the
+// TransposeGemmBBlock8x8Avx2, the K remainder is scalar. With TrackMagnitude the
 // largest finite |weight| is returned; otherwise the return value is 0.
 template<class WeightOps, bool TrackMagnitude>
 float PackGemmBPanelAvx2(const std::byte* weight, size_t row_bytes,
@@ -96,7 +96,7 @@ float PackGemmBPanelAvx2(const std::byte* weight, size_t row_bytes,
                     max_vector = _mm256_max_ps(magnitude, max_vector);
                 }
             }
-            StoreGemmBTile8x8Avx2(rows, panel + k * kGemmAvx2NR + col);
+            TransposeGemmBBlock8x8Avx2(rows, panel + k * kGemmAvx2NR + col);
         }
 
         for (; k < kc; ++k) {

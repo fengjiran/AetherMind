@@ -730,7 +730,7 @@ KC=512 是 blocked layout 常量，不是跨平台最优值。把 KC 减半会�
 
 ### 数据重排
 
-B panel 的转置不是“为了好看”，而是把 N 方向变成连续 16 lane，使微内核每个 K 步只需两条对齐的 32B load。`StoreGemmBTile8x8Avx2` 用 8 条 `unpack`、8 条 `shuffle`、8 条 `permute2f128` 把 8 行 × 8 K 的源块变成 8 个 K 行 × 8 N lane，再顺序写出。
+B panel 的转置不是“为了好看”，而是把 N 方向变成连续 16 lane，使微内核每个 K 步只需两条对齐的 32B load。`TransposeGemmBBlock8x8Avx2` 用 8 条 `unpack`、8 条 `shuffle`、8 条 `permute2f128` 把 8 行 × 8 K 的源块变成 8 个 K 行 × 8 N lane，再顺序写出。
 
 打包按 8 个权重行一组，而不是一次 16 行：当权重 row stride 是 2 的幂时，16 行容易映射到相同的 L1 set；8 行一组可以降低同时活跃的源 line 数。K 尾部不足 8 时走标量，仍然写满 `[kc][16]` 的有效区域。
 

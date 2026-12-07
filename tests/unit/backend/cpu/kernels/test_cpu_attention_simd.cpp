@@ -208,6 +208,27 @@ void CompareWithReference(Precision p, int64_t dim, int64_t col_stride, int64_t 
                 EXPECT_TRUE(IsNaN(simd_out.data() + offset, p.activation));
             }
         }
+    } else if (candidate->name == "cpu::attention_f32_kv32_avx2" && rows >= 32 && dim >= 8 && col_stride == 1) {
+        for (int64_t row = 0; row < rows; ++row) {
+            const auto row_offset = row * output_stride * sizeof(float);
+            for (int64_t col = 0; col < width; ++col) {
+                const auto offset = row_offset + col * sizeof(float);
+                float expected, actual;
+                std::memcpy(&expected, scalar_out.data() + offset, sizeof(expected));
+                std::memcpy(&actual, simd_out.data() + offset, sizeof(actual));
+                SCOPED_TRACE(::testing::Message() << "row=" << row << " column=" << col);
+                if (std::isfinite(expected)) {
+                    EXPECT_NEAR(actual, expected, 1e-5 + 1e-4 * std::abs(expected));
+                } else if (std::isnan(expected)) {
+                    EXPECT_TRUE(std::isnan(actual));
+                } else {
+                    EXPECT_EQ(actual, expected);
+                }
+            }
+            const auto padding = row_offset + width * sizeof(float);
+            const auto padding_bytes = (output_stride - width) * sizeof(float);
+            EXPECT_EQ(std::memcmp(scalar_out.data() + padding, simd_out.data() + padding, padding_bytes), 0) << row;
+        }
     } else {
         // Full byte comparison also checks the untouched row and column padding.
         EXPECT_EQ(std::memcmp(scalar_out.data(), simd_out.data(), scalar_out.size()), 0);

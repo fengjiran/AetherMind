@@ -435,6 +435,57 @@ TEST_F(CPUAttentionFlashPrefillAvx2, ScalarTailNaNPropagatesOnlyInVisibleRow) {
     EXPECT_TRUE(std::isnan(output.back()));
 }
 
+TEST_F(CPUAttentionFlashPrefillAvx2, FusesValueAccumulationInVectorLanesAndScalarTail) {
+    constexpr size_t rows = 8, dim = 9, capacity = kBlockKeys - 1 + rows;
+    std::array<float, rows * dim> query{}, output{};
+    std::array<float, capacity * dim> keys{}, values{};
+    for (size_t row = 0; row < rows; ++row) {
+        query[row * dim] = 1.0F;
+    }
+    keys[dim] = -1.0F / kScale;
+
+    constexpr float value = 1.25F;
+    const float weight = std::exp(-1.0F);
+    const float rounded_product = weight * value;
+    std::fill_n(values.begin(), dim, -rounded_product);
+    std::fill_n(values.begin() + dim, dim, value);
+    // Separate rounding cancels exactly. FMA retains the product's residual.
+    const double residual = static_cast<double>(weight) * value - rounded_product;
+    EXPECT_NE(residual, 0.0);
+
+    const cpu::detail::AttentionA32KernelArgs args{
+            .query = query.data(),
+            .output = output.data(),
+            .seq_len = rows,
+            .num_q_heads = 1,
+            .num_kv_heads = 1,
+            .head_dim = dim,
+            .query_row_stride = dim,
+            .query_col_stride = 1,
+            .output_row_stride = dim,
+            .output_col_stride = 1,
+            .scale = kScale};
+    // The first block takes the causal path at position 1 and the grouped
+    // path at position 63.
+    for (size_t query_begin: {size_t{1}, kBlockKeys - 1}) {
+        SCOPED_TRACE(query_begin);
+        const KVCacheReadBinding read{
+                .storage = {.key_data = reinterpret_cast<std::byte*>(keys.data()), .value_data = reinterpret_cast<std::byte*>(values.data()), .dtype = DataType::Float32(), .num_kv_heads = 1, .head_dim = dim, .token_capacity = capacity, .token_stride_bytes = dim * sizeof(float), .head_stride_bytes = capacity * dim * sizeof(float)},
+                .committed_end = query_begin,
+                .visible_end = query_begin + rows,
+                .query_begin = query_begin,
+                .query_end = query_begin + rows};
+        ASSERT_TRUE(cpu::detail::RunFlashAttentionF32Avx2(args, read).ok());
+        for (size_t row = 0; row < rows; ++row) {
+            const double expected = residual / (static_cast<double>(query_begin + row) + weight);
+            const double tolerance = kRelativeTolerance * std::abs(expected);
+            for (size_t d = 0; d < dim; ++d) {
+                EXPECT_NEAR(output[row * dim + d], expected, tolerance) << "row=" << row << " dimension=" << d;
+            }
+        }
+    }
+}
+
 TEST_F(CPUAttentionFlashPrefillAvx2, MatchesScalarAcrossCausalBlockBoundaries) {
     RowInputs data(2048);
     std::mt19937 random(219);
@@ -524,7 +575,7 @@ TEST_F(CPUAttentionFlashPrefillAvx2, OddTailAndGroupedHeadsHonorPaddedBindings) 
     }
     ASSERT_TRUE(status.ok());
     for (size_t i = 0; i < output.size(); ++i) {
-        if (i >= 2 * out_stride || i % out_stride >= width) {
+        if (i % out_stride >= width) {
             EXPECT_EQ(output[i], reference[i]);
         } else {
             EXPECT_NEAR(output[i], reference[i], kAbsoluteTolerance + kRelativeTolerance * std::abs(reference[i]));

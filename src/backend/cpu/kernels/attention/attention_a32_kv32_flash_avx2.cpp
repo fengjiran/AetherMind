@@ -48,8 +48,8 @@ struct FASoftmaxState {
 // factor the block's value accumulation must apply to the already accumulated
 // output. Non-finite scores propagate through this arithmetic like mainstream
 // FlashAttention; no row is recomputed.
-float UpdateOnlineSoftmax(float* scores, size_t count,
-                          FASoftmaxState& state) noexcept {
+float UpdateOnlineSoftmaxState(float* scores, size_t count,
+                               FASoftmaxState& state) noexcept {
     float block_max = kNegativeInfinity;
     for (size_t j = 0; j < count; ++j) {
         if (const float score = scores[j]; score > block_max) {
@@ -112,15 +112,15 @@ void ComputeFlashAttentionScore(const FAEntry* entries, size_t entry_count,
 // Applies one block's weights to a row's in-place output accumulation. The
 // grouped tile path below keeps the same arithmetic but shares each V vector
 // across kFlashGroupRows entries.
-void AddFlashAttentionBlockValues(const float* entry_scores, size_t count, float* out_row,
-                                  size_t head_dim, const std::byte* values, size_t token_stride,
-                                  size_t begin, float factor) noexcept {
+void AccumulateFlashAttentionBlockValues(const float* entry_scores, size_t count, float* out_row,
+                                         size_t head_dim, const std::byte* values, size_t token_stride,
+                                         size_t begin, float factor) noexcept {
     size_t d = 0;
     for (; d + 8 <= head_dim; d += 8) {
         __m256 acc = _mm256_mul_ps(_mm256_loadu_ps(out_row + d), _mm256_set1_ps(factor));
         for (size_t j = 0; j < count; ++j) {
             const __m256 v = LoadEight<KVElementFormat::kF32>(values + (begin + j) * token_stride + d * sizeof(float));
-            acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_set1_ps(entry_scores[j]), v));
+            acc = _mm256_fmadd_ps(_mm256_set1_ps(entry_scores[j]), v, acc);
         }
         _mm256_storeu_ps(out_row + d, acc);
     }
@@ -129,7 +129,7 @@ void AddFlashAttentionBlockValues(const float* entry_scores, size_t count, float
         float sum = out_row[d] * factor;
         for (size_t j = 0; j < count; ++j) {
             const float v = LoadScalar<KVElementFormat::kF32>(values + (begin + j) * token_stride + d * sizeof(float));
-            sum += entry_scores[j] * v;
+            sum = std::fma(entry_scores[j], v, sum);
         }
         out_row[d] = sum;
     }
@@ -144,9 +144,9 @@ void AccumulateFlashAttentionEntryBlock(const FAEntry& entry, size_t head_dim,
     for (size_t j = 0; j < count; ++j) {
         entry_scores[j] = Dot<KVElementFormat::kF32>(entry.query, keys + (begin + j) * token_stride, head_dim) * scale;
     }
-    const float factor = UpdateOnlineSoftmax(entry_scores, count, state);
-    AddFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim, values, token_stride,
-                                 begin, factor);
+    const float factor = UpdateOnlineSoftmaxState(entry_scores, count, state);
+    AccumulateFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim, values, token_stride,
+                                        begin, factor);
 }
 
 void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) noexcept {
@@ -199,7 +199,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
 
             float factor[kMaxFlashEntries];
             for (size_t e = 0; e < entry_count; ++e) {
-                factor[e] = UpdateOnlineSoftmax(scores[e], count, state[e]);
+                factor[e] = UpdateOnlineSoftmaxState(scores[e], count, state[e]);
             }
 
             size_t group_begin = 0;
@@ -218,7 +218,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                                 values + (begin + j) * token_stride + d * sizeof(float));
                         for (size_t g = 0; g < kFlashGroupRows; ++g) {
                             const size_t e = group_begin + g;
-                            acc[g] = _mm256_add_ps(acc[g], _mm256_mul_ps(_mm256_set1_ps(scores[e][j]), v));
+                            acc[g] = _mm256_fmadd_ps(_mm256_set1_ps(scores[e][j]), v, acc[g]);
                         }
                     }
 
@@ -235,7 +235,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                         for (size_t j = 0; j < count; ++j) {
                             const float v = LoadScalar<KVElementFormat::kF32>(
                                     values + (begin + j) * token_stride + t * sizeof(float));
-                            sum += scores[e][j] * v;
+                            sum = std::fma(scores[e][j], v, sum);
                         }
                         out_row[t] = sum;
                     }
@@ -243,8 +243,9 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
             }
 
             for (size_t e = group_begin; e < entry_count; ++e) {
-                AddFlashAttentionBlockValues(scores[e], count, entries[e].output, head_dim,
-                                             values, token_stride, begin, factor[e]);
+                AccumulateFlashAttentionBlockValues(
+                        scores[e], count, entries[e].output, head_dim,
+                        values, token_stride, begin, factor[e]);
             }
         } else {
             for (size_t e = 0; e < entry_count; ++e) {
@@ -252,9 +253,10 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                 if (end <= begin) {
                     continue;
                 }
-                AccumulateFlashAttentionEntryBlock(entries[e], head_dim, scale, keys, values,
-                                                   token_stride, begin, std::min(count, end - begin),
-                                                   scores[e], state[e]);
+                AccumulateFlashAttentionEntryBlock(
+                        entries[e], head_dim, scale, keys, values,
+                        token_stride, begin, std::min(count, end - begin),
+                        scores[e], state[e]);
             }
         }
         begin += count;

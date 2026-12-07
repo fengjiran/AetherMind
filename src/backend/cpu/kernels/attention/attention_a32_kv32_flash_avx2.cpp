@@ -15,28 +15,28 @@ namespace {
 
 // --- FlashAttention Prefill kernel ---
 
-// A tile holds up to kFlashPrefillRows query rows of one KV group amplified
-// by its GQA heads, capped at kMaxFlashPrefillEntries (row, head) entries.
-// One key block spans kFlashPrefillBlockKeys keys; value accumulation keeps
-// kFlashPrefillGroupRows output chunks in registers across the whole block,
+// A tile holds up to kFlashRows query rows of one KV group amplified
+// by its GQA heads, capped at kMaxFlashEntries (row, head) entries.
+// One key block spans kFlashBlockKeys keys; value accumulation keeps
+// kFlashGroupRows output chunks in registers across the whole block,
 // so one V vector serves every entry of the group and each output chunk is
 // written once per block.
-constexpr size_t kFlashPrefillRows = 8;
-constexpr size_t kFlashPrefillGroupRows = 4;
-constexpr size_t kFlashPrefillBlockKeys = 64;
-constexpr size_t kMaxFlashPrefillEntries = 32;
-constexpr size_t kFlashPrefillScoreGroup = 8;
-static_assert(kMaxFlashPrefillEntries % kFlashPrefillScoreGroup == 0);
+constexpr size_t kFlashRows = 8;
+constexpr size_t kFlashGroupRows = 4;
+constexpr size_t kFlashBlockKeys = 64;
+constexpr size_t kMaxFlashEntries = 32;
+constexpr size_t kFlashScoreGroup = 8;
+static_assert(kMaxFlashEntries % kFlashScoreGroup == 0);
 
 // One (query row, query head) pair. Entries are row-major, so the first one
 // carries the smallest visibility end and the last one the largest.
-struct FlashPrefillEntry {
+struct FAEntry {
     const float* query{};
     float* output{};
     size_t end{};
 };
 
-struct FlashPrefillRowState {
+struct FASoftmaxState {
     float maximum = kNegativeInfinity;
     float exp_sum = 0.0f;
 };
@@ -49,7 +49,7 @@ struct FlashPrefillRowState {
 // output. Non-finite scores propagate through this arithmetic like mainstream
 // FlashAttention; no row is recomputed.
 float UpdateOnlineSoftmax(float* scores, size_t count,
-                          FlashPrefillRowState& state) noexcept {
+                          FASoftmaxState& state) noexcept {
     float block_max = kNegativeInfinity;
     for (size_t j = 0; j < count; ++j) {
         if (const float score = scores[j]; score > block_max) {
@@ -77,44 +77,44 @@ float UpdateOnlineSoftmax(float* scores, size_t count,
 // Computes one key's scaled scores for every tile entry and writes them into
 // one column of the score matrix. Each entry keeps a lane-vector accumulator;
 // the key vector is loaded once per 8-wide chunk and reused across a
-// kFlashPrefillScoreGroup entry group, and the horizontal reduction runs once
+// kFlashScoreGroup entry group, and the horizontal reduction runs once
 // per entry after the chunk loop instead of adding every product in ascending
 // (chunk, lane) order like the single-row Dot. FMA rounds once per chunk
 // update and can absorb an intermediate product overflow that separate
 // mul/add would turn into Inf; the propagation contract accepts both, so
 // scores are budget-equivalent to, not bit-identical with, the reference
 // order.
-void ComputeFlashPrefillScore(const FlashPrefillEntry* entries, size_t entry_count,
-                              const std::byte* key, size_t head_dim, float scale,
-                              float (*scores)[kFlashPrefillBlockKeys], size_t col) noexcept {
-    AM_DCHECK(entry_count % kFlashPrefillScoreGroup == 0);
-    for (size_t group = 0; group < entry_count; group += kFlashPrefillScoreGroup) {
-        __m256 sums[kFlashPrefillScoreGroup]{};
+void ComputeFlashAttentionScore(const FAEntry* entries, size_t entry_count,
+                                const std::byte* key, size_t head_dim, float scale,
+                                float (*scores)[kFlashBlockKeys], size_t key_idx_in_block) noexcept {
+    AM_DCHECK(entry_count % kFlashScoreGroup == 0);
+    for (size_t group = 0; group < entry_count; group += kFlashScoreGroup) {
+        __m256 sums[kFlashScoreGroup]{};
 
         size_t d = 0;
         for (; d + 8 <= head_dim; d += 8) {
             const __m256 k = LoadEight<KVElementFormat::kF32>(key + d * sizeof(float));
-            for (size_t g = 0; g < kFlashPrefillScoreGroup; ++g) {
+            for (size_t g = 0; g < kFlashScoreGroup; ++g) {
                 sums[g] = _mm256_fmadd_ps(_mm256_loadu_ps(entries[group + g].query + d), k, sums[g]);
             }
         }
 
-        for (size_t g = 0; g < kFlashPrefillScoreGroup; ++g) {
+        for (size_t g = 0; g < kFlashScoreGroup; ++g) {
             float sum = HorizontalSumAvx2(sums[g]);
             for (size_t t = d; t < head_dim; ++t) {
                 sum += entries[group + g].query[t] * LoadScalar<KVElementFormat::kF32>(key + t * sizeof(float));
             }
-            scores[group + g][col] = sum * scale;
+            scores[group + g][key_idx_in_block] = sum * scale;
         }
     }
 }
 
 // Applies one block's weights to a row's in-place output accumulation. The
 // grouped tile path below keeps the same arithmetic but shares each V vector
-// across kFlashPrefillGroupRows entries.
-void AddFlashPrefillBlockValues(const float* entry_scores, size_t count, float* out_row,
-                                size_t head_dim, const std::byte* values, size_t token_stride,
-                                size_t begin, float factor) noexcept {
+// across kFlashGroupRows entries.
+void AddFlashAttentionBlockValues(const float* entry_scores, size_t count, float* out_row,
+                                  size_t head_dim, const std::byte* values, size_t token_stride,
+                                  size_t begin, float factor) noexcept {
     size_t d = 0;
     for (; d + 8 <= head_dim; d += 8) {
         __m256 acc = _mm256_mul_ps(_mm256_loadu_ps(out_row + d), _mm256_set1_ps(factor));
@@ -137,19 +137,19 @@ void AddFlashPrefillBlockValues(const float* entry_scores, size_t count, float* 
 
 // Runs a single entry through one block: scores, softmax update, then the
 // in-place output accumulation.
-void AccumulateFlashPrefillEntryBlock(const FlashPrefillEntry& entry, size_t head_dim,
-                                      float scale, const std::byte* keys, const std::byte* values,
-                                      size_t token_stride, size_t begin, size_t count,
-                                      float* entry_scores, FlashPrefillRowState& state) noexcept {
+void AccumulateFlashAttentionEntryBlock(const FAEntry& entry, size_t head_dim,
+                                        float scale, const std::byte* keys, const std::byte* values,
+                                        size_t token_stride, size_t begin, size_t count,
+                                        float* entry_scores, FASoftmaxState& state) noexcept {
     for (size_t j = 0; j < count; ++j) {
         entry_scores[j] = Dot<KVElementFormat::kF32>(entry.query, keys + (begin + j) * token_stride, head_dim) * scale;
     }
     const float factor = UpdateOnlineSoftmax(entry_scores, count, state);
-    AddFlashPrefillBlockValues(entry_scores, count, entry.output, head_dim, values, token_stride,
-                               begin, factor);
+    AddFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim, values, token_stride,
+                                 begin, factor);
 }
 
-void NormalizeFlashPrefillRow(float* out_row, size_t head_dim, float exp_sum) noexcept {
+void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) noexcept {
     const __m256 norm = _mm256_set1_ps(exp_sum);
     size_t d = 0;
     for (; d + 8 <= head_dim; d += 8) {
@@ -165,67 +165,69 @@ void NormalizeFlashPrefillRow(float* out_row, size_t head_dim, float exp_sum) no
 // and accumulate values in four-entry register groups; only trailing blocks
 // are partially visible, so they run entry by entry and masked keys never
 // reach V.
-void AccumulateFlashPrefillTile(FlashPrefillEntry* entries, size_t entry_count,
-                                size_t head_dim, float scale,
-                                const std::byte* keys, const std::byte* values,
-                                size_t token_stride) noexcept {
-    AM_DCHECK(entry_count >= 1 && entry_count <= kMaxFlashPrefillEntries);
+void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
+                                  size_t head_dim, float scale,
+                                  const std::byte* keys, const std::byte* values,
+                                  size_t token_stride) noexcept {
+    AM_DCHECK(entry_count >= 1 && entry_count <= kMaxFlashEntries);
     // Row-major entries: the first one has the smallest visibility end.
     const size_t first_end = entries[0].end;
     const size_t last_end = entries[entry_count - 1].end;
-    // The score stage reduces kFlashPrefillScoreGroup entries per register
+    // The score stage reduces kFlashScoreGroup entries per register
     // group; pad the tail with duplicates of the last entry and keep every
     // later stage on the real count.
-    const size_t score_entries = (entry_count + kFlashPrefillScoreGroup - 1) /
-                                 kFlashPrefillScoreGroup * kFlashPrefillScoreGroup;
-    for (size_t e = entry_count; e < score_entries; ++e) {
+    const size_t padded_entry_count = (entry_count + kFlashScoreGroup - 1) /
+                                      kFlashScoreGroup * kFlashScoreGroup;
+    for (size_t e = entry_count; e < padded_entry_count; ++e) {
         entries[e] = entries[entry_count - 1];
     }
 
-    alignas(32) float scores[kMaxFlashPrefillEntries][kFlashPrefillBlockKeys];
-    FlashPrefillRowState state[kMaxFlashPrefillEntries];
+    alignas(32) float scores[kMaxFlashEntries][kFlashBlockKeys];
+    FASoftmaxState state[kMaxFlashEntries];
     for (size_t e = 0; e < entry_count; ++e) {
         ClearHead(entries[e].output, head_dim);
     }
 
     for (size_t begin = 0; begin < last_end;) {
-        const size_t count = std::min(kFlashPrefillBlockKeys, last_end - begin);
+        const size_t count = std::min(kFlashBlockKeys, last_end - begin);
         if (begin + count <= first_end) {
             for (size_t j = 0; j < count; ++j) {
-                ComputeFlashPrefillScore(entries, score_entries,
-                                         keys + (begin + j) * token_stride,
-                                         head_dim, scale, scores, j);
+                ComputeFlashAttentionScore(entries, padded_entry_count,
+                                           keys + (begin + j) * token_stride,
+                                           head_dim, scale, scores, j);
             }
 
-            float factor[kMaxFlashPrefillEntries];
+            float factor[kMaxFlashEntries];
             for (size_t e = 0; e < entry_count; ++e) {
                 factor[e] = UpdateOnlineSoftmax(scores[e], count, state[e]);
             }
 
             size_t group_begin = 0;
-            for (; group_begin + kFlashPrefillGroupRows <= entry_count; group_begin += kFlashPrefillGroupRows) {
+            for (; group_begin + kFlashGroupRows <= entry_count; group_begin += kFlashGroupRows) {
                 size_t d = 0;
                 for (; d + 8 <= head_dim; d += 8) {
-                    __m256 acc[kFlashPrefillGroupRows];
-                    for (size_t g = 0; g < kFlashPrefillGroupRows; ++g) {
+                    __m256 acc[kFlashGroupRows];
+                    for (size_t g = 0; g < kFlashGroupRows; ++g) {
                         const size_t e = group_begin + g;
                         acc[g] = _mm256_mul_ps(_mm256_loadu_ps(entries[e].output + d),
                                                _mm256_set1_ps(factor[e]));
                     }
+
                     for (size_t j = 0; j < count; ++j) {
                         const __m256 v = LoadEight<KVElementFormat::kF32>(
                                 values + (begin + j) * token_stride + d * sizeof(float));
-                        for (size_t g = 0; g < kFlashPrefillGroupRows; ++g) {
+                        for (size_t g = 0; g < kFlashGroupRows; ++g) {
                             const size_t e = group_begin + g;
                             acc[g] = _mm256_add_ps(acc[g], _mm256_mul_ps(_mm256_set1_ps(scores[e][j]), v));
                         }
                     }
-                    for (size_t g = 0; g < kFlashPrefillGroupRows; ++g) {
+
+                    for (size_t g = 0; g < kFlashGroupRows; ++g) {
                         _mm256_storeu_ps(entries[group_begin + g].output + d, acc[g]);
                     }
                 }
 
-                for (size_t g = 0; g < kFlashPrefillGroupRows; ++g) {
+                for (size_t g = 0; g < kFlashGroupRows; ++g) {
                     const size_t e = group_begin + g;
                     float* const out_row = entries[e].output;
                     for (size_t t = d; t < head_dim; ++t) {
@@ -239,9 +241,10 @@ void AccumulateFlashPrefillTile(FlashPrefillEntry* entries, size_t entry_count,
                     }
                 }
             }
+
             for (size_t e = group_begin; e < entry_count; ++e) {
-                AddFlashPrefillBlockValues(scores[e], count, entries[e].output, head_dim,
-                                           values, token_stride, begin, factor[e]);
+                AddFlashAttentionBlockValues(scores[e], count, entries[e].output, head_dim,
+                                             values, token_stride, begin, factor[e]);
             }
         } else {
             for (size_t e = 0; e < entry_count; ++e) {
@@ -249,62 +252,17 @@ void AccumulateFlashPrefillTile(FlashPrefillEntry* entries, size_t entry_count,
                 if (end <= begin) {
                     continue;
                 }
-                AccumulateFlashPrefillEntryBlock(entries[e], head_dim, scale, keys, values,
-                                                 token_stride, begin, std::min(count, end - begin),
-                                                 scores[e], state[e]);
+                AccumulateFlashAttentionEntryBlock(entries[e], head_dim, scale, keys, values,
+                                                   token_stride, begin, std::min(count, end - begin),
+                                                   scores[e], state[e]);
             }
         }
         begin += count;
     }
 
     for (size_t e = 0; e < entry_count; ++e) {
-        NormalizeFlashPrefillRow(entries[e].output, head_dim, state[e].exp_sum);
+        NormalizeFlashAttentionRow(entries[e].output, head_dim, state[e].exp_sum);
     }
-}
-
-// --- FlashAttention Prefill driver ---
-
-template<typename Args>
-Status RunFlashPrefill(const Args& args, const KVCacheReadBinding& read) noexcept {
-    const auto seq_len = static_cast<size_t>(args.seq_len);
-    const auto head_dim = static_cast<size_t>(args.head_dim);
-    const auto num_kv_heads = static_cast<size_t>(args.num_kv_heads);
-    const auto query_row_stride = static_cast<size_t>(args.query_row_stride);
-    const auto output_row_stride = static_cast<size_t>(args.output_row_stride);
-    const auto group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
-    const auto& kv_storage = read.storage;
-
-    // Share every K/V load across up to kMaxFlashPrefillEntries row/head
-    // entries of the same KV group.
-    const size_t rows_per_tile = std::min(
-            kFlashPrefillRows,
-            std::max<size_t>(1, kMaxFlashPrefillEntries / group_size));
-    for (size_t row0 = 0; row0 < seq_len; row0 += rows_per_tile) {
-        const size_t rows = std::min(rows_per_tile, seq_len - row0);
-        const size_t heads_per_tile = std::min(group_size, kMaxFlashPrefillEntries / rows);
-        const size_t row_base = read.query_begin + row0;
-        for (size_t kv_head = 0; kv_head < num_kv_heads; ++kv_head) {
-            const auto* keys = kv_storage.key_data + kv_head * kv_storage.head_stride_bytes;
-            const auto* values = kv_storage.value_data + kv_head * kv_storage.head_stride_bytes;
-            for (size_t head0 = 0; head0 < group_size; head0 += heads_per_tile) {
-                const size_t heads = std::min(heads_per_tile, group_size - head0);
-                FlashPrefillEntry entries[kMaxFlashPrefillEntries];
-                size_t entry_count = 0;
-                for (size_t r = 0; r < rows; ++r) {
-                    const size_t q_head = (kv_head * group_size + head0) * head_dim;
-                    for (size_t h = 0; h < heads; ++h) {
-                        entries[entry_count++] = {
-                                args.query + (row0 + r) * query_row_stride + q_head + h * head_dim,
-                                args.output + (row0 + r) * output_row_stride + q_head + h * head_dim,
-                                row_base + r + 1};
-                    }
-                }
-                AccumulateFlashPrefillTile(entries, entry_count, head_dim, args.scale,
-                                           keys, values, kv_storage.token_stride_bytes);
-            }
-        }
-    }
-    return Status::Ok();
 }
 
 // --- Split Flash Decode kernel ---
@@ -593,10 +551,50 @@ bool UseFlashDecode(const AttentionA32KernelArgs& args,
            static_cast<size_t>(args.head_dim) <= kDecodeScratchFloatsPerSplit / 4;
 }
 
+// --- FlashAttention Prefill driver ---
 Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs& args,
                                 const KVCacheReadBinding& read) noexcept {
     AM_DCHECK(args.seq_len >= 2 && HasVectorWidth(args));
-    return RunFlashPrefill(args, read);
+    const auto seq_len = static_cast<size_t>(args.seq_len);
+    const auto head_dim = static_cast<size_t>(args.head_dim);
+    const auto num_kv_heads = static_cast<size_t>(args.num_kv_heads);
+    const auto query_row_stride = static_cast<size_t>(args.query_row_stride);
+    const auto output_row_stride = static_cast<size_t>(args.output_row_stride);
+    const auto group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
+    const auto& kv_storage = read.storage;
+
+    // Share every K/V load across up to kMaxFlashEntries row/head
+    // entries of the same KV group.
+    const size_t rows_per_tile = std::min(
+            kFlashRows,
+            std::max<size_t>(1, kMaxFlashEntries / group_size));
+    for (size_t row0 = 0; row0 < seq_len; row0 += rows_per_tile) {
+        const size_t rows = std::min(rows_per_tile, seq_len - row0);
+        const size_t heads_per_tile = std::min(group_size, kMaxFlashEntries / rows);
+        const size_t row_base = read.query_begin + row0;
+        for (size_t kv_head = 0; kv_head < num_kv_heads; ++kv_head) {
+            const auto* keys = kv_storage.key_data + kv_head * kv_storage.head_stride_bytes;
+            const auto* values = kv_storage.value_data + kv_head * kv_storage.head_stride_bytes;
+            for (size_t head0 = 0; head0 < group_size; head0 += heads_per_tile) {
+                const size_t heads = std::min(heads_per_tile, group_size - head0);
+                FAEntry entries[kMaxFlashEntries];
+                size_t entry_count = 0;
+                for (size_t r = 0; r < rows; ++r) {
+                    const auto q_head = (kv_head * group_size + head0) * head_dim;
+                    const auto row_end = row_base + r + 1;
+                    for (size_t h = 0; h < heads; ++h) {
+                        entries[entry_count++] = {
+                                args.query + (row0 + r) * query_row_stride + q_head + h * head_dim,
+                                args.output + (row0 + r) * output_row_stride + q_head + h * head_dim,
+                                row_end};
+                    }
+                }
+                AccumulateFlashAttentionTile(entries, entry_count, head_dim, args.scale,
+                                             keys, values, kv_storage.token_stride_bytes);
+            }
+        }
+    }
+    return Status::Ok();
 }
 
 Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs& args,
@@ -611,8 +609,8 @@ Status RunFlashDecode(const AttentionA32KernelArgs& args, const KVCacheReadBindi
         return RunAttentionF32TwoPassAvx2(args, read);
     }
 
-    const size_t group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
-    const size_t head_dim = static_cast<size_t>(args.head_dim);
+    const auto group_size = static_cast<size_t>(args.num_q_heads / args.num_kv_heads);
+    const auto head_dim = static_cast<size_t>(args.head_dim);
     const auto& storage = read.storage;
     for (size_t kv_head = 0; kv_head < static_cast<size_t>(args.num_kv_heads); ++kv_head) {
         const auto* keys = storage.key_data + kv_head * storage.head_stride_bytes;

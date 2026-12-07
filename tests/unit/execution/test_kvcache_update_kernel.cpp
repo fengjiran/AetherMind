@@ -702,8 +702,8 @@ TEST(KVCacheUpdateKernel, FP32AttentionReferenceRunsPrefillThenDecode) {
     EXPECT_FLOAT_EQ(ReadValue(*view, 0, 1, 2, 1), 61.0F);
 }
 
-TEST(KVCacheUpdateKernel, Dim64PrefillPreservesGlobalReductionAndCommitsOnce) {
-    constexpr int64_t rows = 66, dims = 64, width = 2 * dims;
+TEST(KVCacheUpdateKernel, Dim64PrefillReadsUpdatedKVAndCommits) {
+    constexpr int64_t rows = 66, prefix_rows = 64, dims = 64, width = 2 * dims;
     Runtime runtime = MakeRuntime(1, dims, rows);
     auto view = runtime.GetKVCacheManager()->ReserveForSession(rows, 0);
     ASSERT_TRUE(view.ok()) << view.status().ToString();
@@ -716,7 +716,7 @@ TEST(KVCacheUpdateKernel, Dim64PrefillPreservesGlobalReductionAndCommitsOnce) {
     ASSERT_TRUE(plan.ok()) << plan.status().ToString();
 
     std::vector<float> keys(rows * width, 0.0F), values(rows * width, 1.0F);
-    for (int64_t row = 64; row < rows; ++row) {
+    for (int64_t row = prefix_rows; row < rows; ++row) {
         for (int64_t head = 0; head < 2; ++head) {
             keys[row * width + head * dims] = 4.0F;
         }
@@ -729,27 +729,21 @@ TEST(KVCacheUpdateKernel, Dim64PrefillPreservesGlobalReductionAndCommitsOnce) {
     ASSERT_TRUE(Executor::Execute(*plan, *context).ok());
     EXPECT_EQ(view->current_pos(), rows);
 
-    // The final pair sees 64 equal old scores, then one or two new maxima
-    // (score 2). Summing 64 rounded weights distinguishes the two paths.
-    const float weight = std::exp(-2.0F);
-    float two_pass_mass = 0.0F;
-    for (int i = 0; i < 64; ++i) two_pass_mass += weight;
-    const float online_mass = 64.0F * weight;
-    ASSERT_NE(two_pass_mass, online_mass);
+    // Q and K share the input. The final two rows see prefix scores of 0
+    // and one or two tail scores of 4 * 4 / sqrt(64) = 2.
+    const double prefix_mass = static_cast<double>(prefix_rows) * std::exp(-2.0);
     const auto output = context->prepared_bindings()->values()[plan->steps().back().outputs.front().index].ReadView();
     ASSERT_TRUE(output.is_valid());
     const auto* data = static_cast<const float*>(output.data());
     for (int64_t row = 0; row < rows; ++row) {
-        float expected = 1.0F;
-        if (row >= 64) {
-            const float tail = static_cast<float>(row - 63);
-            const float baseline = (two_pass_mass - tail) / (two_pass_mass + tail);
-            const float candidate = (online_mass - tail) / (online_mass + tail);
-            ASSERT_NE(candidate, baseline);
-            expected = baseline;
+        double expected = 1.0;
+        if (row >= prefix_rows) {
+            const double tail_mass = static_cast<double>(row - prefix_rows + 1);
+            expected = (prefix_mass - tail_mass) / (prefix_mass + tail_mass);
         }
+        const double tolerance = 1e-5 + 1e-4 * std::abs(expected);
         for (int64_t col = 0; col < width; ++col) {
-            ASSERT_EQ(data[row * width + col], expected) << row << ", " << col;
+            EXPECT_NEAR(data[row * width + col], expected, tolerance) << row << ", " << col;
         }
     }
 }

@@ -81,7 +81,7 @@ output[:] = u[:] / l
 ### 接入位置与 KV 边界
 
 - 注册 FP32 AVX2 入口完成 binding 校验后，`RunAttentionF32Avx2` 对 Q/K/V/output 全 FP32、Q/output 列连续、`head_dim>=8` 且至少 32 行的 Prefill 使用（行 × GQA head）条目 tile 的在线重缩放。其他输入走两遍路径。[AVX2 分派](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_avx2.cpp)
-- 沿用 MHA/GQA/MQA 的 query-head 到 KV-head 映射，以本次 binding 的字节 stride 寻址。第 `i` 行只访问绝对位置区间 `[0, query_begin + i + 1)`。tile 内各行的可见上界不同，只有对角块按条目分别截断；不足一个 tile 的末段条目走同一算术的逐条路径。共享加载也必须遵守各条目的算术可见性。[Flash Prefill driver](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L258-L302)
+- 沿用 MHA/GQA/MQA 的 query-head 到 KV-head 映射，以本次 binding 的字节 stride 寻址。第 `i` 行只访问绝对位置区间 `[0, query_begin + i + 1)`。tile 内各行的可见上界不同，只有对角块按条目分别截断；不足一个 tile 的末段条目走同一算术的逐条路径。共享加载也必须遵守各条目的算术可见性。[Flash Prefill driver](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L551-L595)
 - K/V 地址仅借用到本次同步调用结束。静态布局、每层写后可读和整份 plan 成功后提交均由现有 binding 与 execution 提供。首版的实现范围是单线程 backend compute body 和对应的测试、基准。[KVCacheReadBinding](../../../include/aethermind/base/kv_cache_binding.h) · [Attention 可见性合同](README.md)
 
 ### 数值与正确性验收
@@ -98,7 +98,7 @@ output[:] = u[:] / l
 | Causal 对角与行隔离 | 把 NaN V 放在部分行不可见的位置，检查其余行与其余 head 的输出；单行 Q 为 NaN 时检查同 tile 的其他条目。掩蔽位置跳过乘加，避免 `0 × NaN`。 |
 | 块尾、布局和事务 | 覆盖 63/64/65 个可见 key、奇数 query 行、非零 `query_begin`、padded stride 和三种 head 映射。通过真实 ExecutionPlan 检查非法 binding 写输出前失败、合法请求的 KV 提交位置与基线一致。 |
 
-微内核按「行 × GQA head」条目 tile 组织：满可见块中每个 8 宽 K chunk 在一个 8 条目 score 组内只加载一次并复用点积（chunk 累加使用 FMA，单一舍入，传播语义下允许吸收中间溢出），score 阶段不足 8 的尾部以末条目副本补齐，后序阶段仍按实际条目数执行；weighted-V 阶段每次将 4 个条目的输出块驻留在 YMM 寄存器，块内每个 V 向量被 4 个条目共享，输出每块只读改写一次；余数条目走同一算术的逐条路径。对角块按条目各自截断可见键，掩蔽位置不进入 V。非有限 score/V 按在线算术传播，没有逐行重算路径。[微内核源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L15-L302) · [历史微内核对照记录](benchmarks/desktop-54h5mmi-attention.md#双行-avx2-online-prefill-微内核)
+微内核按「行 × GQA head」条目 tile 组织：满可见块中每个 8 宽 K chunk 在一个 8 条目 score 组内只加载一次并复用点积（chunk 累加使用 FMA，单一舍入，传播语义下允许吸收中间溢出），score 阶段不足 8 的尾部以末条目副本补齐，后序阶段仍按实际条目数执行；weighted-V 阶段每次将 4 个条目的输出块驻留在 YMM 寄存器，块内每个 V 向量被 4 个条目共享，输出每块只读改写一次；余数条目走同一算术的逐条路径。对角块按条目各自截断可见键，掩蔽位置不进入 V。非有限 score/V 按在线算术传播，没有逐行重算路径。[微内核源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L15-L263) · [历史微内核对照记录](benchmarks/desktop-54h5mmi-attention.md#双行-avx2-online-prefill-微内核)
 
 真实模型验证比较了两种块间处理。直接微内核实验允许重缩放累计量；把它接入 SmolLM2 的全部 30 层后，即使生成 token 相同，接近零的 logits 也可能超出逐分量预算。当前分派在后续块抬高最大值时重缩放累计状态，并传播非有限值而不回放。不足 8 行的末段 tile 条目走同一内核的逐条路径。`FlashPrefillCompute` 通过 `RunFlashAttentionF32Avx2` 测量生产路径共用的 FlashAttention 内核。`TwoPassCompute` 固定走两遍路径。普通 prepared F32 基准和模型使用 `RunAttentionF32Avx2` 的生产分派。[执行计划与模型对照](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界)
 
@@ -138,7 +138,7 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 
 每个 query head 遇到非有限 score 时，按既有两遍语义重算。过大或非有限 V 触发读取该 V 的 query heads 重算。每片另记录未归一化分量的绝对峰值，包含重缩放前的峰值。发生重缩放或合并多片时，检查片内和片间的峰值。若某分量的峰值同时大于最终分子绝对值及 `1e-5 / epsilon(float) × denominator / key_end`，回放该 head。此经验门槛覆盖块间最大值变化、跨片相消与权重集中三类回归。
 
-有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行两遍 Decode。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L303-L497) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
+有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行两遍 Decode。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L265-L458) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
 
 ### 实验顺序与启用条件
 

@@ -215,3 +215,18 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 - 2048-token 的 C 范围为 Generate 17.472–17.883 s、Prefill 17.285–17.456 s，均低于全部 A 样本；主指标两组配对收益 37.4%–41.0%，明显超过公开 Generate 的 4.3% A/A 差值。内部 Prefill 的 A/A 为 17.2%（一个 A 进程为 33.56 s），但两组 A/B 仍一致显示约 39% 收益。512-token 的公开 Generate A/A 噪声为 19.3%，配对方向一致且 C 低于全部 A 样本；内部 Prefill 的 A/A 为 8.0%。
 - Generate(9) 已完成轨迹、logits、KV 与分配验证，未单独计时；Decode 延迟不在本次 C 的优化声明内。
 - **Accepted（候选 C，本机 FP32 / head_dim 64 / 32–2048 行 Prefill）。** 结果满足端到端收益、数值、KV 与资源门禁。源码默认仍为 OFF，需显式设置 `AETHERMIND_EXPERIMENTAL_CACHED_PREFILL=ON` 启用；head_dim 128、KV16、超过 2048 keys 的缓存路径与 Decode 不在本次启用范围。
+
+## FlashAttention Prefill 的 V 累加使用 FMA
+
+- A 为 `1fac5b99` 加工作树补丁，B 在 A 的基础上将全可见块、逐条路径和标量尾部的 weighted-V 更新改为融合乘加。两侧均使用本机 Release、GCC 14.2 和 AVX2/FMA，`metadata.json` 记录动态库哈希与源码差异的对应关系。
+- `taskset -c 2` 固定 guest CPU。基准经 `BenchmarkAttention/F32` 的已注册入口执行完整 causal Prefill，使用同一二进制分别加载 A 和 B。每进程每形状 3 次 repetition，`--benchmark_min_time=0.15s`，512 行追加复测为 `0.18s`。表中耗时为各 A/B 进程 CPU 时间中位数再取中位数。降幅为 `(A-B)/A`，单位为百分比。
+
+| 行数 | head_dim | Q/KV heads | A（ms） | B（ms） | A/A 差值 | 各 A/B 配对降幅 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 128 | 32/8 | 0.799 | 0.718 | 2.5% | 19.3%、−1.4% |
+| 129 | 65 | 8/8 | 1.266 | 1.031 | 3.3% | 31.7%、−2.0% |
+| 512 | 64 | 9/3 | 10.319 | 10.366 | 1.9%、31.9% | −1.3%、−5.0%、4.9%、3.0%、−32.4%、0.4% |
+| 2048 | 64 | 9/3 | 147.427 | 138.284 | 0.6% | 0.3%、11.2% |
+
+- 相关测试 103 项通过，包含 Attention、KV 提交和 HF 数值用例。新增的 9 维回归用例在 A 上能检出两次舍入，在 B 上通过。反汇编确认 B 的 V 循环生成向量 `vfmadd*ps` 和标量 `vfmadd*ss`。
+- **Needs More Data（延迟收益）。** 32、129 和 512 行配对方向不一致，2048 行的一组配对落在 A/A 噪声范围内。原始计时、命令、结果汇总和补丁见 `benchmark-results/operators/attention/20261207T073642Z_1fac5b99_desktop-54h5mmi_prefill-value-fma/`。

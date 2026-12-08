@@ -230,3 +230,63 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 
 - 相关测试 103 项通过，包含 Attention、KV 提交和 HF 数值用例。新增的 9 维回归用例在 A 上能检出两次舍入，在 B 上通过。反汇编确认 B 的 V 循环生成向量 `vfmadd*ps` 和标量 `vfmadd*ss`。
 - **Needs More Data（延迟收益）。** 32、129 和 512 行配对方向不一致，2048 行的一组配对落在 A/A 噪声范围内。原始计时、命令、结果汇总和补丁见 `benchmark-results/operators/attention/20261207T073642Z_1fac5b99_desktop-54h5mmi_prefill-value-fma/`。
+
+## softmax 权重向量 exp（全范围尝试，已收窄）
+
+- 决策与范围：把 AVX2 attention 的每 token softmax 权重从标量 `expf` 换成 8 宽向量近似 `ExpNonPositive`，覆盖 `AccumulateHead`、`AccumulateHeadPair` 与 `UpdateOnlineSoftmaxState`。两遍路径改为按 8 个 token 分块暂存 logits，先统一求权重再按原 token 升序累加 denominator 与 weighted-V。接受条件：配对降幅需超过同组 A/A 噪声。
+- 身份：基线为 `0a90b81e` 干净工作树；候选为同一 commit 加工作树补丁（保存在 raw 目录的 `candidate.patch`）。两侧均为本机 Release / GCC 14.2 / AVX2+FMA，动态库经 `LD_LIBRARY_PATH` 隔离，基准二进制与库一并分目录存放。
+- 命令与边界：`--benchmark_min_time=1.0s --benchmark_repetitions=5`，4 对交错独立进程（pair1/3 为 A→B，pair2/4 为 B→A）。先取每进程中位数，再按配对计算差值；A/A 由同一形状的 4 个基线进程极差估计。
+- 结果（配对中位降幅，负值为候选更快；括号内为 4 对范围与 A/A）：
+
+| 形状 | A ms | B ms | 配对中位 | 范围 | A/A |
+|---|---:|---:|---:|---|---:|
+| F32/1/1024/1/4/128/8 | 2.0217 | 1.9627 | -1.61% | -5.47 ~ +8.76 | 4.63% |
+| F32/1/4096/1/2/128/8 | 6.2173 | 6.3127 | -0.45% | -5.73 ~ +10.37 | 11.33% |
+| F32/1/4096/1/4/128/8 | 10.5704 | 10.6594 | +5.33% | -4.29 ~ +6.20 | 9.24% |
+| KVBF16/1/4096/1/4/128/8 | 9.8008 | 9.9781 | +0.30% | -1.73 ~ +6.12 | 8.55% |
+| BF16A16/1/4096/1/4/128/8 | 9.7759 | 9.5029 | -1.03% | -12.67 ~ +8.75 | 13.76% |
+| KVBF16/4096/4096/1/2/128/2 | 2417.33 | 2328.05 | -3.69% | -6.79 ~ -0.15 | 13.06% |
+| BF16A16/4096/4096/1/2/128/2 | 2319.74 | 2266.00 | -2.23% | -9.99 ~ +10.13 | 9.91% |
+| F32/2048/2048/1/3/64/3 | 125.66 | 94.23 | -24.25% | -33.92 ~ -16.30 | 13.42% |
+| F32/4096/4096/1/2/128/2 | 328.66 | 269.46 | -15.69% | -26.57 ~ -6.36 | 12.77% |
+| F32/64/4096/1/4/128/8 | 90.03 | 75.66 | -12.79% | -28.26 ~ -8.43 | 11.19% |
+| FlashPrefillCompute/2048/2048/1/3/64/3 | 127.03 | 99.90 | -21.74% | -25.28 ~ -18.31 | 11.87% |
+| FlashPrefillCompute/512/512/1/3/64/3 | 9.2243 | 7.5990 | -19.78% | -20.62 ~ -15.47 | 10.02% |
+
+- raw：`benchmark-results/operators/attention/20261208T025431Z_0a90b81e_desktop-54h5mmi_vec-exp-ab/`（首次全形状 3 对，A/A 达 1%–63%，仅作量级参考）与 `benchmark-results/operators/attention/20261208T030718Z_0a90b81e_desktop-54h5mmi_vec-exp-ab-focused/`（本表数据）。
+- **Rejected（两遍路径部分）。** 两遍路径（Decode、短 Prefill、KV16/A16 selector）的配对差值全部落在同组 A/A 噪声内，无可测收益；向量化它们需要把 `test_cpu_attention_simd.cpp` 的逐字节门禁放宽为容差。沿用上一条「softmax 更新向量化尝试」的结论，收益为零时不保留这一合同代价。FlashAttention Prefill 部分保留，见下条。
+
+## softmax 权重向量 exp（FlashAttention Prefill）
+
+- 决策与范围：只保留 `UpdateOnlineSoftmaxState` 的块内权重向量化（`ComputeSoftmaxWeights` + `ExpNonPositive`），两遍路径恢复标量 `expf` 与逐字节门禁。范围为本机 FP32、FlashAttention Prefill（`seq_len >= 32`、`head_dim >= 8`、Q/output 列连续）。
+- 身份：基线 `0a90b81e` 干净工作树，动态库 SHA-256 `02b21bd8f14dc6b455cff7eac108958939e9d028985d0fc3fd6b29349dbf8429`；候选为同一 commit 加工作树补丁，动态库 SHA-256 `0792b37051173dc07127c62b2fe20affacead2c10b23390e786ac069bf7a29c3`。均为 Release / GCC 14.2 / AVX2+FMA。
+- 命令与边界：`--benchmark_min_time=1.0s --benchmark_repetitions=5`，4 对交错独立进程（pair1/3 为 A→B，pair2/4 为 B→A）。正确性用 `./build/tests/unit/aethermind_unit_tests --gtest_filter='*Attention*:*FlashDecoding*:*FlashPrefill*'`（135/135）与全量套件（5393/5393）。AVX2 用例未跳过。
+- 结果（配对中位降幅，负值为候选更快）：
+
+| 形状 | A ms | B ms | 配对中位 | 范围 | A/A |
+|---|---:|---:|---:|---|---:|
+| F32/2048/2048/1/3/64/3 | 132.01 | 102.52 | -22.34% | -25.34 ~ -18.48 | 4.26% |
+| F32/4096/4096/1/2/128/2 | 325.29 | 276.05 | -15.23% | -16.76 ~ -12.25 | 5.19% |
+| F32/64/4096/1/4/128/8 | 86.29 | 76.36 | -12.72% | -19.78 ~ -8.95 | 14.19% |
+| FlashPrefillCompute/2048/2048/1/3/64/3 | 131.63 | 101.58 | -21.81% | -29.27 ~ -18.43 | 11.33% |
+| FlashPrefillCompute/512/512/1/3/64/3 | 9.8060 | 7.9681 | -18.21% | -20.49 ~ -16.42 | 3.81% |
+
+- raw：`benchmark-results/operators/attention/20261208T033215Z_0a90b81e_desktop-54h5mmi_vec-exp-flash-final/`（含 `candidate.patch` 与 `sha256.txt`）。
+- **Accepted（本机 FP32 FlashAttention Prefill）。** 四个配对方向一致且降幅超过同组 A/A。验收变更仅一处：`test_cpu_attention_flash_prefill.cpp` 的 `DispatchRescalesWhenLaterBlockRaisesMaximum` 由 `EXPECT_EQ` 改为 `1e-5 + 1e-4 * abs(ref)` 容差；`test_cpu_attention_simd.cpp` 的逐字节门禁未动。结论限于本机、本精度与已测形状，未做模型级 logits 轨迹对照。
+
+## 共享指数近似与 FlashAttention 权重下溢修复
+
+- 基线和候选都基于 `0a90b81e` 加工作树补丁。基线是上节 FlashAttention 专用候选，库 SHA-256 为 `0792b37051173dc07127c62b2fe20affacead2c10b23390e786ac069bf7a29c3`。候选将 ln2 范围缩减和多项式移到 CPU 内核私有头，FlashAttention 将快域外的 lane 交给标量 `expf`。候选库 SHA-256 为 `bd8c4e1743a828713757c3aeb7955d9ee596c97f2c8f45ecb8bdd3bf3a3d9bff`。
+- 独立 FP64 `exp` 对照覆盖端点、归约边界及固定种子采样，共 1,001,016 个 lane。最大相对误差为 `7.61e-8`，低于 `2 × epsilon(float)`。大 V 与 subnormal 权重相乘的新增回归在基线失败，在修复后通过。Release 跑了 222 项 Attention、FlashDecoding、FlashPrefill 与 SiluMul 测试。AVX2-off 专项通过 31 项，ASan/UBSan 专项通过 41 项。沙箱的 ptrace 限制使 LSan 无法完成，ASan/UBSan 的通过结果来自关闭 leak detection 的复跑。
+- 使用同一个 benchmark 可执行文件与两份库，固定到 guest CPU 2，`--benchmark_min_time=0.25s --benchmark_repetitions=5`。三组 A/A 和四组 A/B 独立进程，A/B 按 AB/BA 交错。计时包含已绑定 Attention 的执行。构建验证与计时期间有重叠的 WSL2 进程，A/A 波动较高。表中负值表示候选延迟下降。
+
+| Prepared FP32 形状 | 基线与候选墙钟中位数（ms） | 配对变化中位数 | 配对变化范围 | 最大 A/A 差值 |
+|---|---:|---:|---:|---:|
+| 512 行，512 keys，dim 64 | 15.27 → 15.08 | -0.41% | -11.15% 至 +4.54% | 28.69% |
+| 2048 行，2048 keys，dim 64 | 215.44 → 202.22 | -6.03% | -9.29% 至 -3.36% | 13.17% |
+| 4096 行，4096 keys，dim 128 | 571.48 → 558.06 | -0.18% | -5.46% 至 +6.27% | 18.16% |
+| 64 行，4096 keys，dim 128 | 130.53 → 133.37 | +4.92% | -6.97% 至 +11.20% | 10.16% |
+
+- 对 2048 行与 64 行的 prepared 形状复测两组 A/A 和三组 A/B，每进程 3 次 repetition，`--benchmark_min_time=0.15s`。墙钟延迟配对中位数分别变化 +1.81% 和 +3.92%，最大 A/A 差值为 18.81% 和 15.20%。两轮结果均未把延迟变化与同组波动区分开。
+- 原始记录为 `benchmark-results/operators/attention/20261208T034523Z_0a90b81e_desktop-54h5mmi_shared-exp-domain/`，含补丁、两份库的校验和、测量脚本、全部 repetitions 和数值日志。
+- **Accepted（数值修复） / Needs More Data（性能差异）。** 保留当前 FlashAttention 分派和 SiluMul 快域。此次复测范围为本机 prepared Attention，模型级 logits 和延迟仍待验证。

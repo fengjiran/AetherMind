@@ -6,7 +6,7 @@ CPU-04 第二段已接入 [Decode GQA/KV 复用](attention-optimization.md)：�
 
 CPU-04 第三段已接入 [Prefill 双 query 行](attention-optimization.md)：兼容的 AVX2 Prefill 从 32 行起复用相邻行的公共 K/V 前缀，并按行处理 causal 对角。保留两遍扫描与原 FP32 归约，不增加 workspace。
 
-默认分派在 AVX2/FMA、FP32 Q/K/V/output、Q 与输出列连续、`head_dim>=8` 且至少 32 行的 Prefill 调用中使用在线重缩放的 FlashAttention（「行 × GQA head」条目 tile、64-key 块）。SmolLM2 本机复测的 512-token 和 2048-token 样本分别有 12 和 28,379 个 Prefill logits 分量超出既有容差，首 token 与两遍基线一致。双行完整 score 缓存（C）供单测和 benchmark 直接调用。历史验收中，本机 2048-token 配对延迟相对两遍基线降低了 37.4%–41.0%。[实现方案](attention-optimization.md#flashattention-长-prefill-实现方案) · [模型数值记录](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界) · [C 验收记录](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
+默认分派在 AVX2/FMA、FP32 Q/K/V/output、Q 与输出列连续、`head_dim>=8` 且至少 32 行的 Prefill 调用中使用在线重缩放的 FlashAttention（「行 × GQA head」条目 tile、64-key 块）。SmolLM2 本机复测的 512-token 和 2048-token 样本分别有 12 和 28,379 个 Prefill logits 分量超出既有容差，首 token 与两遍基线一致。[实现方案](attention-optimization.md#flashattention-长-prefill-实现方案) · [模型数值记录](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界) · [历史 score 缓存实验](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
 
 Flash-Decoding 的单线程 `ONLINE` 和 `SPLIT` 入口供单测和 benchmark 直接调用。历史实验在 FP32 SmolLM2-135M 上对 512 和 2048-token prompt 完成了逐步 logits、生成轨迹与 KV 水位对照。[单线程实现](attention-optimization.md#单线程实验实现) · [本机证据](benchmarks/desktop-qhihogq-attention.md#flash-decoding-单线程实验)
 
@@ -46,9 +46,11 @@ KV 指针、read frontiers 和 query positions 只通过本次 `kv_read` binding
 
 新 P3 reference TU 禁用 FMA contraction 和 fast-math。既有 [F32 reference](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_reference.cpp) 不因 KV16 合同自动取得该新增的局部编译要求，也不要求在本步修改其数值行为。优化路径在固定误差门禁下独立验收，不能隐式将 Q 窄化。
 
+FlashAttention Prefill 的块内 softmax 权重使用 [共享 AVX2/FMA 近似函数](../../../src/backend/cpu/kernels/common/exp_avx2.h) 处理 `[-87, 0]` 内的有限差值。更小的差值和非有限值交给标量 `expf`，以保留渐进下溢、零权重与 NaN 传播。舍入模式非 round-to-nearest、启用 FTZ/DAZ 或浮点异常未全部屏蔽时，整次 Prefill 的权重使用标量 `expf`。denominator 仍按块内 token 升序累加，块间重缩放因子与两遍路径继续使用标量 `expf`。
+
 质量/误差门禁采用 FE_TONEAREST、F32 gradual underflow（x86 FTZ/DAZ 关闭）。Attention 不设置或恢复调用方浮点控制；`*`、`+`、`exp`、`/` 可以产生浮点异常 flags。cache widening 自身仍须满足 [FP16](../fp16_conversion/README.md) / [BF16](../bf16_conversion/README.md) 的转换环境合同。
 
-不新增 Q/K/V payload 预扫描，不 clamp overflow 或 NaN/Inf。特殊值按固定 F32 算术和 `std::exp` 传播；含 +Inf 或全 -Inf score 可能产生 NaN softmax，不保证有限 output，不以零向量代替。分类回归覆盖 NaN/Inf、算术溢出和 `0 * Inf`，但不要求 Attention 算术 NaN payload 一致。有限值误差预算要求相应输入、中间 score/归约和输出有限。
+不新增 Q/K/V payload 预扫描，不 clamp overflow 或 NaN/Inf。特殊值按固定 F32 算术和 `std::exp` 传播，FlashAttention Prefill 按上段的向量 exp 传播并保持同一分类；含 +Inf 或全 -Inf score 可能产生 NaN softmax，不保证有限 output，不以零向量代替。分类回归覆盖 NaN/Inf、算术溢出和 `0 * Inf`，但不要求 Attention 算术 NaN payload 一致。有限值误差预算要求相应输入、中间 score/归约和输出有限。
 
 ## 校验与验收
 

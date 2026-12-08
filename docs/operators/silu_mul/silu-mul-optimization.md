@@ -2,7 +2,7 @@
 
 AVX2 descriptor 复用原有 builder 的 broadcast、别名、地址范围和 dtype 校验。Exact in-place 可用，因为每组的 gate 和 up 均先读取，再写该组输出。非连续或发生 broadcast 的 invocation 保留通用 scalar 路径。
 
-FP32 body 每组处理 8 个元素。对 `exp(-abs(gate))` 做二进制范围缩减，余项落在约 ±ln(2)/2，使用七阶 Taylor 多项式和精确的 2^n 缩放。正 gate 使用 `gate / (1 + exp)`，负 gate 先乘 exp 再除。最后与 up 单独相乘，避免改变 SiLU 到 Mul 的舍入位置。
+FP32 body 每组处理 8 个元素。通过 [CPU 内核共享的指数近似](../../../src/backend/cpu/kernels/common/exp_avx2.h) 计算 `exp(-abs(gate))`，使用二进制范围缩减、七阶 Taylor 多项式和精确的 2^n 缩放。正 gate 使用 `gate / (1 + exp)`，负 gate 先乘 exp 再除。最后与 up 单独相乘，避免改变 SiLU 到 Mul 的舍入位置。
 
 向量域要求 `abs(gate)` 位于 [2^-32, 16]，`abs(up)` 位于 [2^-32, 2^100]，两者都允许带符号零。上述范围内非零乘积为 normal FP32，并避开 overflow。超出域的组、非有限值、不到 8 个元素的尾部和非 round-to-nearest 的调用都使用原有 scalar 公式。ISA 翻译单元关闭 fast-math 和隐式 contraction，显式 FMA 用于 exp 多项式。
 

@@ -161,3 +161,18 @@ F32 Generate 两个 context 的进程区间均重叠，端到端仍为 Needs Mor
 - 回放比例按每次诊断的 4,320 个行/head 计算，包含内部执行计划与公开 Generate。GCC `-fstack-usage` 测得 `SPLIT` 双 head 合并函数的有界栈帧为 9,952 B，调用的片内函数另有 864 B。
 - 用同一 Release 算子基准测修复前后，每种形状一组独立进程 A/A 和两组反向 A/B，每进程五次 repetitions。2049 个可见 key 的合成输入上，修复后 `ONLINE` 计时中位数由 437.67 增至 466.93 µs，两组上升 8.2% / 5.3%，A/A 差值为 2.7%。`SPLIT` 由 428.34 增至 478.85 µs，两组上升 14.0% / 9.7%，A/A 为 0.7%。默认两遍路径两组变化为 −0.7% / +0.6%。
 - **结论**。已识别的正确性回归通过。上一节的真实模型延迟数据对应修复前实现。高回放率下的真实模型延迟为 **Needs More Data**。原始产物见 `benchmark-results/operators/attention/20261201T165546Z_b4740e98_desktop-qhihogq_attention-review-fixes/`。
+
+## FlashAttention Prefill 复用 FP32 AVX2 点积
+
+- A 为 `6512bfbc` 加 `ComputeFlashAttentionScores` 的工作树命名修改。B 在全可见块使用 `DotProductF32Avx2` 为实际条目计算 QK。两侧共用 GCC 14.2 Release 基准程序和 WSL2 guest CPU 2。算子走注册入口 `BenchmarkAttention/F32`，每形状一组 A/A、两组反向 A/B，每进程三次 repetition。表中取各侧配对进程的墙钟中位数，配对差值为 `(B−A)/A`。
+
+| Query 行数 | 可见 keys | head_dim | Q/KV heads | A（ms） | B（ms） | A/A 差值 | 配对差值 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 4096 | 128 | 32/8 | 88.77 | 96.64 | 1.4% | +10.3% / +7.5% |
+| 129 | 129 | 65 | 8/8 | 0.96 | 1.03 | 0.2% | +8.8% / +5.0% |
+| 512 | 512 | 64 | 9/3 | 9.54 | 10.14 | 0.7% | +1.0% / +12.3% |
+| 2048 | 2048 | 64 | 9/3 | 129.28 | 138.90 | 3.0% | +1.4% / +14.2% |
+
+- SmolLM2-135M 复用固定 revision、FP32/O2 packed 与确定性 token 序列，模型每个长度一组 A/A、两组反向 A/B，每进程一次 `Generate(1)` 记录。12 份报告均通过身份、首 token 与 KV 水位校验。2048-token 内部 Prefill 的配对变化为 +4.7% / +1.4%，A/A 差值为 10.3%。公开 `Generate(1)` 为 −0.1% / +3.3%，A/A 差值为 8.1%。512-token 公开路径为 +11.2% / +2.3%，A/A 差值为 8.2%。模型延迟为 **Needs More Data**。
+- 90 项聚焦测试通过。独立诊断进程对拍 A/B 的首 token logits，使用 `2e-5 + 2e-4 * abs(A)` 逐分量比较。512-token 的 49,152 个分量均在预算内，最大预算占用 11.5%。2048-token 有 4 个分量超出预算，最大预算占用 114.8%，最大绝对差为 `4.01e-5`。两个长度的首 token 均一致。
+- **结论**。共享点积省去了 score 阶段的条目补齐，四种算子形状的两组配对均观察到耗时增加，2048-token 模型对照有超预算分量。构建、计时脚本、原始数据和补丁见 `benchmark-results/operators/attention/20261208T162341Z_6512bfbc_desktop-qhihogq_flash-prefill-shared-dot/`。

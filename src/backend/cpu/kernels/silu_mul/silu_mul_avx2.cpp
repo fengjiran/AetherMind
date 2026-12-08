@@ -1,30 +1,13 @@
 #include "silu_mul_internal.h"
 
+#include "../common/approx_exp_avx2.h"
+
 #include <bit>
 #include <cstring>
 #include <immintrin.h>
 
 namespace aethermind::cpu::detail {
 namespace {
-
-// For x in [-16, 0], reduce x = n*ln(2) + r with |r| <= ln(2)/2.
-// The degree-seven Taylor polynomial has absolute truncation error < 8e-9
-// on this interval for r, before FP32 rounding. 2^n is always normal here.
-__m256 ExpNegative(__m256 x) noexcept {
-    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(0x1.715476p+0F)),
-                                     _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m256 high = _mm256_fnmadd_ps(n, _mm256_set1_ps(0x1.62e4p-1F), x);
-    const __m256 r = _mm256_fnmadd_ps(n, _mm256_set1_ps(0x1.7f7d1cp-20F), high);
-    __m256 p = _mm256_fmadd_ps(_mm256_set1_ps(1.0F / 5040.0F), r, _mm256_set1_ps(1.0F / 720.0F));
-    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0F / 120.0F));
-    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0F / 24.0F));
-    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0F / 6.0F));
-    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.5F));
-    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0F));
-    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0F));
-    const __m256i bias = _mm256_add_epi32(_mm256_cvttps_epi32(n), _mm256_set1_epi32(127));
-    return _mm256_mul_ps(p, _mm256_castsi256_ps(_mm256_slli_epi32(bias, 23)));
-}
 
 __m256i AbsBits(__m256 x) noexcept {
     return _mm256_and_si256(_mm256_castps_si256(x), _mm256_set1_epi32(0x7fff'ffff));
@@ -46,7 +29,7 @@ bool TrySiluMulEight(__m256 gate, __m256 up, __m256& product) noexcept {
         return false;
     }
     const __m256 negative_abs = _mm256_castsi256_ps(_mm256_or_si256(magnitude, _mm256_set1_epi32(INT32_MIN)));
-    const __m256 e = ExpNegative(negative_abs);
+    const __m256 e = ApproxExpNegativeAvx2(negative_abs);
     const __m256 numerator = _mm256_blendv_ps(gate, _mm256_mul_ps(gate, e), gate);
     const __m256 silu = _mm256_div_ps(numerator, _mm256_add_ps(_mm256_set1_ps(1.0F), e));
     product = _mm256_mul_ps(silu, up);

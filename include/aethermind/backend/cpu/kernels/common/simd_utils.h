@@ -23,6 +23,13 @@ AM_NODISCARD AM_ALWAYS_INLINE float HorizontalSumAvx2(__m256 v) noexcept {
     vsum = _mm_hadd_ps(vsum, vsum);
     return _mm_cvtss_f32(vsum);
 }
+
+AM_NODISCARD AM_ALWAYS_INLINE float HorizontalMaxAvx2(__m256 v) noexcept {
+    __m256 vmax = _mm256_max_ps(v, _mm256_permute2f128_ps(v, v, 0x01));
+    vmax = _mm256_max_ps(vmax, _mm256_permute_ps(vmax, 0x4E));
+    vmax = _mm256_max_ps(vmax, _mm256_permute_ps(vmax, 0xB1));
+    return _mm256_cvtss_f32(vmax);
+}
 // NOLINTEND(portability-simd-intrinsics)
 #endif
 

@@ -8,7 +8,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <limits>
 
 namespace aethermind::cpu::detail {
@@ -44,7 +43,7 @@ struct FASoftmaxState {
     float exp_sum = 0.0f;
 };
 
-__m256 ComputeSoftmaxWeightsEight(__m256 delta) noexcept {
+__m256 ExponentiateEightScoreDeltas(__m256 delta) noexcept {
     // Subtracting the running maximum guarantees nonpositive or NaN deltas.
     const __m256 in_domain = _mm256_cmp_ps(delta, _mm256_set1_ps(kMinApproxExpNegativeInput), _CMP_GE_OQ);
     auto scalar_lanes = static_cast<unsigned>(_mm256_movemask_ps(in_domain)) ^ 0xffU;
@@ -65,30 +64,50 @@ __m256 ComputeSoftmaxWeightsEight(__m256 delta) noexcept {
     return _mm256_load_ps(weights);
 }
 
-void ComputeSoftmaxWeights(float* scores, size_t count, float maximum, bool use_approx_exp) noexcept {
-    if (!use_approx_exp) {
-        for (size_t j = 0; j < count; ++j) {
-            scores[j] = ::expf(scores[j] - maximum);
-        }
-        return;
-    }
-
-    const __m256 maximum_lanes = _mm256_set1_ps(maximum);
+float ExponentiateScoresAndSum(float* scores, size_t count, float maximum,
+                               bool use_approx_exp) noexcept {
+    __m256 sum_lanes = _mm256_setzero_ps();
     size_t j = 0;
-    for (; j + 8 <= count; j += 8) {
-        const __m256 delta = _mm256_sub_ps(_mm256_loadu_ps(scores + j), maximum_lanes);
-        _mm256_storeu_ps(scores + j, ComputeSoftmaxWeightsEight(delta));
+    if (use_approx_exp) {
+        const __m256 maximum_lanes = _mm256_set1_ps(maximum);
+        for (; j + 8 <= count; j += 8) {
+            const __m256 delta = _mm256_sub_ps(_mm256_loadu_ps(scores + j), maximum_lanes);
+            const __m256 weights = ExponentiateEightScoreDeltas(delta);
+            sum_lanes = _mm256_add_ps(sum_lanes, weights);
+            _mm256_storeu_ps(scores + j, weights);
+        }
+    } else {
+        // Preserve the evaluation order when the caller's FP controls disable approximation.
+        for (size_t i = 0; i < count; ++i) {
+            scores[i] = ::expf(scores[i] - maximum);
+        }
+
+        for (; j + 8 <= count; j += 8) {
+            sum_lanes = _mm256_add_ps(sum_lanes, _mm256_loadu_ps(scores + j));
+        }
     }
 
-    if (j < count) {
+    float block_sum = HorizontalSumAvx2(sum_lanes);
+    if (use_approx_exp && j < count) {
         // Pad with zero deltas so inactive lanes stay in the approximation domain.
+        const size_t tail_count = count - j;
         alignas(32) float deltas[8]{};
-        for (size_t lane = 0; lane < count - j; ++lane) {
+        for (size_t lane = 0; lane < tail_count; ++lane) {
             deltas[lane] = scores[j + lane] - maximum;
         }
-        _mm256_store_ps(deltas, ComputeSoftmaxWeightsEight(_mm256_load_ps(deltas)));
-        std::memcpy(scores + j, deltas, (count - j) * sizeof(float));
+
+        _mm256_store_ps(deltas, ExponentiateEightScoreDeltas(_mm256_load_ps(deltas)));
+        for (size_t lane = 0; lane < tail_count; ++lane) {
+            const float weight = deltas[lane];
+            block_sum += weight;
+            scores[j + lane] = weight;
+        }
+    } else {
+        for (; j < count; ++j) {
+            block_sum += scores[j];
+        }
     }
+    return block_sum;
 }
 
 // Updates the row's online-softmax state with one key block: raises the
@@ -100,8 +119,19 @@ void ComputeSoftmaxWeights(float* scores, size_t count, float maximum, bool use_
 // FlashAttention; no row is recomputed.
 float UpdateOnlineSoftmaxState(float* scores, size_t count,
                                FASoftmaxState& state, bool use_approx_exp) noexcept {
-    float block_max = kNegativeInfinity;
-    for (size_t j = 0; j < count; ++j) {
+    // Lane-wise max over the key axis; a NaN score never wins a lane, which
+    // matches the scalar `score > maximum` form.
+    __m256 maximum_lanes = _mm256_set1_ps(kNegativeInfinity);
+    size_t j = 0;
+    for (; j + 8 <= count; j += 8) {
+        const __m256 score = _mm256_loadu_ps(scores + j);
+        const __m256 higher = _mm256_cmp_ps(score, maximum_lanes, _CMP_GT_OQ);
+        maximum_lanes = _mm256_blendv_ps(maximum_lanes, score, higher);
+    }
+
+    // Lanes never hold NaN, so the plain maxps reduction is exact here.
+    float block_max = HorizontalMaxAvx2(maximum_lanes);
+    for (; j < count; ++j) {
         if (const float score = scores[j]; score > block_max) {
             block_max = score;
         }
@@ -116,10 +146,7 @@ float UpdateOnlineSoftmaxState(float* scores, size_t count,
         state.maximum = block_max;
     }
 
-    ComputeSoftmaxWeights(scores, count, state.maximum, use_approx_exp);
-    for (size_t j = 0; j < count; ++j) {
-        state.exp_sum += scores[j];
-    }
+    state.exp_sum += ExponentiateScoresAndSum(scores, count, state.maximum, use_approx_exp);
     return scale;
 }
 
@@ -220,7 +247,7 @@ void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) 
 void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                                   size_t head_dim, float scale,
                                   const std::byte* keys, const std::byte* values,
-                                  size_t token_stride, bool use_approximate_exp) noexcept {
+                                  size_t token_stride, bool use_approx_exp) noexcept {
     AM_DCHECK(entry_count >= 1 && entry_count <= kMaxFlashEntries);
     // Row-major entries: the first one has the smallest visibility end.
     const size_t first_end = entries[0].end;
@@ -251,7 +278,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
 
             float factor[kMaxFlashEntries];
             for (size_t e = 0; e < entry_count; ++e) {
-                factor[e] = UpdateOnlineSoftmaxState(scores[e], count, state[e], use_approximate_exp);
+                factor[e] = UpdateOnlineSoftmaxState(scores[e], count, state[e], use_approx_exp);
             }
 
             size_t group_begin = 0;
@@ -308,7 +335,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                 AccumulateFlashAttentionEntryBlock(
                         entries[e], head_dim, scale, keys, values,
                         token_stride, begin, std::min(count, end - begin),
-                        scores[e], state[e], use_approximate_exp);
+                        scores[e], state[e], use_approx_exp);
             }
         }
         begin += count;

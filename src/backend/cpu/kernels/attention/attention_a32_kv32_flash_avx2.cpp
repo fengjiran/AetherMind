@@ -1,4 +1,5 @@
 #include "../common/approx_exp_avx2.h"
+#include "../dot_product/dot_product_internal.h"
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "aethermind/base/check.h"
 #include "attention_a32_kv32_flash_avx2_internal.h"
@@ -9,7 +10,6 @@
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <span>
 
 namespace aethermind::cpu::detail {
 namespace {
@@ -28,8 +28,6 @@ constexpr size_t kFlashRows = 8;
 constexpr size_t kFlashGroupRows = 4;
 constexpr size_t kFlashKVBlockTokens = 64;
 constexpr size_t kMaxFlashEntries = 32;
-constexpr size_t kFlashEntryGroup = 8;
-static_assert(kMaxFlashEntries % kFlashEntryGroup == 0);
 
 // One (query row, query head) pair. Entries are row-major, so the first one
 // carries the smallest visibility end and the last one the largest.
@@ -151,35 +149,6 @@ float UpdateOnlineSoftmaxState(float* scores, size_t count,
     return scale;
 }
 
-// Computes one key's scaled scores for kFlashEntryGroup entries and writes them
-// into one column of the score matrix. The entries share each 8-wide key
-// load and keep separate lane accumulators until the horizontal reduction.
-// FMA and lane reduction can change rounding and overflow classification
-// relative to the single-row Dot.
-void ComputeFlashAttentionScore(std::span<const FAEntry, kFlashEntryGroup> entries,
-                                const std::byte* key,
-                                size_t head_dim, float scale,
-                                float (*scores)[kFlashKVBlockTokens],
-                                size_t key_idx_in_block) noexcept {
-    __m256 sums[kFlashEntryGroup]{};
-
-    size_t d = 0;
-    for (; d + 8 <= head_dim; d += 8) {
-        const __m256 k = LoadEight<KVElementFormat::kF32>(key + d * sizeof(float));
-        for (size_t i = 0; i < kFlashEntryGroup; ++i) {
-            sums[i] = _mm256_fmadd_ps(_mm256_loadu_ps(entries[i].query + d), k, sums[i]);
-        }
-    }
-
-    for (size_t e = 0; e < kFlashEntryGroup; ++e) {
-        float sum = HorizontalSumAvx2(sums[e]);
-        for (size_t t = d; t < head_dim; ++t) {
-            sum += entries[e].query[t] * LoadScalar<KVElementFormat::kF32>(key + t * sizeof(float));
-        }
-        scores[e][key_idx_in_block] = sum * scale;
-    }
-}
-
 // Applies one block's weights to a row's in-place output accumulation. The
 // grouped tile path below keeps the same arithmetic but shares each V vector
 // across kFlashGroupRows entries.
@@ -244,10 +213,9 @@ void AccumulateFlashAttentionBlock(const FAEntry (&entries)[kMaxFlashEntries],
                                    FASoftmaxState (&state)[kMaxFlashEntries],
                                    bool use_approx_exp) noexcept {
     for (size_t j = 0; j < kv_num; ++j) {
-        const auto* key = key_data + (begin + j) * token_stride;
-        for (size_t group = 0; group < entry_num; group += kFlashEntryGroup) {
-            const std::span<const FAEntry, kFlashEntryGroup> entry_group(entries + group, kFlashEntryGroup);
-            ComputeFlashAttentionScore(entry_group, key, head_dim, scale, scores + group, j);
+        const auto* key = reinterpret_cast<const float*>(key_data + (begin + j) * token_stride);
+        for (size_t e = 0; e < entry_num; ++e) {
+            scores[e][j] = DotProductF32Avx2(entries[e].query, key, head_dim) * scale;
         }
     }
 
@@ -305,7 +273,7 @@ void AccumulateFlashAttentionBlock(const FAEntry (&entries)[kMaxFlashEntries],
 
 // One (row × head) tile. Blocks that cross the causal diagonal run entry by
 // entry so masked keys never reach V.
-void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
+void AccumulateFlashAttentionTile(const FAEntry (&entries)[kMaxFlashEntries],
                                   size_t entry_num,
                                   size_t head_dim, float scale,
                                   const std::byte* keys, const std::byte* values,
@@ -314,14 +282,6 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
     // Row-major entries: the first one has the smallest visibility end.
     const size_t first_end = entries[0].end;
     const size_t last_end = entries[entry_num - 1].end;
-    // The score stage reduces kFlashEntryGroup entries per register
-    // group; pad the tail with duplicates of the last entry and keep every
-    // later stage on the real count.
-    const size_t padded_entry_num = (entry_num + kFlashEntryGroup - 1) /
-                                    kFlashEntryGroup * kFlashEntryGroup;
-    for (size_t i = entry_num; i < padded_entry_num; ++i) {
-        entries[i] = entries[entry_num - 1];
-    }
 
     alignas(32) float scores[kMaxFlashEntries][kFlashKVBlockTokens];
     FASoftmaxState state[kMaxFlashEntries];

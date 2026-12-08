@@ -142,11 +142,14 @@ void AccumulateFlashAttentionEntryBlock(const FAEntry& entry, size_t head_dim,
                                         size_t token_stride, size_t begin, size_t count,
                                         float* entry_scores, FASoftmaxState& state) noexcept {
     for (size_t j = 0; j < count; ++j) {
-        entry_scores[j] = Dot<KVElementFormat::kF32>(entry.query, keys + (begin + j) * token_stride, head_dim) * scale;
+        entry_scores[j] = Dot<KVElementFormat::kF32>(
+                                  entry.query,
+                                  keys + (begin + j) * token_stride, head_dim) *
+                          scale;
     }
     const float factor = UpdateOnlineSoftmaxState(entry_scores, count, state);
-    AccumulateFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim, values, token_stride,
-                                        begin, factor);
+    AccumulateFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim,
+                                        values, token_stride, begin, factor);
 }
 
 void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) noexcept {

@@ -176,3 +176,35 @@ F32 Generate 两个 context 的进程区间均重叠，端到端仍为 Needs Mor
 - SmolLM2-135M 复用固定 revision、FP32/O2 packed 与确定性 token 序列，模型每个长度一组 A/A、两组反向 A/B，每进程一次 `Generate(1)` 记录。12 份报告均通过身份、首 token 与 KV 水位校验。2048-token 内部 Prefill 的配对变化为 +4.7% / +1.4%，A/A 差值为 10.3%。公开 `Generate(1)` 为 −0.1% / +3.3%，A/A 差值为 8.1%。512-token 公开路径为 +11.2% / +2.3%，A/A 差值为 8.2%。模型延迟为 **Needs More Data**。
 - 90 项聚焦测试通过。独立诊断进程对拍 A/B 的首 token logits，使用 `2e-5 + 2e-4 * abs(A)` 逐分量比较。512-token 的 49,152 个分量均在预算内，最大预算占用 11.5%。2048-token 有 4 个分量超出预算，最大预算占用 114.8%，最大绝对差为 `4.01e-5`。两个长度的首 token 均一致。
 - **结论**。共享点积省去了 score 阶段的条目补齐，四种算子形状的两组配对均观察到耗时增加，2048-token 模型对照有超预算分量。构建、计时脚本、原始数据和补丁见 `benchmark-results/operators/attention/20261208T162341Z_6512bfbc_desktop-qhihogq_flash-prefill-shared-dot/`。
+
+## FlashAttention Prefill 的 24 × 64 × 64 QK 满块 GEMM 实验
+
+- 在 `6d68a6f4` 上单独测量全可见块的 scaled QK。输入为固定种子的合成 FP32 数据，沿用 SmolLM2-135M 的 8 个 query 行、每组 3 个 Q heads、576 元素 query 行步幅，以及 KV 的 64 元素 token 步幅。A 按 key、条目的次序逐个调用 `DotProductF32Avx2`。B 每个 query tile 打包一次 Q，调用 `RunGemmA32W32Avx2Fma` 的 K-contiguous 6×16 分块路径直接写入 score 缓冲，再应用 scale。B 计入 Q 的打包、GEMM 内部 K 打包以及缩放。两侧都复用同一个输出块缓冲。
+- 同一个 Release 程序在 WSL2 guest CPU 2 串行运行。两组 A/A 和四组交错 A/B，每进程五次 repetition，`--benchmark_min_time=0.15s`，预热 0.05 s。表中先取每进程墙钟中位数，再取各侧配对进程的中位数并除以 KV 块数。7 和 31 个 KV 块对应完整 512 和 2048-token Prefill 最后一个完整 query tile 的全可见块数。
+
+| 一个 Q tile 处理的 KV 块数 | 逐点积（µs/块） | GEMM（µs/块） | 配对降幅 | 最大 A/A 差值 |
+|---:|---:|---:|---:|---:|
+| 1 | 5.486 | 2.175 | 59.3%–61.4% | 1.5% |
+| 7 | 5.510 | 2.121 | 60.2%–62.7% | 1.2% |
+| 31 | 5.526 | 2.121 | 60.8%–61.9% | 1.1% |
+
+- 两条路径均通过独立 FP64 点积对拍。额外使用非定点随机 FP32 输入覆盖 31 个块，两条路径的最大绝对差分别为 `1.39e-7` 和 `4.16e-7`，全部分量满足 `1e-5 + 1e-4 × abs(ref)`。
+- **Accepted（独立 QK 块实验）**。单块已观察到稳定收益。本轮结论覆盖本机合成 QK 块，包含打包和缩放。原始计时、数值对拍、构建命令及校验和见 `benchmark-results/operators/attention/20261208T164946Z_6d68a6f4_desktop-qhihogq_flash-qk-gemm-24x64x64/`。
+
+## FlashAttention Prefill 全可见块 GEMM 的完整路径验证
+
+- A 为 `6d68a6f4` 的现有逐点积路径。B 是仅替换 FlashAttention 翻译单元的实验构建。在默认浮点环境下，B 为 8 个 query 行、每行同组 3 个 heads、`head_dim=64` 的 tile 打包一次 Q，对全可见的 64-key 块调用 FP32 AVX2 GEMM。`scale` 在写出分数后应用，随后执行实际的在线 softmax 和加权 V。两侧使用同一套 Release benchmark 程序、GCC 14.2 与 WSL2 guest CPU 2。
+- 算子从 CPU backend 注册入口 `BenchmarkAttention/F32` 调用完整 Attention Prefill。每形状一组 A/A、两组反向 A/B，每进程三次 repetition。真实模型使用固定版本 SmolLM2-135M、FP32/O2 packed 与相同 token 序列，每形状同样一组 A/A 和两组反向 A/B，每进程一次 `Generate(1)` 记录。表中取各侧配对进程的墙钟中位数，正降幅表示延迟下降。
+
+| 路径 | Prompt tokens | A | B | 两组配对降幅 | A/A 差值 |
+|:---|---:|---:|---:|---:|---:|
+| 注册 Attention | 512 | 9.766 ms | 6.717 ms | 32.4% / 30.0% | 6.6% |
+| 注册 Attention | 2048 | 133.013 ms | 80.913 ms | 39.3% / 39.0% | 2.3% |
+| 模型内部 Prefill | 512 | 1.932 s | 1.803 s | 7.3% / 6.0% | 6.3% |
+| 模型内部 Prefill | 2048 | 10.598 s | 9.344 s | 10.9% / 12.7% | 4.2% |
+| 公开 Generate(1) | 512 | 1.960 s | 1.958 s | −2.6% / 2.9% | 21.3% |
+| 公开 Generate(1) | 2048 | 11.129 s | 9.697 s | 12.8% / 12.9% | 4.4% |
+
+- 两个构建各通过 90 项 Attention、点积与 KV 事务聚焦测试。12 个真实模型计时进程通过身份校验，首 token 分别为 89 和 56，KV 提交水位等于各自 prompt 长度。2048-token 的两组模型降幅都超过四个 A 样本间的最大差值。512-token 的模型级差异与本组波动的量级相近。
+- 独立诊断进程确认每次 Prefill 的 GEMM 命中数为 512-token 的 20,160 块和 2048-token 的 357,120 块，Prefill Execute 的 allocator requests 为零。计时库与插桩库的 logits 逐位一致。按 `2e-5 + 2e-4 × abs(A)` 对拍首 token 的 49,152 个 logits，512-token 全部在预算内，最大预算占用 4.7%。2048-token 有 2 个分量超出预算，最大预算占用 122.5%，最大绝对差为 `4.12e-5`。首 token 和 KV 提交水位一致。
+- **结论**。2048-token 的完整 Prefill 与公开 `Generate(1)` 都有可重复的耗时下降。当前 GEMM 候选尚未通过 2048-token 的 logits 预算。补丁、构建命令、原始计时、追踪及数值数据见 `benchmark-results/operators/attention/20261208T171015Z_6d68a6f4_desktop-qhihogq_flash-prefill-gemm-ab/`。

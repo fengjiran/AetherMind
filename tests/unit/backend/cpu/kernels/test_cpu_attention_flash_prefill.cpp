@@ -382,7 +382,9 @@ TEST_F(CPUAttentionFlashPrefillAvx2, DispatchRescalesWhenLaterBlockRaisesMaximum
                 .query_end = capacity};
         ASSERT_TRUE(cpu::detail::RunAttentionF32Avx2(args, read).ok());
         for (size_t d = 0; d < head_dim; ++d) {
-            EXPECT_EQ(output[d], expected[0]) << d;
+            EXPECT_NEAR(output[d], expected[0],
+                        kAbsoluteTolerance + kRelativeTolerance * std::abs(expected[0]))
+                    << d;
         }
         for (size_t row = 0; row < rows; ++row) {
             EXPECT_EQ(output[row * output_stride + head_dim], padding) << row;
@@ -482,6 +484,22 @@ TEST_F(CPUAttentionFlashPrefillAvx2, FusesValueAccumulationInVectorLanesAndScala
             for (size_t d = 0; d < dim; ++d) {
                 EXPECT_NEAR(output[row * dim + d], expected, tolerance) << "row=" << row << " dimension=" << d;
             }
+        }
+    }
+}
+
+TEST_F(CPUAttentionFlashPrefillAvx2, PreservesSubnormalWeightsWithLargeValues) {
+    for (const float score: {-95.0F, -100.0F}) {
+        SCOPED_TRACE(score);
+        for (const size_t end: {7, 8, 9, 63, 64, 65}) {
+            SCOPED_TRACE(end);
+            RowInputs data(end + 1);
+            for (size_t token = 1; token < data.keys.size(); ++token) {
+                data.keys[token][0] = -16.0F / kScale;
+            }
+            data.keys[end - 1][0] = score / kScale;
+            data.values[end - 1][0] = 1e38F;
+            CheckFlashPrefillPair(data, {data.query, data.query}, end);
         }
     }
 }
@@ -680,131 +698,6 @@ TEST_F(CPUAttentionFlashPrefillAvx2, GqaTilesMatchReferenceAcrossBlockBoundaries
                 EXPECT_EQ(output[i], reference[i]) << i;
             }
         }
-    }
-}
-
-void CheckCachedPair(RowInputs& data, const std::array<Head, 2>& queries, size_t end0) {
-    std::array<float, 2 * kHeadDim> flat_queries, output{}, expected{};
-    std::copy(queries[0].begin(), queries[0].end(), flat_queries.begin());
-    std::copy(queries[1].begin(), queries[1].end(), flat_queries.begin() + kHeadDim);
-    cpu::detail::AttentionA32KernelArgs args{
-            .query = flat_queries.data(),
-            .output = output.data(),
-            .seq_len = 2,
-            .num_q_heads = 1,
-            .num_kv_heads = 1,
-            .head_dim = kHeadDim,
-            .query_row_stride = kHeadDim,
-            .query_col_stride = 1,
-            .output_row_stride = kHeadDim,
-            .output_col_stride = 1,
-            .scale = kScale};
-    const KVCacheReadBinding read{
-            .storage = {.key_data = reinterpret_cast<std::byte*>(data.keys.data()), .value_data = reinterpret_cast<std::byte*>(data.values.data()), .dtype = DataType::Float32(), .num_kv_heads = 1, .head_dim = kHeadDim, .token_capacity = data.keys.size(), .token_stride_bytes = sizeof(Head), .head_stride_bytes = data.keys.size() * sizeof(Head)},
-            .committed_end = end0 - 1,
-            .visible_end = data.keys.size(),
-            .query_begin = end0 - 1,
-            .query_end = end0 + 1};
-    ASSERT_TRUE(cpu::detail::RunAttentionF32CachedPrefillAvx2(args, read).ok());
-    args.output = expected.data();
-    ASSERT_TRUE(cpu::detail::RunAttentionF32TwoPassAvx2(args, read).ok());
-    for (size_t i = 0; i < output.size(); ++i) {
-        if (std::isnan(expected[i])) {
-            ASSERT_TRUE(std::isnan(output[i])) << "component=" << i;
-        } else {
-            ASSERT_EQ(output[i], expected[i]) << "component=" << i;
-        }
-    }
-}
-
-TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresMatchTwoPassAcrossBoundariesAndMaximumGrowth) {
-    RowInputs data(2048);
-    std::mt19937 random(219);
-    auto sample = [&] { return (static_cast<int>(random() % 2049) - 1024) / 1024.0F; };
-    std::array<Head, 2> queries;
-    for (auto& query: queries) {
-        std::generate(query.begin(), query.end(), sample);
-        query[0] = 1.0F;
-    }
-    for (size_t token = 0; token < data.keys.size(); ++token) {
-        std::generate(data.keys[token].begin(), data.keys[token].end(), sample);
-        std::generate(data.values[token].begin(), data.values[token].end(), sample);
-        data.keys[token][0] += static_cast<float>(token / kBlockKeys);
-    }
-    for (size_t end0: {1, 62, 63, 64, 65, 127, 128, 511, 2047}) {
-        SCOPED_TRACE(end0);
-        CheckCachedPair(data, queries, end0);
-    }
-}
-
-TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresPreserveExceptionalClassifications) {
-    for (size_t end0: {63, 64, 65, 2047}) {
-        SCOPED_TRACE(end0);
-        RowInputs data(end0 + 1);
-        const std::array<Head, 2> queries{data.query, data.query};
-        for (float key: {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(),
-                         std::numeric_limits<float>::max()}) {
-            data.keys.back()[0] = key;
-            CheckCachedPair(data, queries, end0);
-        }
-        data.keys.back()[0] = 0.0F;
-        data.values.back()[13] = std::numeric_limits<float>::quiet_NaN();
-        CheckCachedPair(data, queries, end0);
-        data.values.back()[13] = std::numeric_limits<float>::infinity();
-        CheckCachedPair(data, queries, end0);
-        std::fill(data.keys.begin(), data.keys.end(), Head{});
-        for (auto& key: data.keys) {
-            key[0] = -std::numeric_limits<float>::infinity();
-        }
-        CheckCachedPair(data, queries, end0);
-    }
-}
-
-TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresFallBackBeyondFixedCapacity) {
-    RowInputs data(2049);
-    const std::array<Head, 2> queries{data.query, data.query};
-    CheckCachedPair(data, queries, 2047);
-    CheckCachedPair(data, queries, 2048);
-}
-
-TEST_F(CPUAttentionFlashPrefillAvx2, CachedScoresHonorOddTailPaddedGroupsWithoutAllocation) {
-    constexpr size_t rows = 3, q_heads = 6, kv_heads = 2, width = q_heads * kHeadDim;
-    constexpr size_t capacity = 68, token_stride = kHeadDim + 3, head_stride = capacity * token_stride + 5;
-    constexpr size_t q_stride = width + 1, out_stride = width + 5;
-    std::vector<float> q(rows * q_stride), output(rows * out_stride, -99.0F), expected = output;
-    std::vector<float> keys(kv_heads * head_stride, std::numeric_limits<float>::quiet_NaN()), values = keys;
-    for (size_t i = 0; i < q.size(); ++i) {
-        q[i] = static_cast<float>(i % 17) / 16.0F;
-    }
-    for (size_t h = 0; h < kv_heads; ++h) {
-        for (size_t token = 0; token < capacity - 1; ++token) {
-            for (size_t d = 0; d < kHeadDim; ++d) {
-                const size_t offset = h * head_stride + token * token_stride + d;
-                keys[offset] = static_cast<float>((token + d + h) % 19) / 16.0F;
-                values[offset] = static_cast<float>((token * d + h) % 23) / 16.0F;
-            }
-        }
-    }
-    cpu::detail::AttentionA32KernelArgs args{.query = q.data(), .output = output.data(), .seq_len = rows, .num_q_heads = q_heads, .num_kv_heads = kv_heads, .head_dim = kHeadDim, .query_row_stride = q_stride, .query_col_stride = 1, .output_row_stride = out_stride, .output_col_stride = 1, .scale = kScale};
-    const KVCacheReadBinding read{.storage = {.key_data = reinterpret_cast<std::byte*>(keys.data()), .value_data = reinterpret_cast<std::byte*>(values.data()), .dtype = DataType::Float32(), .num_kv_heads = kv_heads, .head_dim = kHeadDim, .token_capacity = capacity, .token_stride_bytes = token_stride * sizeof(float), .head_stride_bytes = head_stride * sizeof(float)},
-                                  .committed_end = 64,
-                                  .visible_end = capacity,
-                                  .query_begin = 64,
-                                  .query_end = 67};
-    ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, read).ok());
-    args.output = expected.data();
-    ASSERT_TRUE(cpu::detail::RunAttentionF32TwoPassAvx2(args, read).ok());
-    args.output = output.data();
-    const bool count = test::MallocInterposerAvailable();
-    if (count) test::BeginMallocCallCounting();
-    const auto status = cpu::detail::RunAttentionF32CachedPrefillAvx2(args, read);
-    if (count) {
-        const auto calls = test::EndMallocCallCounting();
-        EXPECT_EQ(calls.malloc_calls + calls.calloc_calls + calls.realloc_calls + calls.free_calls + calls.aligned_alloc_calls + calls.posix_memalign_calls + calls.memalign_calls, 0U);
-    }
-    ASSERT_TRUE(status.ok());
-    for (size_t i = 0; i < output.size(); ++i) {
-        EXPECT_EQ(output[i], expected[i]) << "index=" << i;
     }
 }
 #endif

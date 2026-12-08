@@ -1,3 +1,4 @@
+#include "../common/approx_exp_avx2.h"
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "aethermind/base/check.h"
 #include "attention_a32_kv32_flash_avx2_internal.h"
@@ -5,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace aethermind::cpu::detail {
@@ -41,6 +44,53 @@ struct FASoftmaxState {
     float exp_sum = 0.0f;
 };
 
+__m256 ComputeSoftmaxWeightsEight(__m256 delta) noexcept {
+    // Subtracting the running maximum guarantees nonpositive or NaN deltas.
+    const __m256 in_domain = _mm256_cmp_ps(delta, _mm256_set1_ps(kMinApproxExpNegativeInput), _CMP_GE_OQ);
+    auto scalar_lanes = static_cast<unsigned>(_mm256_movemask_ps(in_domain)) ^ 0xffU;
+    if (scalar_lanes == 0) {
+        return ApproxExpNegativeAvx2(delta);
+    }
+
+    // Keep the same approximation on the other lanes when a group mixes
+    // ordinary weights with underflow or non-finite inputs.
+    alignas(32) float deltas[8], weights[8];
+    _mm256_store_ps(deltas, delta);
+    _mm256_store_ps(weights, ApproxExpNegativeAvx2(_mm256_and_ps(delta, in_domain)));
+    while (scalar_lanes != 0) {
+        const auto lane = std::countr_zero(scalar_lanes);
+        weights[lane] = ::expf(deltas[lane]);
+        scalar_lanes &= scalar_lanes - 1;
+    }
+    return _mm256_load_ps(weights);
+}
+
+void ComputeSoftmaxWeights(float* scores, size_t count, float maximum, bool use_approx_exp) noexcept {
+    if (!use_approx_exp) {
+        for (size_t j = 0; j < count; ++j) {
+            scores[j] = ::expf(scores[j] - maximum);
+        }
+        return;
+    }
+
+    const __m256 maximum_lanes = _mm256_set1_ps(maximum);
+    size_t j = 0;
+    for (; j + 8 <= count; j += 8) {
+        const __m256 delta = _mm256_sub_ps(_mm256_loadu_ps(scores + j), maximum_lanes);
+        _mm256_storeu_ps(scores + j, ComputeSoftmaxWeightsEight(delta));
+    }
+
+    if (j < count) {
+        // Pad with zero deltas so inactive lanes stay in the approximation domain.
+        alignas(32) float deltas[8]{};
+        for (size_t lane = 0; lane < count - j; ++lane) {
+            deltas[lane] = scores[j + lane] - maximum;
+        }
+        _mm256_store_ps(deltas, ComputeSoftmaxWeightsEight(_mm256_load_ps(deltas)));
+        std::memcpy(scores + j, deltas, (count - j) * sizeof(float));
+    }
+}
+
 // Updates the row's online-softmax state with one key block: raises the
 // running maximum (rescaling the running exponential sum when it does),
 // replaces the block's raw scores with their exp(score - maximum) weights in
@@ -49,7 +99,7 @@ struct FASoftmaxState {
 // output. Non-finite scores propagate through this arithmetic like mainstream
 // FlashAttention; no row is recomputed.
 float UpdateOnlineSoftmaxState(float* scores, size_t count,
-                               FASoftmaxState& state) noexcept {
+                               FASoftmaxState& state, bool use_approx_exp) noexcept {
     float block_max = kNegativeInfinity;
     for (size_t j = 0; j < count; ++j) {
         if (const float score = scores[j]; score > block_max) {
@@ -66,10 +116,9 @@ float UpdateOnlineSoftmaxState(float* scores, size_t count,
         state.maximum = block_max;
     }
 
+    ComputeSoftmaxWeights(scores, count, state.maximum, use_approx_exp);
     for (size_t j = 0; j < count; ++j) {
-        const float weight = ::expf(scores[j] - state.maximum);
-        scores[j] = weight;
-        state.exp_sum += weight;
+        state.exp_sum += scores[j];
     }
     return scale;
 }
@@ -140,14 +189,14 @@ void AccumulateFlashAttentionBlockValues(const float* entry_scores, size_t count
 void AccumulateFlashAttentionEntryBlock(const FAEntry& entry, size_t head_dim,
                                         float scale, const std::byte* keys, const std::byte* values,
                                         size_t token_stride, size_t begin, size_t count,
-                                        float* entry_scores, FASoftmaxState& state) noexcept {
+                                        float* entry_scores, FASoftmaxState& state, bool use_approximate_exp) noexcept {
     for (size_t j = 0; j < count; ++j) {
         entry_scores[j] = Dot<KVElementFormat::kF32>(
                                   entry.query,
                                   keys + (begin + j) * token_stride, head_dim) *
                           scale;
     }
-    const float factor = UpdateOnlineSoftmaxState(entry_scores, count, state);
+    const float factor = UpdateOnlineSoftmaxState(entry_scores, count, state, use_approximate_exp);
     AccumulateFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim,
                                         values, token_stride, begin, factor);
 }
@@ -171,7 +220,7 @@ void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) 
 void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                                   size_t head_dim, float scale,
                                   const std::byte* keys, const std::byte* values,
-                                  size_t token_stride) noexcept {
+                                  size_t token_stride, bool use_approximate_exp) noexcept {
     AM_DCHECK(entry_count >= 1 && entry_count <= kMaxFlashEntries);
     // Row-major entries: the first one has the smallest visibility end.
     const size_t first_end = entries[0].end;
@@ -202,7 +251,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
 
             float factor[kMaxFlashEntries];
             for (size_t e = 0; e < entry_count; ++e) {
-                factor[e] = UpdateOnlineSoftmaxState(scores[e], count, state[e]);
+                factor[e] = UpdateOnlineSoftmaxState(scores[e], count, state[e], use_approximate_exp);
             }
 
             size_t group_begin = 0;
@@ -259,7 +308,7 @@ void AccumulateFlashAttentionTile(FAEntry* entries, size_t entry_count,
                 AccumulateFlashAttentionEntryBlock(
                         entries[e], head_dim, scale, keys, values,
                         token_stride, begin, std::min(count, end - begin),
-                        scores[e], state[e]);
+                        scores[e], state[e], use_approximate_exp);
             }
         }
         begin += count;
@@ -465,87 +514,6 @@ void AccumulateFlashDecodeHeads(const float* query, float* output, size_t head_d
     }
 }
 
-// --- Cached-score Prefill kernel ---
-
-constexpr size_t kCachedHeadDim = 64;
-
-// The prototype covers the 2048-token target without hot-path allocation.
-constexpr size_t kCachedPrefillMaxKeys = 2048;
-
-void AccumulateCachedPrefillPair(const float* q0, const float* q1, float* out0, float* out1,
-                                 size_t /* dims */, float scale, const std::byte* keys,
-                                 const std::byte* values, size_t stride, size_t end0) noexcept {
-    constexpr size_t dims = kCachedHeadDim;
-    const size_t end1 = end0 + 1;
-    if (end1 > kCachedPrefillMaxKeys) {
-        AccumulateHeadPair<KVElementFormat::kF32, true>(q0, q1, out0, out1, dims, scale,
-                                                        keys, values, stride, end0);
-        return;
-    }
-
-    alignas(32) float scores[2][kCachedPrefillMaxKeys];
-    HeadPair maximum{kNegativeInfinity, kNegativeInfinity};
-    bool exceptional = false;
-    for (size_t token = 0; token < end0; ++token) {
-        const auto dot = DotPair<KVElementFormat::kF32>(q0, q1, keys + token * stride, dims);
-        const float first = dot.first * scale;
-        const float second = dot.second * scale;
-        scores[0][token] = first;
-        scores[1][token] = second;
-        exceptional |= !__builtin_isfinite(first) || !__builtin_isfinite(second);
-        if (maximum.first < first) {
-            maximum.first = first;
-        }
-        if (maximum.second < second) {
-            maximum.second = second;
-        }
-    }
-    const float tail = Dot<KVElementFormat::kF32>(q1, keys + end0 * stride, dims) * scale;
-    scores[1][end0] = tail;
-    exceptional |= !__builtin_isfinite(tail);
-    if (maximum.second < tail) {
-        maximum.second = tail;
-    }
-    if (exceptional) {
-        // Recompute both rows with the original NaN/Inf comparison semantics.
-        AccumulateHeadPair<KVElementFormat::kF32, true>(q0, q1, out0, out1, dims, scale,
-                                                        keys, values, stride, end0);
-        return;
-    }
-
-    ClearHead(out0, dims);
-    ClearHead(out1, dims);
-    HeadPair denominator;
-    for (size_t token = 0; token < end0; ++token) {
-        const float weight0 = ::expf(scores[0][token] - maximum.first);
-        const float weight1 = ::expf(scores[1][token] - maximum.second);
-        denominator.first += weight0;
-        denominator.second += weight1;
-        const __m256 weights0 = _mm256_set1_ps(weight0);
-        const __m256 weights1 = _mm256_set1_ps(weight1);
-        const auto* value = values + token * stride;
-        for (size_t d = 0; d < dims; d += 8) {
-            const __m256 v = LoadEight<KVElementFormat::kF32>(value + d * sizeof(float));
-            _mm256_storeu_ps(out0 + d, _mm256_add_ps(_mm256_loadu_ps(out0 + d), _mm256_mul_ps(weights0, v)));
-            _mm256_storeu_ps(out1 + d, _mm256_add_ps(_mm256_loadu_ps(out1 + d), _mm256_mul_ps(weights1, v)));
-        }
-    }
-    const float tail_weight = ::expf(tail - maximum.second);
-    denominator.second += tail_weight;
-    const __m256 weights = _mm256_set1_ps(tail_weight);
-    const auto* tail_value = values + end0 * stride;
-    for (size_t d = 0; d < dims; d += 8) {
-        const __m256 v = LoadEight<KVElementFormat::kF32>(tail_value + d * sizeof(float));
-        _mm256_storeu_ps(out1 + d, _mm256_add_ps(_mm256_loadu_ps(out1 + d), _mm256_mul_ps(weights, v)));
-    }
-    const __m256 norm0 = _mm256_set1_ps(denominator.first);
-    const __m256 norm1 = _mm256_set1_ps(denominator.second);
-    for (size_t d = 0; d < dims; d += 8) {
-        _mm256_storeu_ps(out0 + d, _mm256_div_ps(_mm256_loadu_ps(out0 + d), norm0));
-        _mm256_storeu_ps(out1 + d, _mm256_div_ps(_mm256_loadu_ps(out1 + d), norm1));
-    }
-}
-
 // NOLINTEND(portability-simd-intrinsics)
 
 } // namespace
@@ -560,6 +528,8 @@ bool UseFlashDecode(const AttentionA32KernelArgs& args,
 Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs& args,
                                 const KVCacheReadBinding& read) noexcept {
     AM_DCHECK(args.seq_len >= 2 && HasVectorWidth(args));
+    constexpr unsigned fp_control_mask = _MM_ROUND_MASK | _MM_MASK_MASK | _MM_FLUSH_ZERO_MASK | _MM_DENORMALS_ZERO_MASK;
+    const bool use_approximate_exp = (_mm_getcsr() & fp_control_mask) == (_MM_ROUND_NEAREST | _MM_MASK_MASK);
     const auto seq_len = static_cast<size_t>(args.seq_len);
     const auto head_dim = static_cast<size_t>(args.head_dim);
     const auto num_kv_heads = static_cast<size_t>(args.num_kv_heads);
@@ -595,17 +565,11 @@ Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs& args,
                     }
                 }
                 AccumulateFlashAttentionTile(entries, entry_count, head_dim, args.scale,
-                                             keys, values, kv_storage.token_stride_bytes);
+                                             keys, values, kv_storage.token_stride_bytes, use_approximate_exp);
             }
         }
     }
     return Status::Ok();
-}
-
-Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs& args,
-                                        const KVCacheReadBinding& read) noexcept {
-    AM_DCHECK(args.head_dim == kCachedHeadDim && args.seq_len >= 2 && HasVectorWidth(args));
-    return RunPairedPrefill<KVElementFormat::kF32, false, AccumulateCachedPrefillPair>(args, read);
 }
 
 template<size_t MaxSplits>

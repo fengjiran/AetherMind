@@ -356,9 +356,7 @@ constexpr int64_t kMinPairedPrefillRows = 32;
 // review until short-shape A/B moves it.
 constexpr int64_t kMinFlashPrefillRows = 32;
 
-template<KVElementFormat Format, bool A16 = false,
-         auto PairKernel = AccumulateHeadPair<Format, true>,
-         typename Args>
+template<KVElementFormat Format, bool A16 = false, typename Args>
 Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexcept {
     const auto seq_len = static_cast<size_t>(args.seq_len);
     const auto head_dim = static_cast<size_t>(args.head_dim);
@@ -383,12 +381,12 @@ Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexce
                     const auto* q1 = q0 + args.query_row_stride * act_bytes;
                     WidenQueryHead<Format>(q0, widened[0], head_dim);
                     WidenQueryHead<Format>(q1, widened[1], head_dim);
-                    PairKernel(widened[0], widened[1],
-                               accum[0], accum[1],
-                               head_dim, args.scale,
-                               storage.key_data + kv_offset,
-                               storage.value_data + kv_offset,
-                               storage.token_stride_bytes, key_end);
+                    AccumulateHeadPair<Format, true>(widened[0], widened[1],
+                                                     accum[0], accum[1],
+                                                     head_dim, args.scale,
+                                                     storage.key_data + kv_offset,
+                                                     storage.value_data + kv_offset,
+                                                     storage.token_stride_bytes, key_end);
                     auto* out0 = args.output + output_offset * act_bytes;
                     auto* out1 = out0 + args.output_row_stride * act_bytes;
                     for (size_t d = 0; d < head_dim; ++d) {
@@ -398,12 +396,12 @@ Status RunPairedPrefill(const Args& args, const KVCacheReadBinding& read) noexce
                 } else {
                     const auto* q0 = args.query + query_offset;
                     auto* out0 = args.output + output_offset;
-                    PairKernel(q0, q0 + args.query_row_stride,
-                               out0, out0 + args.output_row_stride,
-                               head_dim, args.scale,
-                               storage.key_data + kv_offset,
-                               storage.value_data + kv_offset,
-                               storage.token_stride_bytes, key_end);
+                    AccumulateHeadPair<Format, true>(q0, q0 + args.query_row_stride,
+                                                     out0, out0 + args.output_row_stride,
+                                                     head_dim, args.scale,
+                                                     storage.key_data + kv_offset,
+                                                     storage.value_data + kv_offset,
+                                                     storage.token_stride_bytes, key_end);
                 }
             }
         }

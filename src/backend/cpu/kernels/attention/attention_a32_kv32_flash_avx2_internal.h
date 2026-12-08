@@ -2,21 +2,13 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_ATTENTION_ATTENTION_A32_KV32_FLASH_AVX2_INTERNAL_H
 
 /// @file attention_a32_kv32_flash_avx2_internal.h
-/// @brief FP32 AVX2 entry points for FlashAttention Prefill, cached-score
-///        Prefill, and online/split Flash Decode.
+/// @brief FP32 AVX2 entry points for FlashAttention Prefill and online/split Flash Decode.
 
 #include "attention_internal.h"
 
 #include <cstddef>
 
 namespace aethermind::cpu::detail {
-
-/// @brief Runs FP32 score-cached Prefill.
-///
-/// Callers must validate the bindings and AVX2/FMA support and provide
-/// head_dim=64, at least two query rows, and unit Q/output column strides.
-Status RunAttentionF32CachedPrefillAvx2(const AttentionA32KernelArgs&,
-                                        const KVCacheReadBinding&) noexcept;
 
 /// @brief Runs FP32 FlashAttention Prefill.
 ///

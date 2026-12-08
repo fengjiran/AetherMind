@@ -46,7 +46,7 @@ KV 指针、read frontiers 和 query positions 只通过本次 `kv_read` binding
 
 新 P3 reference TU 禁用 FMA contraction 和 fast-math。既有 [F32 reference](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_reference.cpp) 不因 KV16 合同自动取得该新增的局部编译要求，也不要求在本步修改其数值行为。优化路径在固定误差门禁下独立验收，不能隐式将 Q 窄化。
 
-FlashAttention Prefill 的块内 softmax 权重使用 [共享 AVX2/FMA 近似函数](../../../src/backend/cpu/kernels/common/exp_avx2.h) 处理 `[-87, 0]` 内的有限差值。更小的差值和非有限值交给标量 `expf`，以保留渐进下溢、零权重与 NaN 传播。舍入模式非 round-to-nearest、启用 FTZ/DAZ 或浮点异常未全部屏蔽时，整次 Prefill 的权重使用标量 `expf`。denominator 仍按块内 token 升序累加，块间重缩放因子与两遍路径继续使用标量 `expf`。
+FlashAttention Prefill 的块内 softmax 权重使用 [共享 AVX2/FMA 近似函数](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h) 处理 `[-87, 0]` 内的有限差值。更小的差值和非有限值交给标量 `expf`，以保留渐进下溢、零权重与 NaN 传播。舍入模式非 round-to-nearest、启用 FTZ/DAZ 或浮点异常未全部屏蔽时，整次 Prefill 的权重使用标量 `expf`。块内 max 扫描与指数和沿 key 轴 lane 向量化，指数和每块做一次水平归约；该结合序与逐 token 升序不同，有限输出仍按冻结预算验收。块间重缩放因子与两遍路径继续使用标量 `expf`。
 
 质量/误差门禁采用 FE_TONEAREST、F32 gradual underflow（x86 FTZ/DAZ 关闭）。Attention 不设置或恢复调用方浮点控制；`*`、`+`、`exp`、`/` 可以产生浮点异常 flags。cache widening 自身仍须满足 [FP16](../fp16_conversion/README.md) / [BF16](../bf16_conversion/README.md) 的转换环境合同。
 

@@ -257,6 +257,52 @@ void ComputeBlockScores(const FAQueryTile& query,
     }
 }
 
+// Updates kFlashGroupRows outputs for Chunks consecutive 8-wide output chunks.
+// One key iteration amortizes its V loads and weight broadcasts across all
+// chunks; every output element keeps the same ascending-key FMA order, so the
+// chunk count changes scheduling only, not the arithmetic.
+template<size_t Chunks>
+void AccumulateFlashAttentionOutputChunks(FAEntry (&entries)[kMaxFlashEntries],
+                                          size_t group_begin,
+                                          size_t d,
+                                          const float (&factor)[kMaxFlashEntries],
+                                          const FAScores& scores,
+                                          const std::byte* value_data,
+                                          size_t begin,
+                                          size_t token_stride,
+                                          size_t kv_num) noexcept {
+    __m256 acc[kFlashGroupRows][Chunks];
+    for (size_t g = 0; g < kFlashGroupRows; ++g) {
+        const size_t i = group_begin + g;
+        const __m256 factor_lanes = _mm256_set1_ps(factor[i]);
+        for (size_t c = 0; c < Chunks; ++c) {
+            acc[g][c] = _mm256_mul_ps(_mm256_loadu_ps(entries[i].output + d + 8 * c),
+                                      factor_lanes);
+        }
+    }
+
+    for (size_t j = 0; j < kv_num; ++j) {
+        const std::byte* value = value_data + (begin + j) * token_stride + d * sizeof(float);
+        __m256 v[Chunks];
+        for (size_t c = 0; c < Chunks; ++c) {
+            v[c] = LoadEight<KVElementFormat::kF32>(value + c * 8 * sizeof(float));
+        }
+
+        for (size_t g = 0; g < kFlashGroupRows; ++g) {
+            const __m256 weight = _mm256_set1_ps(scores[(group_begin + g) * kFlashKVBlockTokens + j]);
+            for (size_t c = 0; c < Chunks; ++c) {
+                acc[g][c] = _mm256_fmadd_ps(weight, v[c], acc[g][c]);
+            }
+        }
+    }
+
+    for (size_t g = 0; g < kFlashGroupRows; ++g) {
+        for (size_t c = 0; c < Chunks; ++c) {
+            _mm256_storeu_ps(entries[group_begin + g].output + d + 8 * c, acc[g][c]);
+        }
+    }
+}
+
 // Compute all scores for this key block before updating softmax and reading V.
 void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
                                    const FAQueryTile& query,
@@ -281,28 +327,19 @@ void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
     size_t group_begin = 0;
     for (; group_begin + kFlashGroupRows <= entry_num; group_begin += kFlashGroupRows) {
         size_t d = 0;
+        for (; d + 24 <= head_dim; d += 24) {
+            AccumulateFlashAttentionOutputChunks<3>(entries, group_begin, d, factor, scores,
+                                                    value_data, begin, token_stride, kv_num);
+        }
+
+        for (; d + 16 <= head_dim; d += 16) {
+            AccumulateFlashAttentionOutputChunks<2>(entries, group_begin, d, factor, scores,
+                                                    value_data, begin, token_stride, kv_num);
+        }
+
         for (; d + 8 <= head_dim; d += 8) {
-            __m256 acc[kFlashGroupRows];
-            for (size_t g = 0; g < kFlashGroupRows; ++g) {
-                const size_t e = group_begin + g;
-                acc[g] = _mm256_mul_ps(_mm256_loadu_ps(entries[e].output + d),
-                                       _mm256_set1_ps(factor[e]));
-            }
-
-            for (size_t j = 0; j < kv_num; ++j) {
-                const __m256 v = LoadEight<KVElementFormat::kF32>(
-                        value_data + (begin + j) * token_stride + d * sizeof(float));
-                for (size_t g = 0; g < kFlashGroupRows; ++g) {
-                    const size_t e = group_begin + g;
-                    acc[g] = _mm256_fmadd_ps(_mm256_set1_ps(scores[e * kFlashKVBlockTokens + j]),
-                                             v,
-                                             acc[g]);
-                }
-            }
-
-            for (size_t g = 0; g < kFlashGroupRows; ++g) {
-                _mm256_storeu_ps(entries[group_begin + g].output + d, acc[g]);
-            }
+            AccumulateFlashAttentionOutputChunks<1>(entries, group_begin, d, factor, scores,
+                                                    value_data, begin, token_stride, kv_num);
         }
 
         for (size_t g = 0; g < kFlashGroupRows; ++g) {

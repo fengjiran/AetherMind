@@ -76,7 +76,7 @@ for each nonempty visible KV block in token order:
 output[:] = u[:] / l
 ```
 
-对于全可见块，按 key 遍历 K，为整个 tile 生成 score，再求各条目的块内最大值并读取 V。score 缓冲为 `32 × 64` 个 FP32（8 KiB），在各 key 块间复用。每个条目直接在输出缓冲区累加 `head_dim` 个 FP32 分量。点积和 weighted-V 累加每次处理 8 个分量，剩余分量逐个处理。满块的 QK 点积以 8 条目为一组，每条目保持 lane 向量累加，每个 key 结束时做一次水平归约，不再逐 lane 串行相加；在线行因此与两遍 `Dot` 的升序归约不逐位相同，正确性由下述固定容差预算验收。块内权重使用向量 exp（见[softmax 权重向量化](#softmax-权重向量化)），块内 max 扫描与指数和沿同一 key 轴 lane 向量化，指数和每块做一次水平归约，重缩放因子与现行浮点编译选项不变。
+全可见块使用共享 `RunGemmA32W32Avx2Fma` 先为整个 tile 生成 score，再求各条目的块内最大值并读取 V。GEMM 的列数为实际可见 key 数，score 缓冲仍以 64 个 key 为行步长。连续的 Q 条目直接作为一个矩阵，跨 token 存在步长间隔的 Q tile 在可放入 32 KiB 栈缓冲时打包一次。超过容量时按 token 内连续的 head 组分批调用同一个 GEMM。K 按实际 token stride 提供转置视图，Attention 在 softmax 前缩放有效分数。块内最大值、向量 exp 和指数和沿 key 轴向量化，数值由下述固定容差预算验收。
 
 ### 接入位置与 KV 边界
 
@@ -98,7 +98,7 @@ output[:] = u[:] / l
 | Causal 对角与行隔离 | 把 NaN V 放在部分行不可见的位置，检查其余行与其余 head 的输出；单行 Q 为 NaN 时检查同 tile 的其他条目。掩蔽位置跳过乘加，避免 `0 × NaN`。 |
 | 块尾、布局和事务 | 覆盖 63/64/65 个可见 key、奇数 query 行、非零 `query_begin`、padded stride 和三种 head 映射。通过真实 ExecutionPlan 检查非法 binding 写输出前失败、合法请求的 KV 提交位置与基线一致。 |
 
-微内核按「行 × GQA head」条目 tile 组织。全可见块使用 `DotProductF32Avx2` 为每个 key 和实际条目计算 scaled score，再更新整个 tile 的 softmax 和输出。点积采用共享内核的 FMA 累加链与树形归约，每个条目各自加载 K。weighted-V 阶段每次将 4 个条目的输出块驻留在 YMM 寄存器，每个 V 向量供组内条目共享，余数条目按同一算术处理。对角块沿各条目的可见上界截断并使用逐条 `Dot`，掩蔽位置不进入 V。非有限 score/V 按在线算术传播。[微内核源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L19-L350) · [历史微内核对照记录](benchmarks/desktop-54h5mmi-attention.md#双行-avx2-online-prefill-微内核)
+微内核按「行 × GQA head」组织条目。全可见块的 QK 由共享 GEMM 计算，随后更新整个 tile 的 softmax 和输出。weighted-V 阶段每次将 4 个条目的输出块驻留在 YMM 寄存器，每个 V 向量供组内条目共享，余数条目按同一算术处理。对角块沿各条目的可见上界截断并使用逐条 `Dot`。非有限 score/V 按在线算术传播。[源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [共享 GEMM 对照](benchmarks/desktop-54h5mmi-attention.md#flashattention-prefill-复用-fp32-avx2-gemm)
 
 真实模型验证比较了两种块间处理。直接微内核实验允许重缩放累计量；把它接入 SmolLM2 的全部 30 层后，即使生成 token 相同，接近零的 logits 也可能超出逐分量预算。当前分派在后续块抬高最大值时重缩放累计状态，并传播非有限值而不回放。末段 tile 按实际条目数计算。`FlashPrefillCompute` 通过 `RunFlashAttentionF32Avx2` 测量生产路径共用的 FlashAttention 内核。`TwoPassCompute` 固定走两遍路径。普通 prepared F32 基准和模型使用 `RunAttentionF32Avx2` 的生产分派。[执行计划与模型对照](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界)
 

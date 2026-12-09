@@ -365,3 +365,46 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 
 - 对 64 行、4096 keys 和 2048 行完整 Prefill 分别复测一组 A/A 和四组 AB/BA，`--benchmark_min_time=0.20s`。两组形状的 A/B CPU 中位数分别为 72.696/74.033 ms、98.885/99.083 ms，配对差值分别为 −2.40% 至 +3.56%、−1.46% 至 +4.35%。对应的 A/A 差值为 17.49% 和 1.24%。
 - 100 项相关测试通过。1260 组数值对照的有限输出逐位一致，NaN 分类一致。保留统一调度以简化内核。首轮部分配对波动较大，复测的延迟变化有快有慢。原始计时和补丁见 `benchmark-results/operators/attention/20261208T084453Z_beff610e_desktop-54h5mmi_whole-tile-qk/`。
+
+## FlashAttention Prefill 的 key 轴 QK GEMM 微内核
+
+- 决策与范围：把全可见块的 QK score 阶段从逐 (entry, key) 调用 `DotProductF32Avx2` 改为 key 轴 GEMM 微内核：每个 8-key tile 的 K 行在寄存器内做 8×8 转置，lane 对应 key，8 个条目的累加器按 d 升序做 FMA，写出时乘 `scale`。entry 不足 8、key 尾部、`head_dim % 8 != 0` 与对角块继续走逐对路径。范围为本机 FP32 FlashAttention Prefill（`seq_len >= 32`、`head_dim >= 8`、Q/output 列连续）。
+- 身份：基线库 SHA-256 `01048fc2e930bb66dc189117070bb3adbceb8152248c25acd5c6c603e43678d6`（`4ee55db0` 当前 HEAD 构建），候选库 SHA-256 `658603818c5c028499f717a8f260c575db64507a2a96882ed7305ffec4ebae37`。均为 Release / GCC 14.2 / AVX2+FMA；同一 benchmark 可执行文件经 `LD_LIBRARY_PATH` 隔离两库，计时进程固定 guest CPU 2（`taskset -c 2`）。
+- 命令与边界：`--benchmark_filter='.*/FlashPrefillCompute/.*' --benchmark_min_time=1.0s --benchmark_repetitions=5`，5 对交错独立进程（A→B、B→A、A→B、B→A、A→B）。
+- 结果（配对降幅，负值为候选更快）：
+  - 16 行：0.026–0.029 ms，两侧分布重叠，无变化。
+  - 512 行：A 中位 9.09 ms（8.39–9.94），B 中位 6.43 ms（6.20–6.61）；5 对配对降幅 −29.0%、−34.2%、−25.5%、−26.1%、−33.5%，中位 −29.0%。
+  - 2048 行：A 中位 114 ms（109–116），B 中位 80.0 ms（72.2–85.1）；5 对配对降幅 −21.9%、−29.8%、−36.2%、−34.9%、−29.8%，中位 −29.8%。
+- 正确性：`*Attention*` **127/127** 通过，测试零改动。每个 key 的 d 升序累加与逐对 `Dot` 的 8 链 + 树形归约结合序不同，有限输出按冻结预算验收；`head_dim % 8 != 0` 的溢出/非有限分类用例仍走逐对路径。
+- 与打包 GEMM 实验的关系：`desktop-qhihogq` 文档记录了生产 packed GEMM（`RunGemmA32W32Avx2Fma`，含 Q 打包与内部 K 打包）的独立块与完整路径实验；本原型是不做打包的专用微内核，在注册入口上测得同量级的降幅。那份记录中 2048-token 模型 logits 有 2 个分量超出预算（最大占用 122.5%），本原型同样需要模型级 logits 轨迹验证，本轮未覆盖。
+- **Accepted（本机算子级延迟与冻结预算） / Needs More Data（模型级 logits）。** 结论限于本机、本精度与已测形状；未作为模型级生产默认。
+
+## FlashAttention Prefill 复用 FP32 AVX2 GEMM
+
+- 范围。将全可见 64-key 块的专用 `8×8` QK 微内核换成 `RunGemmA32W32Avx2Fma`。至少 8 个条目、`head_dim % 8 == 0` 且 Q tile 可放入 32 KiB 栈缓冲时，每个 Q tile 打包一次。K 通过存储 stride 提供转置视图，GEMM 直接写入连续的 8 KiB score 缓冲。Attention 在 GEMM 后缩放 score，其余块使用点积。
+- 构建。A 为替换前的 `8×8` 工作树，B 为最终共享 GEMM 工作树，两者基于 `4ee55db0`，使用本机 WSL2、GCC 14.2、Release、AVX2/FMA。用同一可执行文件和 `LD_LIBRARY_PATH` 切换库，固定 guest CPU 2。基线和最终库 SHA-256 分别为 `77f3b9176e9bc57b5fbb8ca15a82b166629fdf5c80f99bcc09930ae695652857` 与 `001d346bc2e680f6d9290b74493ecbd86655d68e9a97c76cf27d5a25d24af138`。
+- 算子对照。注册入口 `BenchmarkAttention/F32`，四组交错 A/B、两组 A/A，每次进程三次 repetition，`--benchmark_min_time=0.35s`。先取进程 CPU 时间中位数，再汇总。负百分比表示延迟下降。
+
+| Query 行数 / 可见 keys / head_dim / Q:KV heads | A（ms） | B（ms） | 四组配对变化 | 两组 A/A |
+|---|---:|---:|---:|---:|
+| 64 / 4096 / 128 / 32:8 | 73.00 | 70.27 | −16.35% 至 −0.77% | +0.52% / +4.05% |
+| 512 / 512 / 64 / 9:3 | 6.57 | 6.88 | −5.38% 至 +22.08% | +0.89% / +7.65% |
+| 2048 / 2048 / 64 / 9:3 | 79.35 | 79.72 | −10.15% 至 +70.58% | −0.30% / +5.83% |
+
+- 数值。128 项 Attention/KV 聚焦测试通过。80 个带 padding 的形状对独立 reference 的最大容差占用为 0.86%，覆盖 GQA、块边界、维度尾部和 Q 缓冲容量边界。24 条目、64 维的有限输入相消与中间溢出用例在两版复现同样结果。
+- 模型。SmolLM2-135M revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`，FP32/O2 packed，使用 `2 + i % 997` 生成 prompt，运行 prepared Prefill 和公开 `Generate(1)`。最终版与 A 的 512 和 2048 token 完整 Prefill logits 分别逐字节一致。首 token 分别为 89 和 56，KV 水位等于 prompt 长度。插桩确认每次 Prefill 分别调用共享 QK GEMM 20,160 和 357,120 次。
+- 结论。采用共享 GEMM 以合并 QK 实现。64 行长历史形状四组测量均缩短时延，512/2048 行的稳定时延变化仍待确认。可恢复补丁、完整命令、计时与数值数据见 `benchmark-results/operators/attention/20261209T021303Z_4ee55db0_desktop-54h5mmi_shared-prefill-gemm/`。
+
+## FlashAttention Prefill 全可见块统一调用 GEMM
+
+- 范围。A 为上节带打包与满块门槛的共享 GEMM，B 在所有全可见块传入实际 `kv_num`。Q tile 能直接作为连续矩阵时借用原存储，具备栈容量时每个跨步 tile 打包一次，更大的跨步 tile 按 token 分批调用 GEMM。
+- 构建。两侧基于 `4ee55db0` 的工作树补丁，使用本机 WSL2、GCC 14.2、Release、AVX2/FMA，固定 guest CPU 2。A/B 的库分别为 `001d346bc2e680f6d9290b74493ecbd86655d68e9a97c76cf27d5a25d24af138` 与 `57b877962ac0a88c8974428894ef7cb6bb99346b465d2d407bcd2bbb980b9619`。注册入口 `BenchmarkAttention/F32` 使用一组 A/A、四组交错 A/B，每进程三次 repetition，`--benchmark_min_time=0.18s`。取进程 CPU 时间中位数，再汇总。
+
+| Query 行数 / 可见 keys / head_dim / Q:KV heads | A（ms） | B（ms） | 四组配对变化 | A/A |
+|---|---:|---:|---:|---:|
+| 64 / 4096 / 128 / 32:8 | 70.18 | 70.00 | −2.33% 至 +6.60% | +7.14% |
+| 129 / 129 / 65 / 8:8 | 0.981 | 0.832 | −23.51% 至 +2.77% | +8.41% |
+| 512 / 512 / 64 / 9:3 | 6.57 | 6.49 | −4.32% 至 +93.49% | −2.03% |
+
+- 数值。128 项 Attention/KV 测试通过，80 组带 padding 的形状与独立 reference 对拍最大占用 0.82% 容差。使用同一 SmolLM2-135M 配置执行 513-token Prefill 与公开 `Generate(1)`，首 token 均为 216，KV 水位均为 513。完整 logits 的最大绝对差为 `1.24e-5`，最大容差占用 8.90%。每次 Prefill 的 QK GEMM 调用数由 20,160 增至 20,970，覆盖最后一个 token 的所有全可见块。
+- 结论。采用统一 GEMM。65 维的测试形状在四组中有三组更快，64 行长历史差异在 A/A 波动内，512 行样本波动较大。原始数据、构建补丁和命令见 `benchmark-results/operators/attention/20261209T022416Z_4ee55db0_desktop-54h5mmi_visible-blocks-gemm/`。

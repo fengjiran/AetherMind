@@ -98,7 +98,7 @@ output[:] = u[:] / l
 | Causal 对角与行隔离 | 把 NaN V 放在部分行不可见的位置，检查其余行与其余 head 的输出；单行 Q 为 NaN 时检查同 tile 的其他条目。掩蔽位置跳过乘加，避免 `0 × NaN`。 |
 | 块尾、布局和事务 | 覆盖 63/64/65 个可见 key、奇数 query 行、非零 `query_begin`、padded stride 和三种 head 映射。通过真实 ExecutionPlan 检查非法 binding 写输出前失败、合法请求的 KV 提交位置与基线一致。 |
 
-微内核按「行 × GQA head」组织条目。全可见块的 QK 由共享 GEMM 计算，随后更新整个 tile 的 softmax 和输出。weighted-V 阶段每次将 4 个条目的输出块驻留在 YMM 寄存器，每个 V 向量供组内条目共享，余数条目按同一算术处理。对角块沿各条目的可见上界截断并使用逐条 `Dot`。非有限 score/V 按在线算术传播。[源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [共享 GEMM 对照](benchmarks/desktop-54h5mmi-attention.md#flashattention-prefill-复用-fp32-avx2-gemm)
+微内核按「行 × GQA head」组织条目。全可见块的 QK 由共享 GEMM 计算，随后更新整个 tile 的 softmax 和输出。weighted-V 阶段每次将 4 个条目的输出块驻留在 YMM 寄存器，并按 3、2、1 个 8 宽输出块级联处理（`head_dim=64` 拆为 3+3+2），每个 V 向量供组内条目共享、每次权重广播供同一组输出块复用，余数条目按同一算术处理。对角块沿各条目的可见上界截断并使用逐条 `Dot`。非有限 score/V 按在线算术传播。[源码](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [共享 GEMM 对照](benchmarks/desktop-54h5mmi-attention.md#flashattention-prefill-复用-fp32-avx2-gemm)
 
 真实模型验证比较了两种块间处理。直接微内核实验允许重缩放累计量；把它接入 SmolLM2 的全部 30 层后，即使生成 token 相同，接近零的 logits 也可能超出逐分量预算。当前分派在后续块抬高最大值时重缩放累计状态，并传播非有限值而不回放。末段 tile 按实际条目数计算。`FlashPrefillCompute` 通过 `RunFlashAttentionF32Avx2` 测量生产路径共用的 FlashAttention 内核。`TwoPassCompute` 固定走两遍路径。普通 prepared F32 基准和模型使用 `RunAttentionF32Avx2` 的生产分派。[执行计划与模型对照](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界)
 

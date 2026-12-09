@@ -408,3 +408,15 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 
 - 数值。128 项 Attention/KV 测试通过，80 组带 padding 的形状与独立 reference 对拍最大占用 0.82% 容差。使用同一 SmolLM2-135M 配置执行 513-token Prefill 与公开 `Generate(1)`，首 token 均为 216，KV 水位均为 513。完整 logits 的最大绝对差为 `1.24e-5`，最大容差占用 8.90%。每次 Prefill 的 QK GEMM 调用数由 20,160 增至 20,970，覆盖最后一个 token 的所有全可见块。
 - 结论。采用统一 GEMM。65 维的测试形状在四组中有三组更快，64 行长历史差异在 A/A 波动内，512 行样本波动较大。原始数据、构建补丁和命令见 `benchmark-results/operators/attention/20261209T022416Z_4ee55db0_desktop-54h5mmi_visible-blocks-gemm/`。
+
+## FlashAttention Prefill 的 weighted-V 输出块级联
+
+- 决策与范围：全可见块的 weighted-V 阶段从「4 条目 × 1 个 8 宽输出块」改为「4 条目 × 3 个输出块」的寄存器分块，并按 3、2、1 级联覆盖 `head_dim`（`head_dim=64` 拆为 3+3+2）。一次 key 迭代的 V 加载与权重广播在组内多个输出块间摊销。每个输出元素仍是 `factor` 预乘后按 key 升序 FMA，chunk 数只改变调度，不改变算术。对角块、余数条目与标量尾部不变。范围为本机 FP32 FlashAttention Prefill。
+- 身份：基线库 SHA-256 `922be3c8e843bffa1f2d508070546a77f14e62d0d6134873aca67521df5e1a01`（复用 FP32 AVX2 GEMM 的当前实现），候选库 SHA-256 `43061b7848980db2c4e17777a7c66254335ddfb386a1fa0bfb4c80e11dd6f6a6`。均为 Release / GCC 14.2 / AVX2+FMA；同一 benchmark 可执行文件经 `LD_LIBRARY_PATH` 隔离两库，计时进程固定 guest CPU 2（`taskset -c 2`）。
+- 命令与边界：`--benchmark_filter='.*/FlashPrefillCompute/.*' --benchmark_min_time=1.0s --benchmark_repetitions=5`，5 对交错独立进程（A→B、B→A、A→B、B→A、A→B）。
+- 结果（配对降幅，负值为候选更快）：
+  - 16 行：0.024–0.029 ms 两侧重叠；该形状没有全可见块，全部走对角逐条路径，不经过本改动。
+  - 512 行：A 中位 6.71 ms（6.05–6.92），B 中位 6.21 ms（5.96–6.46）；5 对配对降幅 −2.0%、−1.5%、−6.7%、−10.9%、−10.3%，中位 −6.7%。
+  - 2048 行：A 中位 79.0 ms（74.3–80.1），B 中位 68.8 ms（66.6–70.1）；5 对配对降幅 −11.2%、−10.4%、−12.5%、−12.9%、−12.5%，中位 −12.5%。
+- 正确性：`*Attention*` **127/127** 通过，测试零改动。按构造每个输出元素的运算序列不变（预乘 `factor` 后按 key 升序 FMA），因此无需模型级 logits 复验。
+- **Accepted（本机算子级延迟）。** 2048 行的 5 对降幅一致且超过同组波动；512 行方向一致但幅度较小（该形状每 tile 的全可见块更少，对角块占比更高）。结论限于本机、本精度与已测形状。

@@ -504,3 +504,12 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 - GCC 14.2 Release 下，直接删除入口使共享分块编排被内联，`M=16,K=N=512` 的四对 prepared 延迟变化中位数为 +20.3%。最终保持分块编排的独立调用边界。生产入口、分块编排和专用 6×16 微内核的机器码均与基线逐字节一致。
 - 6 个 prepared Linear 形状各采四对 AB/BA，基线另采两对 A/A，每进程三次，固定 guest CPU 2。最终 `M=16,K=N=512` 配对变化中位数为 −2.7%，逐对方向混合。identity 组的四对中位数为 +6.3%，该形状 A/A 的两对中位数为 +27.9%。本轮性能对照用于验证删除测量入口的影响。
 - Release 聚焦测试 424 项、ISA 构建门禁和 4 个保留微基准的正确性检查通过。原始记录为 `benchmark-results/operators/gemm/20261127T082416Z_7386556e_54h5mmi_remove-forced-tile6/`。
+
+## 普通 FP32 GEMM 改为直接写回
+
+- Reference、Scalar 和 AVX2 接收已校验参数，改为 `void noexcept`。FP32 MatMul 每个 batch 直接调用 GEMM，状态由算子层返回。
+- 以 `4ee55db0` 加基准前工作树为基线，使用 GCC 14.2 Release、AVX2/FMA、WSL2 guest CPU 2。Linear 使用注册的 `cpu::linear_f32_w32_avx2_fma`。MatMul Reference 使用注册入口，AVX2 使用基准候选。计时在参数绑定之后。每轮以独立进程采集三次重复，再计算各对的 CPU 时间中位变化。
+- 直接改签名后，定向复测中 `M=16,K=N=4096` 和 `M=32,K=N=512` 的 prepared Linear 分别慢 8.62% 和 7.60%。反汇编显示 GCC 将分块分派从普通调用改为尾调用，6×16 微内核和分块驱动的指令序列仅有地址重定位差异。禁止入口的 sibling-call 优化后，两组实验各四对的中位变化为 −4.60% 和 −3.32%。将栈上 B panel 改为 64 字节对齐的实验仍出现延迟上升。最终实现仅在 GCC 的普通 FP32 AVX2 入口保留普通调用边界。
+- 最终 Release 构建通过 852 项相关单测、ISA 构建检查和 7 个 GEMM 微基准的正确性检查。
+- 最终构建对 5 个 Linear 和 4 个 MatMul 组合各采六对交错 A/B、三对 A/A。上述两组 Linear Prefill 的配对中位数分别为 +0.19% 和 +3.59%，逐对方向混合且落在 A/A 波动范围内。MatMul 的 K 连续 Reference 和 AVX2 分别为 +0.19% 和 −1.38%，N 连续分别为 +7.08% 和 +5.70%。N 连续配对方向混合，A/A 也有明显波动，现有数据不足以确认性能变化。该改动用于收敛接口契约。
+- 原始记录为 `benchmark-results/operators/gemm/20261209T015545Z_4ee55db0_54h5mmi_plain-fp32-void/`，包含基线与候选补丁、反汇编、A/A、交错 A/B 和诊断实验。

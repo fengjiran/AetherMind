@@ -16,6 +16,7 @@
 - [GEMM 内核](算子实现详解/GEMM%20内核.md)
 - [src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp](../../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp)
 - [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp)
+- [src/backend/cpu/kernels/common/approx_exp_avx2.h](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h)
 - [tests/benchmark/cpu_kernels/benchmark_cpu_gemm_microkernel.cpp](../../../tests/benchmark/cpu_kernels/benchmark_cpu_gemm_microkernel.cpp)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
@@ -177,7 +178,7 @@ flowchart TD
 
 **图示来源**
 - [src/backend/cpu/kernels/dot_product/dot_product_internal.h:50-53](../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h#L50-L53)
-- [src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp:151](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L151)
+- [src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp:213-215](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L213-L215)
 
 AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素，尾部按 32、16、8 分段处理，最后用标量收尾。
 
@@ -245,7 +246,7 @@ classDiagram
 **图示来源**
 - [gemm_internal.h:20-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L194)
 - [gemm_avx2_internal.h:1-221](../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L1-L221)
-- [gemm_a32_w32_avx2.cpp:1-411](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L411)
+- [gemm_a32_w32_avx2.cpp:1-468](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L468)
 
 #### 数据对齐与输入合同
 - `GemmArgs` 使用字节指针，不放宽 dtype、对齐或对象访问规则。
@@ -270,7 +271,7 @@ classDiagram
 
 **章节来源**
 - [gemm_internal.h:20-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L194)
-- [gemm_a32_w32_avx2.cpp:1-411](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L411)
+- [gemm_a32_w32_avx2.cpp:1-468](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L468)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### RMSNorm 内核
@@ -293,12 +294,13 @@ SiLU × Mul 的 AVX2 实现展示了一个更细粒度的安全回退策略：
 - 仅在舍入模式为最近舍入时走 SIMD。
 - 对每 8 个元素尝试 SIMD 计算。
 - 若输入超出安全幅值范围，或写回 BF16 时存在舍入模糊，则回退到参考实现。
-- 使用七次泰勒多项式近似负指数，并通过位操作判断符号和幅度，保证中间值和乘积保持在正常范围内。
+- 使用共享 `ApproxExpNegativeAvx2` 的七次泰勒多项式近似 `exp(-|x|)`；SiLUMul 内核用位操作判断符号和幅度，保证中间值和乘积保持在正常范围内。
 
 这体现了 SIMD 内核的一个重要原则：**SIMD 路径应尽可能快，但不能破坏数值语义或异常行为**。
 
 **章节来源**
-- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-129](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L129)
+- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-112](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L112)
+- [src/backend/cpu/kernels/common/approx_exp_avx2.h:1-37](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h#L1-L37)
 
 ### 注意力内核
 Attention 入口展示了 CPU 后端典型的高层参数构建流程：
@@ -384,7 +386,8 @@ graph LR
 - [src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp](../../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp)
 - [gemm_a32_w32_avx2.cpp](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp)
 - [src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp:1-200](../../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L1-L200)
-- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-129](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L129)
+- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-112](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L112)
+- [src/backend/cpu/kernels/common/approx_exp_avx2.h:1-37](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h#L1-L37)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ## 故障排查指南
@@ -429,7 +432,8 @@ graph LR
 
 **章节来源**
 - [tests/benchmark/cpu_kernels/benchmark_cpu_gemm_microkernel.cpp:1-200](../../../tests/benchmark/cpu_kernels/benchmark_cpu_gemm_microkernel.cpp#L1-L200)
-- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-129](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L129)
+- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-112](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L112)
+- [src/backend/cpu/kernels/common/approx_exp_avx2.h:1-37](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h#L1-L37)
 - [src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp:1-200](../../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L1-L200)
 
 ### 性能回归
@@ -495,7 +499,7 @@ AetherMind 的 CPU SIMD 内核采用“构建期工具链检测 + 运行期 CPU 
 - 行对路径的 K-panel 分块因面板级归约开销大于复用收益被移除；blocked 路径保留 KC=512，但 KC=256 尚未完成对照。
 
 **章节来源**
-- [gemm_a32_w32_avx2.cpp:1-411](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L411)
+- [gemm_a32_w32_avx2.cpp:1-468](../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L1-L468)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### 安全回退与数值稳健性
@@ -505,7 +509,8 @@ AetherMind 的 CPU SIMD 内核采用“构建期工具链检测 + 运行期 CPU 
 - 使用 double accumulation reference 作为数值基线。
 
 **章节来源**
-- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-129](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L129)
+- [src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp:1-112](../../../src/backend/cpu/kernels/silu_mul/silu_mul_avx2.cpp#L1-L112)
+- [src/backend/cpu/kernels/common/approx_exp_avx2.h:1-37](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h#L1-L37)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### 性能基准与回归检测

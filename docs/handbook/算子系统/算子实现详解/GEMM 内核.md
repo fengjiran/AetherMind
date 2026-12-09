@@ -73,7 +73,7 @@ output[m, n] = sum(k = 0..K-1) lhs[m, k] * rhs[k, n]
 **章节来源**
 - [gemm_internal.h:24-194](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L194)
 - [gemm_a32_w32_policy.h:83-123](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_policy.h#L83-L123)
-- [gemm_a32_w32_avx2.cpp:411-460](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L460)
+- [gemm_a32_w32_avx2.cpp:411-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L466)
 - [cpu-gemm-optimization.md](../../../operators/gemm/cpu-gemm-optimization.md)
 
 ## 文件与职责
@@ -239,6 +239,8 @@ packed-B 参数在 `GemmArgs` 之上增加 artifact 描述：
 
 注意：`RunGemmA32W32Avx2Fma` 自己不做 CPU 能力检测；descriptor 的 `cpu_requirements` 和 `CpuCapabilities` 已在 resolve 阶段保证 AVX2/FMA 可用。
 
+普通 FP32 的 Reference、Scalar 与 AVX2 入口均为 `void noexcept`：它们消费调用方已校验的 `GemmArgs` 并直接写 output，没有运行期失败分支。packed-B checked 入口仍返回 `Status`，并在选择 scan/blocked 消费者前统一校验 artifact。GCC 下 AVX2 入口保留普通调用边界，避免 sibling-call lowering 退化 prepared Linear Prefill。
+
 K 连续内部按以下路径分派：
 
 - `M=1`：`ComputeF32RowAvx2` 处理单行输出，按 4 列复用 LHS 向量；N 尾逐列调用 `DotProductF32Avx2`。
@@ -251,8 +253,8 @@ N 连续路径要求 `rhs_n_stride == 1` 且满足 `CanUseF32NContiguousAvx2`，
 **章节来源**
 - [gemm_internal.h:110-192](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L110-L192)
 - [gemm_a32_w32_policy.h:83-123](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_policy.h#L83-L123)
-- [gemm_a32_w32_scalar.cpp:332-367](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_scalar.cpp#L332-L367)
-- [gemm_a32_w32_avx2.cpp:411-460](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L460)
+- [gemm_a32_w32_scalar.cpp:332-368](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_scalar.cpp#L332-L368)
+- [gemm_a32_w32_avx2.cpp:411-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L466)
 - [gemm_a16_w16_avx2.cpp:153-190](../../../../src/backend/cpu/kernels/gemm/gemm_a16_w16_avx2.cpp#L153-L190)
 
 ## 执行路径与数据流
@@ -366,9 +368,9 @@ K 连续 16 列路径只覆盖 `M=3..9`；M=9 在 `K>=128,N>16` 时不再进入 
 
 **图示来源**
 - [gemm_a32_w32_policy.h:83-123](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_policy.h#L83-L123)
-- [gemm_a32_w32_avx2.cpp:318-460](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L318-L460)
+- [gemm_a32_w32_avx2.cpp:318-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L318-L466)
 - [gemm_a32_w32_avx2.cpp:318-342](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L318-L342)
-- [gemm_a32_w32_scalar.cpp:332-367](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_scalar.cpp#L332-L367)
+- [gemm_a32_w32_scalar.cpp:332-368](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_scalar.cpp#L332-L368)
 
 ### 数据布局变换
 
@@ -550,7 +552,7 @@ N 尾和 M 尾的语义：
 **章节来源**
 - [gemm_a32_w32_avx2.cpp:43-315](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L43-L315)
 - [gemm_a32_w32_avx2.cpp:389-409](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L389-L409)
-- [gemm_a32_w32_avx2.cpp:389-409](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L389-L409)
+- [gemm_a32_w32_avx2.cpp:448-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L448-L466)
 - [gemm_avx2_internal.h:124-216](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L124-L216)
 
 ### F32 AVX2 N 连续 direct
@@ -968,7 +970,7 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 
 **章节来源**
 - [54h5mmi-gemm.md:433-473](../../../operators/gemm/benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)
-- [gemm_a32_w32_avx2.cpp:411-460](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L460)
+- [gemm_a32_w32_avx2.cpp:411-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L466)
 - [linear_entry.cpp:820-849](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L820-L849)
 
 ### scalar 优化前后
@@ -1063,7 +1065,7 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 ASan+UBSan 本轮聚焦 packed-B、Tile6 与 A16 blocked 路径，未覆盖 `CPUKernelGemmScalar.NContiguousBlockedSteadyStateDoesNotAllocate`：ASan 的 allocator interposition 会使“零分配”计数不成立。当前结论基于上述 Release 门禁、Debug 全量可用单测与 ASan 聚焦回归。
 
 **章节来源**
-- [test_cpu_gemm_tile6.cpp:1-376](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_tile6.cpp#L1-L376)
+- [test_cpu_gemm_tile6.cpp:1-369](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_tile6.cpp#L1-L369)
 - [test_cpu_gemm_avx2.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_avx2.cpp)
 - [test_cpu_linear_kernel.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_linear_kernel.cpp)
 - [test_cpu_gemm_packed_b.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_packed_b.cpp)
@@ -1116,7 +1118,7 @@ graph LR
 
 **章节来源**
 - [gemm_internal.h:110-192](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L110-L192)
-- [gemm_a32_w32_avx2.cpp:411-460](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L460)
+- [gemm_a32_w32_avx2.cpp:411-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L466)
 - [gemm_a32_w32_packed_b_reference.cpp:11-41](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_packed_b_reference.cpp#L11-L41)
 - [gemm_a16_w16_avx2.cpp:153-190](../../../../src/backend/cpu/kernels/gemm/gemm_a16_w16_avx2.cpp#L153-L190)
 
@@ -1155,9 +1157,9 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 2026-11-24 旧分派在 285H/WSL2 上，F32 blocked 在 M=128..512 达到约 97–100 GF，约为同机 cpufp FMA 上限的 79%–81%；M=1 约 12.1 GF，已接近权重流带宽上限。该快照早于 11-26 的 16 列复用/N 连续 direct/direct K1，不能作为当前分派结论。11-26 prepared Linear 对照中，M=9/4096/4096 从 9.621 ms 降到 6.889 ms，N 连续 64/4096/4096 从 88.646 ms 降到 46.441 ms（该组 A/A 波动较大，仅作观察）；完整数据见 [54h5mmi-gemm.md](../../../operators/gemm/benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)。scalar 优化在 M=4/8/16 提升 1.62×/2.31×/2.76×，M=1 基本持平。所有 promotion 结论都需要在裸机上用交错 A/B 复测后才能跨机引用。
 
 **章节来源**
-- [gemm_a32_w32_avx2.cpp:411-460](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L460)
+- [gemm_a32_w32_avx2.cpp:411-466](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L411-L466)
 - [gemm_a32_w32_avx2.cpp:43-315](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L43-L315)
-- [gemm_a32_w32_scalar.cpp:332-367](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_scalar.cpp#L332-L367)
+- [gemm_a32_w32_scalar.cpp:332-368](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_scalar.cpp#L332-L368)
 - [54h5mmi-gemm.md](../../../operators/gemm/benchmarks/54h5mmi-gemm.md)
 
 ## 附录

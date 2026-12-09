@@ -9,7 +9,6 @@
 /// packs. Measured on Alder Lake it loses to the production direct-broadcast
 /// kernel, so it stays unregistered.
 
-#include "aethermind/base/macros.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "gemm_avx2_candidate_entries.h"
 
@@ -113,14 +112,15 @@ void RunBlockedTile6DupADriverAvx2(const GemmArgs& args, int64_t m_full,
 } // namespace
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
+void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
 #if !defined(__AVX2__) || !defined(__FMA__)
-    return RunGemmA32W32Scalar(args);
+    RunGemmA32W32Scalar(args);
 #else
     if (args.m < 9 || args.k <= 0 || args.n <= 0 ||
         args.lhs_k_stride != 1 || args.rhs_k_stride != 1 ||
         args.output_n_stride != 1) {
-        return RunGemmA32W32Scalar(args);
+        RunGemmA32W32Scalar(args);
+        return;
     }
 
     const int64_t m_full = args.m - args.m % kCandidateMR6;
@@ -141,7 +141,7 @@ Status RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
         tail.rhs = reinterpret_cast<const std::byte*>(
                 reinterpret_cast<const float*>(args.rhs) + n_full * args.rhs_n_stride);
         tail.output = reinterpret_cast<std::byte*>(output + n_full);
-        AM_RETURN_IF_ERROR(RunGemmA32W32Avx2Fma(tail));
+        RunGemmA32W32Avx2Fma(tail);
     }
 
     if (m_full < args.m) {
@@ -151,9 +151,8 @@ Status RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
                 reinterpret_cast<const float*>(args.lhs) + m_full * args.lhs_m_stride);
         tail.output = reinterpret_cast<std::byte*>(
                 output + m_full * args.output_m_stride);
-        AM_RETURN_IF_ERROR(RunGemmA32W32Avx2Fma(tail));
+        RunGemmA32W32Avx2Fma(tail);
     }
-    return Status::Ok();
 #endif
 }
 #endif

@@ -329,15 +329,16 @@ void RunRhsKContiguousPanelRows(const GemmArgs& args) noexcept {
 
 } // namespace
 
-Status RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
+void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
     if (args.m == 0 || args.n == 0) {
-        return Status::Ok();
+        return;
     }
 
     // Preserve the reference's exact zero-inner semantics and retain it for
     // every layout that this candidate does not explicitly optimize.
     if (args.k == 0 || args.lhs_k_stride != 1 || args.output_n_stride != 1) {
-        return RunGemmA32W32Reference(args);
+        RunGemmA32W32Reference(args);
+        return;
     }
 
     if (args.rhs_k_stride == 1) {
@@ -352,7 +353,7 @@ Status RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
         } else {
             RunGenericM<true>(args);
         }
-        return Status::Ok();
+        return;
     }
 
     if (args.rhs_n_stride == 1) {
@@ -361,9 +362,9 @@ Status RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
         } else {
             RunGenericM<false>(args);
         }
-        return Status::Ok();
+        return;
     }
-    return RunGemmA32W32Reference(args);
+    RunGemmA32W32Reference(args);
 }
 
 } // namespace aethermind::cpu::detail

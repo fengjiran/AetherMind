@@ -123,7 +123,7 @@ void ExpectPackedDriverMatchesReference(int64_t m,
 
     const Status packed_status = driver(packed_args);
     ASSERT_TRUE(packed_status.ok()) << packed_status.ToString();
-    ASSERT_TRUE(cpu::detail::RunGemmA32W32Reference(reference_args).ok());
+    cpu::detail::RunGemmA32W32Reference(reference_args);
     const float absolute_tolerance =
             2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(k));
     for (int64_t row = 0; row < m; ++row) {
@@ -437,7 +437,7 @@ TEST(CpuGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
             .output_m_stride = output_stride,
             .output_n_stride = 1,
     };
-    ASSERT_TRUE(cpu::detail::RunGemmA32W32Reference(reference).ok());
+    cpu::detail::RunGemmA32W32Reference(reference);
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {
             const size_t index = static_cast<size_t>(row * output_stride + col);

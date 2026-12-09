@@ -4,6 +4,8 @@
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "matmul_internal.h"
 
+#include <type_traits>
+
 namespace aethermind::cpu::detail {
 
 template<size_t ElementBytes, typename RunGemm>
@@ -27,7 +29,7 @@ Status RunMatMulBatches(const MatMulArgs& args, RunGemm run_gemm) noexcept {
             output_offset += coordinate * static_cast<std::uintptr_t>(args.output_batch_strides[axis]);
         }
 
-        AM_RETURN_IF_ERROR(run_gemm(GemmArgs{
+        const GemmArgs matrix{
                 .lhs = args.k == 0 ? nullptr : args.lhs + lhs_offset * ElementBytes,
                 .rhs = args.k == 0 ? nullptr : args.rhs + rhs_offset * ElementBytes,
                 .output = args.output + output_offset * ElementBytes,
@@ -40,15 +42,20 @@ Status RunMatMulBatches(const MatMulArgs& args, RunGemm run_gemm) noexcept {
                 .rhs_n_stride = args.rhs_n_stride,
                 .output_m_stride = args.output_m_stride,
                 .output_n_stride = args.output_n_stride,
-        }));
+        };
+        if constexpr (std::is_void_v<std::invoke_result_t<RunGemm, const GemmArgs&>>) {
+            run_gemm(matrix);
+        } else {
+            AM_RETURN_IF_ERROR(run_gemm(matrix));
+        }
     }
     return Status::Ok();
 }
 
-template<Status (*RunGemm)(const GemmArgs&) noexcept>
+template<void (*RunGemm)(const GemmArgs&) noexcept>
 Status RunMatMulF32Batches(const MatMulArgs& args) noexcept {
     return RunMatMulBatches<sizeof(float)>(args, [](const GemmArgs& matrix) noexcept {
-        return RunGemm(matrix);
+        RunGemm(matrix);
     });
 }
 

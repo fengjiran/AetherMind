@@ -108,8 +108,8 @@ bool IsBf16NativeDotProductSafe(const std::byte* input,
                                 int64_t element_count) noexcept;
 
 // Validation responsibilities:
-// - plain RunGemmA32W32* entries: the caller validates GemmArgs; the AVX2 entry
-//   re-applies only its dispatch gate in PlanF32Avx2 (gemm_a32_w32_policy.h);
+// - plain FP32 entries consume caller-validated GemmArgs and write the result
+//   directly; PlanF32Avx2 (gemm_a32_w32_policy.h) selects the execution path;
 // - packed-B checked entries: validate PackedGemmF32Args (dimensions, n_blocks,
 //   byte size, artifact alignment) once before choosing a driver.
 
@@ -119,7 +119,7 @@ bool IsBf16NativeDotProductSafe(const std::byte* input,
 /// float storage; byte pointers do not admit F16/BF16 or unaligned scalar
 /// accesses. A zero `m` or `n` is a no-op. A zero `k` writes `+0.0F` to every
 /// output element without reading `lhs` or `rhs`.
-Status RunGemmA32W32Reference(const GemmArgs& args) noexcept;
+void RunGemmA32W32Reference(const GemmArgs& args) noexcept;
 
 /// @brief Runs the scalar-optimized FP32 GEMM candidate.
 ///
@@ -131,7 +131,7 @@ Status RunGemmA32W32Reference(const GemmArgs& args) noexcept;
 /// panels, carrying ascending-K FP32 sums through bounded stack storage and
 /// partial output; the first panel overwrites output without reading it.
 /// It uses no intrinsics or heap allocation.
-Status RunGemmA32W32Scalar(const GemmArgs& args) noexcept;
+void RunGemmA32W32Scalar(const GemmArgs& args) noexcept;
 
 /// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.
 Status RunGemmA32W32PackedBReference(const PackedGemmF32Args& args) noexcept;
@@ -165,7 +165,7 @@ Status RunGemmA32W32PackedBBlocked(const PackedGemmF32Args& args) noexcept;
 /// product for an odd row. Larger shapes use transient B packing and a
 /// blocked 6x16 microkernel. Eligible N-contiguous RHS shapes use direct
 /// vector loads along N. Other layouts delegate to the scalar driver.
-Status RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept;
+void RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept;
 #endif
 
 /// @brief Ascending-K reference with separate FP32 multiplication and addition.

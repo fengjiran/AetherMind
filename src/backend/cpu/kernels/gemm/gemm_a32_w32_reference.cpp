@@ -2,13 +2,13 @@
 
 namespace aethermind::cpu::detail {
 
-Status RunGemmA32W32Reference(const GemmArgs& args) noexcept {
+void RunGemmA32W32Reference(const GemmArgs& args) noexcept {
     const auto* const lhs = reinterpret_cast<const float*>(args.lhs);
     const auto* const rhs = reinterpret_cast<const float*>(args.rhs);
     auto* const output = reinterpret_cast<float*>(args.output);
 
     if (args.m == 0 || args.n == 0) {
-        return Status::Ok();
+        return;
     }
 
     for (int64_t r = 0; r < args.m; ++r) {
@@ -21,7 +21,6 @@ Status RunGemmA32W32Reference(const GemmArgs& args) noexcept {
             output[r * args.output_m_stride + c * args.output_n_stride] = static_cast<float>(sum);
         }
     }
-    return Status::Ok();
 }
 
 } // namespace aethermind::cpu::detail

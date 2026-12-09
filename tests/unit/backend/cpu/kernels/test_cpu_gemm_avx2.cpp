@@ -36,10 +36,8 @@ bool CanExecuteAvx2Fma() {
 
 void ExpectAvx2NearReference(const cpu::detail::GemmArgs& candidate_args,
                              const cpu::detail::GemmArgs& reference_args) {
-    const Status candidate = cpu::detail::RunGemmA32W32Avx2Fma(candidate_args);
-    ASSERT_TRUE(candidate.ok()) << candidate.ToString();
-    const Status reference = cpu::detail::RunGemmA32W32Reference(reference_args);
-    ASSERT_TRUE(reference.ok()) << reference.ToString();
+    cpu::detail::RunGemmA32W32Avx2Fma(candidate_args);
+    cpu::detail::RunGemmA32W32Reference(reference_args);
 
     const float scale_adjusted_absolute_tolerance =
             2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(candidate_args.k));
@@ -403,7 +401,7 @@ TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
     for (int64_t i = 0; i < n * k; ++i) {
         rhs[i] = static_cast<float>(i % 53 - 26) / 37.0F;
     }
-    const Status status = cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),
@@ -417,7 +415,6 @@ TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
             .output_m_stride = n,
             .output_n_stride = 1,
     });
-    ASSERT_TRUE(status.ok()) << status.ToString();
 
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {
@@ -506,7 +503,7 @@ TEST(CPUKernelGemmAvx2, AcceptsNullOutputForZeroColumns) {
                 .output_m_stride = 3,
                 .output_n_stride = 1,
         };
-        EXPECT_TRUE(cpu::detail::RunGemmA32W32Avx2Fma(args).ok()) << "m=" << m;
+        cpu::detail::RunGemmA32W32Avx2Fma(args);
     }
 }
 
@@ -517,7 +514,7 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
 
     std::array<float, 8> zero_output{};
     zero_output.fill(-7.0F);
-    const Status zero_k = cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
             .output = reinterpret_cast<std::byte*>(zero_output.data()),
             .m = 1,
             .n = 3,
@@ -525,24 +522,21 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
             .output_m_stride = 5,
             .output_n_stride = 1,
     });
-    ASSERT_TRUE(zero_k.ok()) << zero_k.ToString();
     for (int64_t col = 0; col < 3; ++col) {
         EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F);
         EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)]));
     }
 
-    EXPECT_TRUE(cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
-                                                          .m = 0,
-                                                          .n = 3,
-                                                          .k = 7,
-                                                  })
-                        .ok());
-    EXPECT_TRUE(cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
-                                                          .m = 1,
-                                                          .n = 0,
-                                                          .k = 7,
-                                                  })
-                        .ok());
+    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+            .m = 0,
+            .n = 3,
+            .k = 7,
+    });
+    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+            .m = 1,
+            .n = 0,
+            .k = 7,
+    });
 
     constexpr std::array<float, 3> lhs = {1.0F, -2.0F, 0.5F};
     constexpr std::array<float, 6> rhs = {
@@ -554,7 +548,7 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
             4.0F,
     };
     std::array<float, 2> output = {101.0F, -101.0F};
-    const Status overwrite = cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),
@@ -568,7 +562,6 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
             .output_m_stride = 2,
             .output_n_stride = 1,
     });
-    ASSERT_TRUE(overwrite.ok()) << overwrite.ToString();
     EXPECT_FLOAT_EQ(output[0], -0.5F);
     EXPECT_FLOAT_EQ(output[1], -4.5F);
 }

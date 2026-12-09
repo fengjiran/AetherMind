@@ -3,7 +3,8 @@
 namespace aethermind::cpu::detail {
 
 Status RunLinearF32Scalar(const LinearA32W32KernelArgs& args) noexcept {
-    return RunGemmA32W32Scalar(MakeLinearGemmArgs(args));
+    RunGemmA32W32Scalar(MakeLinearGemmArgs(args));
+    return Status::Ok();
 }
 
 } // namespace aethermind::cpu::detail

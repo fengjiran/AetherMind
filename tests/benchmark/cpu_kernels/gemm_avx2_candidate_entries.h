@@ -12,7 +12,7 @@ namespace aethermind::cpu::detail {
 /// @brief Blocked 6x16 candidate over a broadcast-packed A panel (each scalar
 /// replicated 8x) so the inner loop issues no shuffle-port operations.
 /// Measurement entry point only; not registered for production.
-Status RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept;
+void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept;
 #endif
 
 } // namespace aethermind::cpu::detail

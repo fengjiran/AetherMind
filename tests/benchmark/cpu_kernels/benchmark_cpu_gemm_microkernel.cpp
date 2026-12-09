@@ -15,7 +15,7 @@ namespace {
 
 using namespace aethermind;
 
-using GemmRunner = Status (*)(const cpu::detail::GemmArgs&) noexcept;
+using GemmRunner = void (*)(const cpu::detail::GemmArgs&) noexcept;
 
 enum class RhsLayout {
     /// Logical B[K,N] is stored row-major; N is contiguous.
@@ -131,10 +131,7 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
             .output_n_stride = 1,
     };
 
-    if (const Status correctness_run = runner(args); !correctness_run.ok()) {
-        state.SkipWithError(correctness_run.ToString());
-        return;
-    }
+    runner(args);
 
     if (const Status correctness = ValidateGemmOutput(args, error_tolerance); !correctness.ok()) {
         state.SkipWithError(correctness.ToString());
@@ -143,10 +140,7 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
 
     state.SetLabel(LayoutName(rhs_layout));
     for (auto _: state) {
-        if (const Status status = runner(args); !status.ok()) {
-            state.SkipWithError(status.ToString());
-            break;
-        }
+        runner(args);
         benchmark::DoNotOptimize(output.data());
     }
 

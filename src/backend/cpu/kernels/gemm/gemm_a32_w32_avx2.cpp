@@ -428,17 +428,17 @@ void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexc
     RunBlockedWithRowPairTailsAvx2(args, plan.m_full, plan.n_full);
 }
 
-Status RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     RunNContiguousDriverAvx2(args, n_full);
     if (n_full == args.n) {
-        return Status::Ok();
+        return;
     }
 
     GemmArgs tail = args;
     tail.n -= n_full;
     tail.rhs = reinterpret_cast<const std::byte*>(reinterpret_cast<const float*>(args.rhs) + n_full);
     tail.output = reinterpret_cast<std::byte*>(reinterpret_cast<float*>(args.output) + n_full);
-    return RunGemmA32W32Scalar(tail);
+    RunGemmA32W32Scalar(tail);
 }
 
 // NOLINTEND(portability-simd-intrinsics)
@@ -446,17 +446,22 @@ Status RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 } // namespace
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept {
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC's sibling call to the blocked driver regressed prepared Linear prefill.
+[[gnu::optimize("no-optimize-sibling-calls")]]
+#endif
+void RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept {
     const F32Avx2Plan plan = PlanF32Avx2(args);
     if (plan.rhs_contiguity == F32RhsContiguity::kKContiguous) {
         RunKContiguousPlanAvx2(args, plan);
-        return Status::Ok();
+        return;
     }
 
     if (plan.rhs_contiguity == F32RhsContiguity::kNContiguous) {
-        return RunNContiguousPlanAvx2(args, plan.n_full);
+        RunNContiguousPlanAvx2(args, plan.n_full);
+        return;
     }
-    return RunGemmA32W32Scalar(args);
+    RunGemmA32W32Scalar(args);
 }
 #endif
 

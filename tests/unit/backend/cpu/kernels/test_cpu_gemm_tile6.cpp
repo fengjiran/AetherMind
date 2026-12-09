@@ -52,23 +52,18 @@ const char* Tile6EntryName(Tile6Entry entry) {
     return "unknown";
 }
 
-Status RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
-    switch (entry) {
-        case Tile6Entry::kProduction:
-            return cpu::detail::RunGemmA32W32Avx2Fma(args);
-        case Tile6Entry::kDupA:
-            return cpu::detail::RunGemmA32W32Avx2FmaTile6DupA(args);
-    }
-    return Status::Internal("unknown Tile6 entry");
+void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
+    const auto run = entry == Tile6Entry::kProduction
+                             ? &cpu::detail::RunGemmA32W32Avx2Fma
+                             : &cpu::detail::RunGemmA32W32Avx2FmaTile6DupA;
+    run(args);
 }
 
 void ExpectTile6NearReference(Tile6Entry entry,
                               const cpu::detail::GemmArgs& candidate_args,
                               const cpu::detail::GemmArgs& reference_args) {
-    const Status candidate = RunTile6(entry, candidate_args);
-    ASSERT_TRUE(candidate.ok()) << candidate.ToString();
-    const Status reference = cpu::detail::RunGemmA32W32Reference(reference_args);
-    ASSERT_TRUE(reference.ok()) << reference.ToString();
+    RunTile6(entry, candidate_args);
+    cpu::detail::RunGemmA32W32Reference(reference_args);
 
     const float scale_adjusted_absolute_tolerance =
             2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(candidate_args.k));
@@ -253,8 +248,7 @@ TEST(CPUKernelGemmTile6, CancelsAcrossKPanelsInAscendingOrder) {
                 .output_m_stride = n,
                 .output_n_stride = 1,
         };
-        const Status status = RunTile6(entry, candidate_args);
-        ASSERT_TRUE(status.ok()) << status.ToString();
+        RunTile6(entry, candidate_args);
         for (const float value: output) {
             EXPECT_EQ(value, 0.0F) << Tile6EntryName(entry);
             EXPECT_FALSE(std::signbit(value)) << Tile6EntryName(entry);
@@ -338,21 +332,20 @@ TEST(CPUKernelGemmTile6, PreservesZeroDimensionAndOverwriteSemantics) {
     for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
         std::array<float, 8> zero_output{};
         zero_output.fill(-7.0F);
-        const Status zero_k = RunTile6(entry, cpu::detail::GemmArgs{
-                                                      .output = reinterpret_cast<std::byte*>(zero_output.data()),
-                                                      .m = 1,
-                                                      .n = 3,
-                                                      .k = 0,
-                                                      .output_m_stride = 5,
-                                                      .output_n_stride = 1,
-                                              });
-        ASSERT_TRUE(zero_k.ok()) << zero_k.ToString();
+        RunTile6(entry, cpu::detail::GemmArgs{
+                                .output = reinterpret_cast<std::byte*>(zero_output.data()),
+                                .m = 1,
+                                .n = 3,
+                                .k = 0,
+                                .output_m_stride = 5,
+                                .output_n_stride = 1,
+                        });
         for (int64_t col = 0; col < 3; ++col) {
             EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F) << Tile6EntryName(entry);
             EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)])) << Tile6EntryName(entry);
         }
 
-        EXPECT_TRUE(RunTile6(entry, cpu::detail::GemmArgs{.m = 0, .n = 3, .k = 7}).ok());
+        RunTile6(entry, cpu::detail::GemmArgs{.m = 0, .n = 3, .k = 7});
         constexpr int64_t k = 16;
         const std::array<float, 9 * k> lhs{};
         const cpu::detail::GemmArgs empty_output{
@@ -367,7 +360,7 @@ TEST(CPUKernelGemmTile6, PreservesZeroDimensionAndOverwriteSemantics) {
                 .output_m_stride = 3,
                 .output_n_stride = 1,
         };
-        EXPECT_TRUE(RunTile6(entry, empty_output).ok()) << Tile6EntryName(entry);
+        RunTile6(entry, empty_output);
     }
 }
 

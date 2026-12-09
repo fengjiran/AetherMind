@@ -24,7 +24,7 @@ TEST(CPUKernelGemmReference, ComputesStridedMatrices) {
     rhs[10] = -2.0F;
     rhs[13] = 1.0F;
 
-    const Status status = cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),
@@ -39,7 +39,6 @@ TEST(CPUKernelGemmReference, ComputesStridedMatrices) {
             .output_n_stride = 4,
     });
 
-    ASSERT_TRUE(status.ok()) << status.ToString();
     EXPECT_FLOAT_EQ(output[0], -3.0F);
     EXPECT_FLOAT_EQ(output[4], 8.0F);
     EXPECT_FLOAT_EQ(output[9], -10.0F);
@@ -56,7 +55,7 @@ TEST(CPUKernelGemmReference, OverwritesExistingOutputInsteadOfAccumulating) {
     };
     std::array<float, 2> output = {100.0F, -100.0F};
 
-    const Status status = cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),
@@ -71,7 +70,6 @@ TEST(CPUKernelGemmReference, OverwritesExistingOutputInsteadOfAccumulating) {
             .output_n_stride = 1,
     });
 
-    ASSERT_TRUE(status.ok()) << status.ToString();
     EXPECT_FLOAT_EQ(output[0], 11.0F);
     EXPECT_FLOAT_EQ(output[1], 4.0F);
 }
@@ -80,7 +78,7 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
     std::array<float, 10> output{};
     output.fill(3.0F);
 
-    const Status status = cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
             .output = reinterpret_cast<std::byte*>(output.data()),
             .m = 2,
             .n = 3,
@@ -89,7 +87,6 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
             .output_n_stride = 1,
     });
 
-    ASSERT_TRUE(status.ok()) << status.ToString();
     EXPECT_FLOAT_EQ(output[0], 0.0F);
     EXPECT_FLOAT_EQ(output[1], 0.0F);
     EXPECT_FLOAT_EQ(output[2], 0.0F);
@@ -98,13 +95,12 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
     EXPECT_FLOAT_EQ(output[7], 0.0F);
 }
 
-TEST(CPUKernelGemmReference, EmptyOutputIsSuccessfulNoOp) {
-    const Status status = cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
+TEST(CPUKernelGemmReference, EmptyOutputIsNoOp) {
+    cpu::detail::RunGemmA32W32Reference(cpu::detail::GemmArgs{
             .m = 0,
             .n = 3,
             .k = 2,
     });
-    EXPECT_TRUE(status.ok()) << status.ToString();
 }
 
 } // namespace

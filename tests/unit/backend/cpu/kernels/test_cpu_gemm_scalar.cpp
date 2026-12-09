@@ -32,10 +32,8 @@ void FillValues(std::vector<float>& values) {
 
 void ExpectCandidateNearReference(const cpu::detail::GemmArgs& candidate_args,
                                   const cpu::detail::GemmArgs& reference_args) {
-    const Status candidate = cpu::detail::RunGemmA32W32Scalar(candidate_args);
-    ASSERT_TRUE(candidate.ok()) << candidate.ToString();
-    const Status reference = cpu::detail::RunGemmA32W32Reference(reference_args);
-    ASSERT_TRUE(reference.ok()) << reference.ToString();
+    cpu::detail::RunGemmA32W32Scalar(candidate_args);
+    cpu::detail::RunGemmA32W32Reference(reference_args);
 
     for (int64_t row = 0; row < candidate_args.m; ++row) {
         for (int64_t col = 0; col < candidate_args.n; ++col) {
@@ -309,7 +307,7 @@ TEST(CPUKernelGemmScalar, NContiguousBlocksOverwriteNanOutputAndPreserveUnaligne
         }
     }
     const auto first_output = output;
-    ASSERT_TRUE(cpu::detail::RunGemmA32W32Scalar(args).ok());
+    cpu::detail::RunGemmA32W32Scalar(args);
     EXPECT_EQ(output, first_output);
 }
 
@@ -328,7 +326,7 @@ TEST(CPUKernelGemmScalar, NContiguousPreservesAscendingKAccumulation) {
     for (const int64_t m: {1, 8}) {
         std::vector<float> lhs(m * k, 1.0F);
         std::vector<float> output(m * n, std::numeric_limits<float>::quiet_NaN());
-        const auto status = cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
+        cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
                 .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
                 .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
                 .output = reinterpret_cast<std::byte*>(output.data()),
@@ -342,7 +340,6 @@ TEST(CPUKernelGemmScalar, NContiguousPreservesAscendingKAccumulation) {
                 .output_m_stride = n,
                 .output_n_stride = 1,
         });
-        ASSERT_TRUE(status.ok()) << status.ToString();
         for (float value: output) {
             EXPECT_FLOAT_EQ(value, 2.0F);
         }
@@ -381,7 +378,7 @@ TEST_P(CPUKernelGemmScalarPrefillTest, KContiguousCarriesSumsAcrossPanels) {
             .output_m_stride = n,
             .output_n_stride = 1,
     };
-    ASSERT_TRUE(cpu::detail::RunGemmA32W32Scalar(args).ok());
+    cpu::detail::RunGemmA32W32Scalar(args);
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {
             EXPECT_EQ(output[static_cast<size_t>(row * n + col)], static_cast<float>(col + 1));
@@ -416,11 +413,10 @@ TEST(CPUKernelGemmScalar, NContiguousBlockedSteadyStateDoesNotAllocate) {
             .output_m_stride = n,
             .output_n_stride = 1,
     };
-    ASSERT_TRUE(cpu::detail::RunGemmA32W32Scalar(args).ok());
+    cpu::detail::RunGemmA32W32Scalar(args);
     test::BeginMallocCallCounting();
-    const auto status = cpu::detail::RunGemmA32W32Scalar(args);
+    cpu::detail::RunGemmA32W32Scalar(args);
     const auto counts = test::EndMallocCallCounting();
-    EXPECT_TRUE(status.ok());
     EXPECT_EQ(counts.malloc_calls, 0U);
     EXPECT_EQ(counts.calloc_calls, 0U);
     EXPECT_EQ(counts.realloc_calls, 0U);
@@ -515,7 +511,7 @@ TEST(CPUKernelGemmScalar, M1NonUnitOutputStrideFallsBackToReference) {
 TEST(CPUKernelGemmScalar, ZeroInnerDimensionWritesPositiveZeroWithoutInputs) {
     std::array<float, 13> output{};
     output.fill(-7.0F);
-    const Status status = cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
             .output = reinterpret_cast<std::byte*>(output.data()),
             .m = 3,
             .n = 3,
@@ -523,7 +519,6 @@ TEST(CPUKernelGemmScalar, ZeroInnerDimensionWritesPositiveZeroWithoutInputs) {
             .output_m_stride = 5,
             .output_n_stride = 1,
     });
-    ASSERT_TRUE(status.ok()) << status.ToString();
     for (int64_t row = 0; row < 3; ++row) {
         for (int64_t col = 0; col < 3; ++col) {
             const size_t output_index = static_cast<size_t>(row * 5 + col);
@@ -534,19 +529,17 @@ TEST(CPUKernelGemmScalar, ZeroInnerDimensionWritesPositiveZeroWithoutInputs) {
 }
 
 TEST(CPUKernelGemmScalar, ZeroOutputDimensionsAreNoOps) {
-    const Status zero_m = cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
             .m = 0,
             .n = 3,
             .k = 7,
     });
-    ASSERT_TRUE(zero_m.ok()) << zero_m.ToString();
 
-    const Status zero_n = cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
             .m = 3,
             .n = 0,
             .k = 7,
     });
-    ASSERT_TRUE(zero_n.ok()) << zero_n.ToString();
 }
 
 TEST(CPUKernelGemmScalar, OverwritesExistingOutput) {
@@ -560,7 +553,7 @@ TEST(CPUKernelGemmScalar, OverwritesExistingOutput) {
             4.0F,
     };
     std::array<float, 2> output = {101.0F, -101.0F};
-    const Status status = cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Scalar(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(weights.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),
@@ -574,7 +567,6 @@ TEST(CPUKernelGemmScalar, OverwritesExistingOutput) {
             .output_m_stride = 2,
             .output_n_stride = 1,
     });
-    ASSERT_TRUE(status.ok()) << status.ToString();
     EXPECT_FLOAT_EQ(output[0], -0.5F);
     EXPECT_FLOAT_EQ(output[1], -4.5F);
 }

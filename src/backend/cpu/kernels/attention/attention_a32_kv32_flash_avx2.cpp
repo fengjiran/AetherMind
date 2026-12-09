@@ -1,5 +1,5 @@
 #include "../common/approx_exp_avx2.h"
-#include "../dot_product/dot_product_internal.h"
+#include "../gemm/gemm_internal.h"
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "aethermind/base/check.h"
 #include "attention_a32_kv32_flash_avx2_internal.h"
@@ -28,18 +28,32 @@ constexpr size_t kFlashRows = 8;
 constexpr size_t kFlashGroupRows = 4;
 constexpr size_t kFlashKVBlockTokens = 64;
 constexpr size_t kMaxFlashEntries = 32;
+constexpr size_t kFlashQueryTileFloats = 32 * 1024 / sizeof(float);
 
-// One (query row, query head) pair. Entries are row-major, so the first one
-// carries the smallest visibility end and the last one the largest.
+using FAScores = float[kMaxFlashEntries * kFlashKVBlockTokens];
+
+// One (query row, query head) pair with its online-softmax state. Entries
+// are row-major, so the first one carries the smallest visibility end and
+// the last one the largest.
 struct FAEntry {
     const float* query{};
     float* output{};
     size_t end{};
-};
-
-struct FASoftmaxState {
     float maximum = kNegativeInfinity;
     float exp_sum = 0.0f;
+};
+
+// Each GEMM consumes one contiguous batch of query entries. A packed tile
+// is one batch, while an oversized strided tile uses one batch per token.
+// The tile also carries the entry count, head dimension and softmax scale
+// its score stage needs.
+struct FAQueryTile {
+    const float* data;
+    size_t entries_per_batch;
+    size_t batch_stride;
+    size_t entry_num;
+    size_t head_dim;
+    float scale;
 };
 
 __m256 ExponentiateEightScoreDeltas(__m256 delta) noexcept {
@@ -63,13 +77,13 @@ __m256 ExponentiateEightScoreDeltas(__m256 delta) noexcept {
     return _mm256_load_ps(weights);
 }
 
-float ExponentiateScoresAndSum(float* scores, size_t count, float maximum,
+float ExponentiateScoresAndSum(float* scores, size_t kv_num, float maximum,
                                bool use_approx_exp) noexcept {
     __m256 sum_lanes = _mm256_setzero_ps();
     size_t j = 0;
     if (use_approx_exp) {
         const __m256 maximum_lanes = _mm256_set1_ps(maximum);
-        for (; j + 8 <= count; j += 8) {
+        for (; j + 8 <= kv_num; j += 8) {
             const __m256 delta = _mm256_sub_ps(_mm256_loadu_ps(scores + j), maximum_lanes);
             const __m256 weights = ExponentiateEightScoreDeltas(delta);
             sum_lanes = _mm256_add_ps(sum_lanes, weights);
@@ -77,19 +91,19 @@ float ExponentiateScoresAndSum(float* scores, size_t count, float maximum,
         }
     } else {
         // Preserve the evaluation order when the caller's FP controls disable approximation.
-        for (size_t i = 0; i < count; ++i) {
+        for (size_t i = 0; i < kv_num; ++i) {
             scores[i] = ::expf(scores[i] - maximum);
         }
 
-        for (; j + 8 <= count; j += 8) {
+        for (; j + 8 <= kv_num; j += 8) {
             sum_lanes = _mm256_add_ps(sum_lanes, _mm256_loadu_ps(scores + j));
         }
     }
 
     float block_sum = HorizontalSumAvx2(sum_lanes);
-    if (use_approx_exp && j < count) {
+    if (use_approx_exp && j < kv_num) {
         // Pad with zero deltas so inactive lanes stay in the approximation domain.
-        const size_t tail_count = count - j;
+        const size_t tail_count = kv_num - j;
         alignas(32) float deltas[8]{};
         for (size_t lane = 0; lane < tail_count; ++lane) {
             deltas[lane] = scores[j + lane] - maximum;
@@ -97,12 +111,11 @@ float ExponentiateScoresAndSum(float* scores, size_t count, float maximum,
 
         _mm256_store_ps(deltas, ExponentiateEightScoreDeltas(_mm256_load_ps(deltas)));
         for (size_t lane = 0; lane < tail_count; ++lane) {
-            const float weight = deltas[lane];
-            block_sum += weight;
-            scores[j + lane] = weight;
+            block_sum += deltas[lane];
+            scores[j + lane] = deltas[lane];
         }
     } else {
-        for (; j < count; ++j) {
+        for (; j < kv_num; ++j) {
             block_sum += scores[j];
         }
     }
@@ -116,13 +129,13 @@ float ExponentiateScoresAndSum(float* scores, size_t count, float maximum,
 // factor the block's value accumulation must apply to the already accumulated
 // output. Non-finite scores propagate through this arithmetic like mainstream
 // FlashAttention; no row is recomputed.
-float UpdateOnlineSoftmaxState(float* scores, size_t count,
-                               FASoftmaxState& state, bool use_approx_exp) noexcept {
+float UpdateOnlineSoftmaxState(float* scores, size_t kv_num,
+                               FAEntry& entry, bool use_approx_exp) noexcept {
     // Lane-wise max over the key axis; a NaN score never wins a lane, which
     // matches the scalar `score > maximum` form.
     __m256 maximum_lanes = _mm256_set1_ps(kNegativeInfinity);
     size_t j = 0;
-    for (; j + 8 <= count; j += 8) {
+    for (; j + 8 <= kv_num; j += 8) {
         const __m256 score = _mm256_loadu_ps(scores + j);
         const __m256 higher = _mm256_cmp_ps(score, maximum_lanes, _CMP_GT_OQ);
         maximum_lanes = _mm256_blendv_ps(maximum_lanes, score, higher);
@@ -130,22 +143,22 @@ float UpdateOnlineSoftmaxState(float* scores, size_t count,
 
     // Lanes never hold NaN, so the plain maxps reduction is exact here.
     float block_max = HorizontalMaxAvx2(maximum_lanes);
-    for (; j < count; ++j) {
+    for (; j < kv_num; ++j) {
         if (const float score = scores[j]; score > block_max) {
             block_max = score;
         }
     }
 
     float scale = 1.0f;
-    if (block_max > state.maximum) {
-        if (state.exp_sum != 0.0f) {
-            scale = ::expf(state.maximum - block_max);
-            state.exp_sum *= scale;
+    if (block_max > entry.maximum) {
+        if (entry.exp_sum != 0.0f) {
+            scale = ::expf(entry.maximum - block_max);
+            entry.exp_sum *= scale;
         }
-        state.maximum = block_max;
+        entry.maximum = block_max;
     }
 
-    state.exp_sum += ExponentiateScoresAndSum(scores, count, state.maximum, use_approx_exp);
+    entry.exp_sum += ExponentiateScoresAndSum(scores, kv_num, entry.maximum, use_approx_exp);
     return scale;
 }
 
@@ -177,17 +190,17 @@ void AccumulateFlashAttentionBlockValues(const float* entry_scores, size_t count
 
 // Runs a single entry through one block: scores, softmax update, then the
 // in-place output accumulation.
-void AccumulateFlashAttentionEntryBlock(const FAEntry& entry, size_t head_dim,
+void AccumulateFlashAttentionEntryBlock(FAEntry& entry, size_t head_dim,
                                         float scale, const std::byte* keys, const std::byte* values,
                                         size_t token_stride, size_t begin, size_t count,
-                                        float* entry_scores, FASoftmaxState& state, bool use_approximate_exp) noexcept {
+                                        float* entry_scores, bool use_approximate_exp) noexcept {
     for (size_t j = 0; j < count; ++j) {
         entry_scores[j] = Dot<KVElementFormat::kF32>(
                                   entry.query,
                                   keys + (begin + j) * token_stride, head_dim) *
                           scale;
     }
-    const float factor = UpdateOnlineSoftmaxState(entry_scores, count, state, use_approximate_exp);
+    const float factor = UpdateOnlineSoftmaxState(entry_scores, count, entry, use_approximate_exp);
     AccumulateFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim,
                                         values, token_stride, begin, factor);
 }
@@ -204,24 +217,65 @@ void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) 
     }
 }
 
-// Compute all scores for this key block before updating softmax and reading V.
-void AccumulateFlashAttentionBlock(const FAEntry (&entries)[kMaxFlashEntries],
-                                   size_t entry_num, size_t head_dim, float scale,
-                                   const std::byte* key_data, const std::byte* value_data,
-                                   size_t token_stride, size_t begin, size_t kv_num,
-                                   float (&scores)[kMaxFlashEntries][kFlashKVBlockTokens],
-                                   FASoftmaxState (&state)[kMaxFlashEntries],
-                                   bool use_approx_exp) noexcept {
-    for (size_t j = 0; j < kv_num; ++j) {
-        const auto* key = reinterpret_cast<const float*>(key_data + (begin + j) * token_stride);
-        for (size_t e = 0; e < entry_num; ++e) {
-            scores[e][j] = DotProductF32Avx2(entries[e].query, key, head_dim) * scale;
-        }
+void ComputeBlockScores(const FAQueryTile& query,
+                        const std::byte* key_block,
+                        size_t token_stride,
+                        size_t kv_num,
+                        FAScores& scores) noexcept {
+    const auto dim = static_cast<int64_t>(query.head_dim);
+    GemmArgs args{
+            .rhs = key_block,
+            .m = static_cast<int64_t>(query.entries_per_batch),
+            .n = static_cast<int64_t>(kv_num),
+            .k = dim,
+            .lhs_m_stride = dim,
+            .lhs_k_stride = 1,
+            .rhs_k_stride = 1,
+            .rhs_n_stride = static_cast<int64_t>(token_stride / sizeof(float)),
+            .output_m_stride = kFlashKVBlockTokens,
+            .output_n_stride = 1,
+    };
+
+    for (size_t batch = 0, i = 0; i < query.entry_num; ++batch, i += query.entries_per_batch) {
+        args.lhs = reinterpret_cast<const std::byte*>(query.data + batch * query.batch_stride);
+        args.output = reinterpret_cast<std::byte*>(scores + i * kFlashKVBlockTokens);
+        RunGemmA32W32Avx2Fma(args);
     }
 
+    const __m256 scale_lanes = _mm256_set1_ps(query.scale);
+    for (size_t i = 0; i < query.entry_num; ++i) {
+        float* const row = scores + i * kFlashKVBlockTokens;
+        size_t j = 0;
+        for (; j + 8 <= kv_num; j += 8) {
+            const __m256 score = _mm256_load_ps(row + j);
+            _mm256_store_ps(row + j, _mm256_mul_ps(score, scale_lanes));
+        }
+
+        for (; j < kv_num; ++j) {
+            row[j] *= query.scale;
+        }
+    }
+}
+
+// Compute all scores for this key block before updating softmax and reading V.
+void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
+                                   const FAQueryTile& query,
+                                   const std::byte* key_data,
+                                   const std::byte* value_data,
+                                   size_t token_stride,
+                                   size_t begin,
+                                   size_t kv_num,
+                                   FAScores& scores,
+                                   bool use_approx_exp) noexcept {
+    ComputeBlockScores(query, key_data + begin * token_stride,
+                       token_stride, kv_num, scores);
+
+    const size_t entry_num = query.entry_num;
+    const size_t head_dim = query.head_dim;
     float factor[kMaxFlashEntries];
-    for (size_t e = 0; e < entry_num; ++e) {
-        factor[e] = UpdateOnlineSoftmaxState(scores[e], kv_num, state[e], use_approx_exp);
+    for (size_t i = 0; i < entry_num; ++i) {
+        factor[i] = UpdateOnlineSoftmaxState(scores + i * kFlashKVBlockTokens, kv_num,
+                                             entries[i], use_approx_exp);
     }
 
     size_t group_begin = 0;
@@ -240,7 +294,9 @@ void AccumulateFlashAttentionBlock(const FAEntry (&entries)[kMaxFlashEntries],
                         value_data + (begin + j) * token_stride + d * sizeof(float));
                 for (size_t g = 0; g < kFlashGroupRows; ++g) {
                     const size_t e = group_begin + g;
-                    acc[g] = _mm256_fmadd_ps(_mm256_set1_ps(scores[e][j]), v, acc[g]);
+                    acc[g] = _mm256_fmadd_ps(_mm256_set1_ps(scores[e * kFlashKVBlockTokens + j]),
+                                             v,
+                                             acc[g]);
                 }
             }
 
@@ -257,7 +313,7 @@ void AccumulateFlashAttentionBlock(const FAEntry (&entries)[kMaxFlashEntries],
                 for (size_t j = 0; j < kv_num; ++j) {
                     const float v = LoadScalar<KVElementFormat::kF32>(
                             value_data + (begin + j) * token_stride + t * sizeof(float));
-                    sum = std::fma(scores[e][j], v, sum);
+                    sum = std::fma(scores[e * kFlashKVBlockTokens + j], v, sum);
                 }
                 out_row[t] = sum;
             }
@@ -266,15 +322,15 @@ void AccumulateFlashAttentionBlock(const FAEntry (&entries)[kMaxFlashEntries],
 
     for (size_t e = group_begin; e < entry_num; ++e) {
         AccumulateFlashAttentionBlockValues(
-                scores[e], kv_num, entries[e].output, head_dim,
+                scores + e * kFlashKVBlockTokens, kv_num, entries[e].output, head_dim,
                 value_data, token_stride, begin, factor[e]);
     }
 }
 
 // One (row × head) tile. Blocks that cross the causal diagonal run entry by
 // entry so masked keys never reach V.
-void AccumulateFlashAttentionTile(const FAEntry (&entries)[kMaxFlashEntries],
-                                  size_t entry_num,
+void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
+                                  size_t entry_num, size_t heads, size_t query_row_stride,
                                   size_t head_dim, float scale,
                                   const std::byte* keys, const std::byte* values,
                                   size_t token_stride, bool use_approx_exp) noexcept {
@@ -283,8 +339,25 @@ void AccumulateFlashAttentionTile(const FAEntry (&entries)[kMaxFlashEntries],
     const size_t first_end = entries[0].end;
     const size_t last_end = entries[entry_num - 1].end;
 
-    alignas(32) float scores[kMaxFlashEntries][kFlashKVBlockTokens];
-    FASoftmaxState state[kMaxFlashEntries];
+    alignas(32) std::array<float, kFlashQueryTileFloats> query_tile; // NOLINT
+    bool contiguous = heads == entry_num || query_row_stride == heads * head_dim;
+    FAQueryTile query{.data = entries[0].query,
+                      .entries_per_batch = contiguous ? entry_num : heads,
+                      .batch_stride = query_row_stride,
+                      .entry_num = entry_num,
+                      .head_dim = head_dim,
+                      .scale = scale};
+    if (!contiguous && first_end >= std::min(kFlashKVBlockTokens, last_end) &&
+        entry_num <= query_tile.size() / head_dim) {
+        for (size_t i = 0; i < entry_num; ++i) {
+            std::copy_n(entries[i].query, head_dim, query_tile.data() + i * head_dim);
+        }
+        query.data = query_tile.data();
+        query.entries_per_batch = entry_num;
+        query.batch_stride = 0;
+    }
+
+    alignas(32) FAScores scores;
     for (size_t i = 0; i < entry_num; ++i) {
         ClearHead(entries[i].output, head_dim);
     }
@@ -293,8 +366,8 @@ void AccumulateFlashAttentionTile(const FAEntry (&entries)[kMaxFlashEntries],
         const size_t kv_num = std::min(kFlashKVBlockTokens, last_end - begin);
         if (begin + kv_num <= first_end) {
             AccumulateFlashAttentionBlock(
-                    entries, entry_num, head_dim, scale, keys, values,
-                    token_stride, begin, kv_num, scores, state, use_approx_exp);
+                    entries, query, keys, values,
+                    token_stride, begin, kv_num, scores, use_approx_exp);
         } else {
             for (size_t i = 0; i < entry_num; ++i) {
                 const size_t end = entries[i].end;
@@ -304,14 +377,14 @@ void AccumulateFlashAttentionTile(const FAEntry (&entries)[kMaxFlashEntries],
                 AccumulateFlashAttentionEntryBlock(
                         entries[i], head_dim, scale, keys, values,
                         token_stride, begin, std::min(kv_num, end - begin),
-                        scores[0], state[i], use_approx_exp);
+                        scores, use_approx_exp);
             }
         }
         begin += kv_num;
     }
 
     for (size_t e = 0; e < entry_num; ++e) {
-        NormalizeFlashAttentionRow(entries[e].output, head_dim, state[e].exp_sum);
+        NormalizeFlashAttentionRow(entries[e].output, head_dim, entries[e].exp_sum);
     }
 }
 
@@ -560,7 +633,7 @@ Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs& args,
                     }
                 }
                 AccumulateFlashAttentionTile(
-                        entries, entry_count, head_dim, args.scale,
+                        entries, entry_count, heads, query_row_stride, head_dim, args.scale,
                         keys, values, kv_storage.token_stride_bytes, use_approx_exp);
             }
         }

@@ -316,50 +316,48 @@ void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
     ComputeBlockScores(query, key_data + begin * token_stride,
                        token_stride, kv_num, scores);
 
-    const size_t entry_num = query.entry_num;
-    const size_t head_dim = query.head_dim;
     float factor[kMaxFlashEntries];
-    for (size_t i = 0; i < entry_num; ++i) {
+    for (size_t i = 0; i < query.entry_num; ++i) {
         factor[i] = UpdateOnlineSoftmaxState(scores + i * kFlashKVBlockTokens, kv_num,
                                              entries[i], use_approx_exp);
     }
 
     size_t group_begin = 0;
-    for (; group_begin + kFlashGroupRows <= entry_num; group_begin += kFlashGroupRows) {
+    for (; group_begin + kFlashGroupRows <= query.entry_num; group_begin += kFlashGroupRows) {
         size_t d = 0;
-        for (; d + 24 <= head_dim; d += 24) {
+        for (; d + 24 <= query.head_dim; d += 24) {
             AccumulateFlashAttentionOutputChunks<3>(entries, group_begin, d, factor, scores,
                                                     value_data, begin, token_stride, kv_num);
         }
 
-        for (; d + 16 <= head_dim; d += 16) {
+        for (; d + 16 <= query.head_dim; d += 16) {
             AccumulateFlashAttentionOutputChunks<2>(entries, group_begin, d, factor, scores,
                                                     value_data, begin, token_stride, kv_num);
         }
 
-        for (; d + 8 <= head_dim; d += 8) {
+        for (; d + 8 <= query.head_dim; d += 8) {
             AccumulateFlashAttentionOutputChunks<1>(entries, group_begin, d, factor, scores,
                                                     value_data, begin, token_stride, kv_num);
         }
 
         for (size_t g = 0; g < kFlashGroupRows; ++g) {
-            const size_t e = group_begin + g;
-            float* const out_row = entries[e].output;
-            for (size_t t = d; t < head_dim; ++t) {
-                float sum = out_row[t] * factor[e];
+            const size_t i = group_begin + g;
+            float* const out_row = entries[i].output;
+            for (size_t t = d; t < query.head_dim; ++t) {
+                float sum = out_row[t] * factor[i];
                 for (size_t j = 0; j < kv_num; ++j) {
                     const float v = LoadScalar<KVElementFormat::kF32>(
                             value_data + (begin + j) * token_stride + t * sizeof(float));
-                    sum = std::fma(scores[e * kFlashKVBlockTokens + j], v, sum);
+                    sum = std::fma(scores[i * kFlashKVBlockTokens + j], v, sum);
                 }
                 out_row[t] = sum;
             }
         }
     }
 
-    for (size_t e = group_begin; e < entry_num; ++e) {
+    for (size_t e = group_begin; e < query.entry_num; ++e) {
         AccumulateFlashAttentionBlockValues(
-                scores + e * kFlashKVBlockTokens, kv_num, entries[e].output, head_dim,
+                scores + e * kFlashKVBlockTokens, kv_num, entries[e].output, query.head_dim,
                 value_data, token_stride, begin, factor[e]);
     }
 }
@@ -367,19 +365,24 @@ void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
 // One (row × head) tile. Blocks that cross the causal diagonal run entry by
 // entry so masked keys never reach V.
 void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
-                                  size_t entry_num, size_t heads, size_t query_row_stride,
-                                  size_t head_dim, float scale,
-                                  const std::byte* keys, const std::byte* values,
-                                  size_t token_stride, bool use_approx_exp) noexcept {
+                                  size_t entry_num,
+                                  size_t heads_per_row,
+                                  size_t head_dim,
+                                  size_t query_row_stride,
+                                  float scale,
+                                  const std::byte* keys,
+                                  const std::byte* values,
+                                  size_t token_stride_bytes,
+                                  bool use_approx_exp) noexcept {
     AM_DCHECK(entry_num >= 1 && entry_num <= kMaxFlashEntries);
     // Row-major entries: the first one has the smallest visibility end.
     const size_t first_end = entries[0].end;
     const size_t last_end = entries[entry_num - 1].end;
 
     alignas(32) std::array<float, kFlashQueryTileFloats> query_tile; // NOLINT
-    bool contiguous = heads == entry_num || query_row_stride == heads * head_dim;
+    bool contiguous = heads_per_row == entry_num || query_row_stride == heads_per_row * head_dim;
     FAQueryTile query{.data = entries[0].query,
-                      .entries_per_batch = contiguous ? entry_num : heads,
+                      .entries_per_batch = contiguous ? entry_num : heads_per_row,
                       .batch_stride = query_row_stride,
                       .entry_num = entry_num,
                       .head_dim = head_dim,
@@ -404,7 +407,7 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
         if (begin + kv_num <= first_end) {
             AccumulateFlashAttentionBlock(
                     entries, query, keys, values,
-                    token_stride, begin, kv_num, scores, use_approx_exp);
+                    token_stride_bytes, begin, kv_num, scores, use_approx_exp);
         } else {
             for (size_t i = 0; i < entry_num; ++i) {
                 const size_t end = entries[i].end;
@@ -413,15 +416,15 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
                 }
                 AccumulateFlashAttentionEntryBlock(
                         entries[i], head_dim, scale, keys, values,
-                        token_stride, begin, std::min(kv_num, end - begin),
+                        token_stride_bytes, begin, std::min(kv_num, end - begin),
                         scores, use_approx_exp);
             }
         }
         begin += kv_num;
     }
 
-    for (size_t e = 0; e < entry_num; ++e) {
-        NormalizeFlashAttentionRow(entries[e].output, head_dim, entries[e].exp_sum);
+    for (size_t i = 0; i < entry_num; ++i) {
+        NormalizeFlashAttentionRow(entries[i].output, head_dim, entries[i].exp_sum);
     }
 }
 
@@ -656,22 +659,24 @@ Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs& args,
             const auto* keys = kv_storage.key_data + kv_head * kv_storage.head_stride_bytes;
             const auto* values = kv_storage.value_data + kv_head * kv_storage.head_stride_bytes;
             for (size_t head0 = 0; head0 < group_size; head0 += heads_per_tile) {
-                const size_t heads = std::min(heads_per_tile, group_size - head0);
+                const size_t heads_per_row = std::min(heads_per_tile, group_size - head0);
                 FAEntry entries[kMaxFlashEntries];
-                size_t entry_count = 0;
+                size_t entry_num = 0;
                 for (size_t r = 0; r < rows; ++r) {
                     const auto q_head = (kv_head * group_size + head0) * head_dim;
                     const auto row_end = row_base + r + 1;
-                    for (size_t h = 0; h < heads; ++h) {
-                        entries[entry_count++] = {
+                    for (size_t h = 0; h < heads_per_row; ++h) {
+                        entries[entry_num++] = {
                                 args.query + (row0 + r) * query_row_stride + q_head + h * head_dim,
                                 args.output + (row0 + r) * output_row_stride + q_head + h * head_dim,
                                 row_end};
                     }
                 }
                 AccumulateFlashAttentionTile(
-                        entries, entry_count, heads, query_row_stride, head_dim, args.scale,
-                        keys, values, kv_storage.token_stride_bytes, use_approx_exp);
+                        entries, entry_num,
+                        heads_per_row, head_dim, query_row_stride, args.scale,
+                        keys, values, kv_storage.token_stride_bytes,
+                        use_approx_exp);
             }
         }
     }

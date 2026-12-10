@@ -134,11 +134,11 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 
 ### 单线程实验实现
 
-单测和 benchmark 直接调用 `RunFlashDecode<1>` 归约一个分片（`ONLINE`），或调用 `RunFlashDecode<>` 依次计算并合并多个分片（`SPLIT`）。入口沿用 GQA Decode 的约束，并要求 FP32 Q/KV/output、AVX2/FMA、连续 Q/output 列和至少 16 个可见 key。QK 点积、每个分片的加权 V、峰值检查及输出归一化都使用实际 `head_dim`，允许非 8 倍数。片内每块 64 keys，`SPLIT` 以 256 keys 为目标片宽，并在更长历史里增大片宽以将分片数限制在 8 个。每次处理一个 query head 或一个同组 head 对。分片的分子和峰值共用最多 64 KiB 栈缓冲，支持 `8 <= head_dim <= 512`，超出范围时走两遍路径。
+注册入口 `RunAttentionF32Avx2` 对满足 `UseFlashDecode` 的调用分派到 `RunFlashDecode<1>`（`ONLINE`，单线程下只归约一个分片）；单测和 benchmark 仍可直接调用 `RunFlashDecode<1>`，或调用 `RunFlashDecode<>` 依次计算并合并多个分片（`SPLIT`）。入口沿用 GQA Decode 的约束，并要求 FP32 Q/KV/output、AVX2/FMA、连续 Q/output 列和至少 16 个可见 key。QK 点积、每个分片的加权 V 及输出归一化都使用实际 `head_dim`，允许非 8 倍数。片内每块 64 keys，`SPLIT` 以 256 keys 为目标片宽，并在更长历史里增大片宽以将分片数限制在 8 个。每次处理一个 query head 或一个同组 head 对。双 head 的分片分子缓冲最多占用 32 KiB 栈空间，支持 `8 <= head_dim <= 512`，超出范围时走两遍路径。
 
-每个 query head 遇到非有限 score 时，按既有两遍语义重算。过大或非有限 V 触发读取该 V 的 query heads 重算。每片另记录未归一化分量的绝对峰值，包含重缩放前的峰值。发生重缩放或合并多片时，检查片内和片间的峰值。若某分量的峰值同时大于最终分子绝对值及 `1e-5 / epsilon(float) × denominator / key_end`，回放该 head。此经验门槛覆盖块间最大值变化、跨片相消与权重集中三类回归。
+与 Prefill 采用相同的无回放策略。非有限 score 和 V 依照分片内的在线更新与分片归约传播。例如，一个分片的首块全为 `-Inf` 时，`exp(-Inf - (-Inf))` 产生 NaN，并传播到该 query head 的输出。极端相消的残差取决于 FP32 的块间重缩放和分片归约顺序。
 
-有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行两遍 Decode。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp#L352-L546) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
+常规有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行两遍 Decode。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
 
 ### 实验顺序与启用条件
 
@@ -150,7 +150,7 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 
 **主指标为给定历史长度下的 Decode 执行延迟（ms/token）。** 对齐原基线的 512/2048-token prompt、固定 8 步生成窗口，逐步记录实际 KV 长度，并增加短历史对照。先做同组 A/A 估计噪声，再用交错的独立进程比较各候选；以真实 ExecutionPlan 核对命中路径，用公开 `Generate` 复核生成轨迹和整请求耗时。[算子验收工作流](../../guides/operator-development-workflow.md)
 
-启用前须与独立 FP32 reference 对拍，覆盖不整除的分片尾部、片间最大值变化、仅一片含非有限值，以及当前 token 恰在分片边界的情形。异常算术可对受影响的 query head 按原两遍语义重算。验证固定分片和合并顺序的可重复性、不同线程数的误差预算、逐步 KV 提交水位、Decode 稳态零堆分配及多线程 TSAN。只有长历史收益超过同组噪声且短历史回归检查通过，才按实测历史长度和线程预算确定分派阈值。
+启用前须与独立 FP32 reference 对拍，覆盖不整除的分片尾部、片间最大值变化，以及当前 token 恰在分片边界的情形。仅一片含非有限值时，按在线算术检查传播及 head 间隔离。验证固定分片和合并顺序的可重复性、不同线程数的误差预算、逐步 KV 提交水位、Decode 稳态零堆分配及多线程 TSAN。只有长历史收益超过同组噪声且短历史回归检查通过，才按实测历史长度和线程预算确定分派阈值。
 
 ## softmax 权重向量化
 

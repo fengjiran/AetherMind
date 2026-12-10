@@ -208,3 +208,36 @@ F32 Generate 两个 context 的进程区间均重叠，端到端仍为 Needs Mor
 - 两个构建各通过 90 项 Attention、点积与 KV 事务聚焦测试。12 个真实模型计时进程通过身份校验，首 token 分别为 89 和 56，KV 提交水位等于各自 prompt 长度。2048-token 的两组模型降幅都超过四个 A 样本间的最大差值。512-token 的模型级差异与本组波动的量级相近。
 - 独立诊断进程确认每次 Prefill 的 GEMM 命中数为 512-token 的 20,160 块和 2048-token 的 357,120 块，Prefill Execute 的 allocator requests 为零。计时库与插桩库的 logits 逐位一致。按 `2e-5 + 2e-4 × abs(A)` 对拍首 token 的 49,152 个 logits，512-token 全部在预算内，最大预算占用 4.7%。2048-token 有 2 个分量超出预算，最大预算占用 122.5%，最大绝对差为 `4.12e-5`。首 token 和 KV 提交水位一致。
 - **结论**。2048-token 的完整 Prefill 与公开 `Generate(1)` 都有可重复的耗时下降。当前 GEMM 候选尚未通过 2048-token 的 logits 预算。补丁、构建命令、原始计时、追踪及数值数据见 `benchmark-results/operators/attention/20261208T171015Z_6d68a6f4_desktop-qhihogq_flash-prefill-gemm-ab/`。
+
+## Flash-Decoding score 阶段改用共享 FP32 AVX2 GEMM
+
+- 决策与范围：把 `AccumulateDecodeSplit` 每个 64-key 块的 QK score 从逐 key 的 `Dot`/`DotPair` 改为一次 `RunGemmA32W32Avx2Fma`（`m = Heads`、`n = count`、`k = head_dim`，K-contiguous RHS，`m ≤ 2` 走行对内核），`scale` 与 max 统计移到 GEMM 之后的一趟；V 累加、最大值重缩放与 split 归约不变。范围为本机 FP32 Flash-Decoding 的 `DecodeOnlineCompute`（`RunFlashDecode<1>`）与 `DecodeSplitCompute`（`RunFlashDecode<kMaxDecodeSplits>`），head_dim 64/65/128，context 16–4096。
+- 身份：A 为 `4508192c` 的 `attention_a32_kv32_flash_avx2.cpp`；B 为 `058cb3f6`（`a9f1d47b` 引入该改动，`058cb3f6` 只改文档）。两侧代码差异仅限该 TU 的 score 阶段。Release / GCC 14.2 / AVX2+FMA，同一 benchmark 可执行文件经 `LD_LIBRARY_PATH` 切换两库。库 SHA-256：A `e1b07324838c7fddd7a78c37dbec4e5f2c633a5759cdba66f40ab54f7070d381`，B `f98002a52f548e4f497bae30b9c8f132251e214b288cfb579ec32ebc3ad0cb1d`。
+- 命令与边界：`LD_LIBRARY_PATH=<A|B> taskset -c 2 ./build-release/tests/benchmark/aethermind_benchmark --benchmark_filter='Decode(Split|Online)Compute' --benchmark_min_time=0.12s --benchmark_repetitions=3 --benchmark_format=json`。每进程 20 个基准 × 3 repetitions；一组 A/A（两进程）与四组交错 A/B（A→B、B→A 各两组，共八进程）。表中先取每进程 CPU 时间中位数，再取四组 A 进程与四组 B 进程的中位数，配对差值为 `(B−A)/A`，负值表示耗时下降；A/A 列只有一对进程，噪声估计有限。
+- 正确性：`CPUFlashDecoding*` 10/10 与 `*Attention*:*FlashDecod*` 137/137 通过（Debug 单元测试，与 `RunAttentionF32Reference` 对拍，含非有限分数与 −inf 前缀传播用例）。
+- raw：`benchmark-results/operators/attention/20261210T171108Z_058cb3f6_desktop-qhihogq_decode-qk-gemm-ab/`（JSON、进程日志、计时与分析脚本、两库 SHA-256）。
+
+| 路径 | rows/context/sets/group/head_dim/kv_heads | A（ms） | B（ms） | 四组配对差值 | A/A |
+|:---|:---|---:|---:|:---|---:|
+| DecodeOnlineCompute | 1/16/1/3/64/3 | 0.0034 | 0.0015 | −55.5% / −57.2% / −52.4% / −55.5% | +0.7% |
+| DecodeOnlineCompute | 1/128/1/3/64/3 | 0.0252 | 0.0103 | −57.2% / −61.9% / −58.4% / −58.5% | −0.3% |
+| DecodeOnlineCompute | 1/513/1/3/64/3 | 0.0988 | 0.0408 | −58.5% / −59.4% / −57.6% / −60.0% | −3.2% |
+| DecodeOnlineCompute | 1/513/1/3/65/3 | 0.1030 | 0.0449 | −57.1% / −54.3% / −56.1% / −53.1% | −0.0% |
+| DecodeOnlineCompute | 1/513/1/3/128/3 | 0.1983 | 0.0666 | −66.8% / −65.8% / −68.7% / −65.8% | −1.8% |
+| DecodeOnlineCompute | 1/520/1/3/64/3 | 0.0995 | 0.0417 | −56.5% / −58.9% / −57.0% / −60.3% | +0.3% |
+| DecodeOnlineCompute | 1/2049/1/3/64/3 | 0.4063 | 0.1738 | −53.4% / −58.0% / −57.2% / −57.4% | +2.0% |
+| DecodeOnlineCompute | 1/2056/1/3/64/3 | 0.3980 | 0.1707 | −56.6% / −56.4% / −57.6% / −56.0% | +7.5% |
+| DecodeOnlineCompute | 1/4096/1/3/64/3 | 0.8280 | 0.3900 | −46.7% / −55.4% / −52.7% / −52.2% | +2.1% |
+| DecodeOnlineCompute | 1/4096/4/3/64/3 | 1.2194 | 0.8571 | −34.3% / −28.1% / −27.6% / −32.1% | +5.5% |
+| DecodeSplitCompute | 1/16/1/3/64/3 | 0.0033 | 0.0016 | −53.7% / −52.6% / −53.1% / −53.7% | −0.6% |
+| DecodeSplitCompute | 1/128/1/3/64/3 | 0.0246 | 0.0103 | −57.1% / −58.6% / −59.3% / −57.7% | +2.0% |
+| DecodeSplitCompute | 1/513/1/3/64/3 | 0.0990 | 0.0421 | −59.5% / −58.6% / −56.6% / −56.5% | +3.3% |
+| DecodeSplitCompute | 1/513/1/3/65/3 | 0.1022 | 0.0456 | −54.9% / −54.4% / −54.6% / −56.4% | +1.6% |
+| DecodeSplitCompute | 1/513/1/3/128/3 | 0.1958 | 0.0679 | −65.8% / −65.8% / −64.2% / −66.1% | +1.3% |
+| DecodeSplitCompute | 1/520/1/3/64/3 | 0.1026 | 0.0425 | −58.8% / −58.3% / −58.1% / −59.0% | +3.0% |
+| DecodeSplitCompute | 1/2049/1/3/64/3 | 0.3990 | 0.1760 | −54.8% / −56.0% / −53.6% / −57.7% | −0.3% |
+| DecodeSplitCompute | 1/2056/1/3/64/3 | 0.4098 | 0.1863 | −54.3% / −52.8% / −55.9% / −54.6% | +4.7% |
+| DecodeSplitCompute | 1/4096/1/3/64/3 | 0.8370 | 0.3989 | −53.1% / −51.8% / −54.0% / −51.9% | −4.1% |
+| DecodeSplitCompute | 1/4096/4/3/64/3 | 1.2264 | 0.9040 | −23.9% / −26.8% / −26.8% / −26.5% | +1.8% |
+
+- **结论**。**Accepted（算子路径）**。20 个形状的四组配对全部为负，降幅 23.9%–68.7%，均远超同组 A/A 差值（−4.1% 至 +7.5%）；`1/4096/4`（轮转四份 K/V）收益最小，为 23.9%–34.3%，与访存受限一致。本轮未覆盖真实模型的 Decode 延迟与 logits 预算（本机缺少 SmolLM2-135M 资产），模型级结论为 **Needs More Data**。

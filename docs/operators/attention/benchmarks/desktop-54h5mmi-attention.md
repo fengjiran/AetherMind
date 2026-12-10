@@ -458,3 +458,28 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 - 正确性。148 项 FlashDecode、Attention 和 KV 更新单测通过。单片与多片覆盖 `head_dim` 8–512、分片边界、分配计数和非有限值在受影响 head 内的传播。移除回放后，原有三个极端相消用例与两遍 reference 的差分别可达 `1.99e-5`、`5.04e-4` 和 `2.63e-5`。第二个用例的解析解为 `5e-4`，分片结果保留了接近解析解的残差，两遍结果为零。新用例对该分片结果使用解析解校验，常规有限输出继续沿用既有容差。
 - 模型。SmolLM2-135M revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`，FP32/O2 packed，prompt 为 `2 + i % 997`。通过诊断 hook 在真实计划及公开 `Generate(9)` 中选择 Decode 候选，每步验证命中 30 层和实际 KV 长度。512 与 2048-token prompt 的逐步输入、argmax、生成 token 和提交水位均一致。以 `2e-5 + 2e-4 * abs(ref)` 对拍每组 393,216 个 Decode logits，两种候选与各自带回放的基线相比均无超限。对默认两遍路径，512-token 两候选和 2048-token `ONLINE` 均通过。2048-token `SPLIT` 第三步有 1 项超限，最大容差占用 104.98%。
 - 结论。两种 FlashDecode 候选采用无回放数值策略。2049-key 的配对耗时均下降，2048-token 多片模型对照仍有一项超出两遍路径的容差。默认注册 Decode 走两遍路径。原始源码补丁、命令、计时 JSON、模型 logits 和校验和见 `benchmark-results/operators/attention/20261210T050156Z_9b7fe653_desktop-54h5mmi_flash-decode-no-replay/`。
+
+## Flash-Decoding `ONLINE` 接入生产 Decode 分派
+
+- 决策与范围：注册入口 `RunAttentionF32Avx2` 在 `UseFlashDecode` 成立时分派到 `RunFlashDecode<1>`（单线程下只归约一个分片），其余 Decode 形状继续走 `RunAttentionTwoPassF32Avx2`。分片合并变体 `RunFlashDecode<>` 未接入：单线程没有并行收益，只增加合并开销。范围为本机 FP32、GQA/MQA、可见 key ≥ 16、Q/output 列连续、`head_dim <= 512`。
+- 身份：基线库 SHA-256 `b9d1454126240048c3ab63d34b6adbcd744f99a7499867ac139676d69a1cd1a2`（两遍 Grouped Decode），候选库 SHA-256 `e1b07324838c7fddd7a78c37dbec4e5f2c633a5759cdba66f40ab54f7070d381`。均为 Release / GCC 14.2 / AVX2+FMA；同一 benchmark 可执行文件经 `LD_LIBRARY_PATH` 隔离两库，计时进程固定 guest CPU 2（`taskset -c 2`）。
+- 命令与边界：`--benchmark_filter='BenchmarkAttention/F32/1/.*' --benchmark_min_time=0.25s --benchmark_repetitions=5`，5 对交错独立进程（A→B、B→A、A→B、B→A、A→B），取注册入口 `BenchmarkAttention/F32` 的 decode 形状。
+- 结果（各侧进程中位数，负值为候选更快；括号内为 5 对配对范围）：
+
+| 形状（rows/context/KV 组数/group/head_dim/kv heads） | A ms | B ms | 中位变化 | 5 对范围 |
+|---|---:|---:|---:|---|
+| 1/16/1/3/64/3 | 0.005 | 0.003 | −40.0% | −50.0% ~ −20.0% |
+| 1/128/1/3/64/3 | 0.039 | 0.024 | −38.5% | −44.2% ~ −30.8% |
+| 1/513/1/3/64/3 | 0.160 | 0.095 | −40.6% | −45.5% ~ −32.9% |
+| 1/2049/1/3/64/3 | 0.685 | 0.386 | −43.6% | −54.2% ~ −39.6% |
+| 1/4096/1/3/64/3 | 1.250 | 0.770 | −38.4% | −43.4% ~ −33.5% |
+| 1/1024/1/4/128/8 | 2.350 | 1.250 | −46.8% | −51.2% ~ −37.9% |
+| 1/4096/1/4/128/8 | 11.600 | 9.350 | −19.4% | −20.1% ~ −16.3% |
+| 1/4096/4/3/64/3 | 1.600 | 1.240 | −22.5% | −29.4% ~ −19.9% |
+| 1/1024/1/3/65/8 | 0.898 | 0.522 | −41.9% | −44.5% ~ −31.1% |
+| 1/1024/1/2/256/8 | 2.660 | 1.660 | −37.6% | −44.4% ~ −17.9% |
+| 1/1/1/4/128/8（对照，不满足 `query_end>=16`） | 0.003 | 0.003 | 0.0% | 量化噪声 |
+| 1/4096/1/1/128/8（对照，`num_q_heads==num_kv_heads`） | 4.260 | 4.340 | +1.9% | −0.7% ~ +7.5% |
+
+- 正确性：`*Attention*` **127/127** 通过，测试零改动。现有 `CPUKernelAttentionSimd` 的 decode 对拍用例**不能区分两条路径**：合成 K 以 19 为周期，全局最大 score 在首块内即可达到，后续块不再抬高最大值，因此不触发重缩放；点积在二进分数输入下精确；两条路径使用同一 `expf`、同一升序累加与独立乘加。临时插桩确认该套件中 Flash Decode 命中 9 次仍逐字节一致，因此本轮的正确性依据是上一节的解析解用例与模型级对拍，而不是这套逐字节门禁。
+- **Accepted（本机算子级延迟）。** 符合资格的形状降幅一致且远超同组波动，两个对照组无变化。模型级 Decode logits 已由上一节「FlashDecode 移除逐 head 回放」覆盖：`ONLINE` 在 512 与 2048-token 上对默认两遍路径均满足 `2e-5 + 2e-4 * abs(ref)`，而 `SPLIT` 在 2048-token 第三步有 1 项超限（最大容差占用 104.98%）。本轮只接入 `RunFlashDecode<1>`，`RunFlashDecode<>` 保持单测与 benchmark 直接调用。

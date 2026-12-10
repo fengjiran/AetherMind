@@ -5,14 +5,19 @@ namespace aethermind::cpu::detail {
 
 Status RunAttentionF32Avx2(const AttentionA32KernelArgs& args,
                            const KVCacheReadBinding& read) noexcept {
+    constexpr int64_t kMinFlashPrefillRows = 32;
     if (args.seq_len >= kMinFlashPrefillRows && HasVectorWidth(args)) {
         return RunFlashAttentionF32Avx2(args, read);
     }
 
-    return RunAttentionF32TwoPassAvx2(args, read);
+    if (UseFlashDecode(args, read)) {
+        return RunFlashDecode<1>(args, read);
+    }
+
+    return RunAttentionTwoPassF32Avx2(args, read);
 }
 
-Status RunAttentionF32TwoPassAvx2(const AttentionA32KernelArgs& args,
+Status RunAttentionTwoPassF32Avx2(const AttentionA32KernelArgs& args,
                                   const KVCacheReadBinding& read) noexcept {
     if (!HasVectorWidth(args)) {
         return RunAttentionF32Reference(args, read);

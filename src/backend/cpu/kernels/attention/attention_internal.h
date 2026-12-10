@@ -96,7 +96,7 @@ Status RunAttentionKVBF16Avx2(const AttentionA32KernelArgs&, const KVCacheReadBi
 Status RunAttentionBF16Avx2(const AttentionA16KernelArgs&, const KVCacheReadBinding&) noexcept;
 
 // FP32 AVX2 fallback and direct two-pass baseline.
-Status RunAttentionF32TwoPassAvx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
+Status RunAttentionTwoPassF32Avx2(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 
 } // namespace aethermind::cpu::detail
 

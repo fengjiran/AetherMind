@@ -24,6 +24,7 @@ inline constexpr size_t kMaxDecodeSplits = 8;
 /// @brief Runs FP32 Flash Decode, with a two-pass fallback for ineligible calls.
 /// A split limit of one selects the online variant.
 /// The bounded stack scratch supports head dimensions from 8 through 512.
+/// Non-finite scores and values propagate through the online arithmetic without per-head replay.
 template<size_t MaxSplits = kMaxDecodeSplits>
 Status RunFlashDecode(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 

@@ -250,7 +250,7 @@ classDiagram
 
 #### 数据对齐与输入合同
 - `GemmArgs` 使用字节指针，不放宽 dtype、对齐或对象访问规则。
-- F32 AVX2/FMA 路径要求 K 非零、LHS K 步长为 1、RHS K 步长为 1、输出 N 步长为 1；RHS 的 N 步长可以非 1。
+- F32 AVX2/FMA 路径要求 K 非零、LHS K 步长为 1、输出 N 步长为 1；RHS 需 K 连续，或 N 连续且 `M>=4`、`K>=128`、`N>=64`，其余布局委托 scalar。
 - scalar 路径要求 LHS K 与输出 N 为单位 stride，并进一步要求 RHS 的 K 或 N 至少一个连续；两者都不连续时委托 reference。
 - W16/A16 的 16-bit 操作数按 byte 读取，可不对齐；任何被访问的 F32 地址仍须满足 `alignof(float)`。
 - packed-B 要求 artifact 按 64 字节对齐，且 `packed_nbytes`、`n_blocks`、slice offset 与布局公式精确一致。

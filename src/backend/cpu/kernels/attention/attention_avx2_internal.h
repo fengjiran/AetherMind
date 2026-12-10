@@ -151,12 +151,26 @@ HeadPair DotPair(const float* q0, const float* q1, const std::byte* key, size_t 
     return sum;
 }
 
-// --- Two-pass accumulation ---
+// --- Head output ---
 
 void ClearHead(float* output, size_t dims) noexcept {
     // Avoid a weak floating-point std::fill_n specialization in Debug.
     std::memset(output, 0, dims * sizeof(float));
 }
+
+void NormalizeAttentionHead(float* output, size_t head_dim, float denominator) noexcept {
+    const __m256 norm = _mm256_set1_ps(denominator);
+    size_t d = 0;
+    for (; d + 8 <= head_dim; d += 8) {
+        _mm256_storeu_ps(output + d, _mm256_div_ps(_mm256_loadu_ps(output + d), norm));
+    }
+
+    for (; d < head_dim; ++d) {
+        output[d] /= denominator;
+    }
+}
+
+// --- Two-pass accumulation ---
 
 template<KVElementFormat Format>
 void AccumulateHead(const float* query, float* output, size_t head_dim, float scale,
@@ -194,15 +208,7 @@ void AccumulateHead(const float* query, float* output, size_t head_dim, float sc
         }
     }
 
-    const __m256 norm = _mm256_set1_ps(denominator);
-    size_t d = 0;
-    for (; d + 8 <= head_dim; d += 8) {
-        _mm256_storeu_ps(output + d, _mm256_div_ps(_mm256_loadu_ps(output + d), norm));
-    }
-
-    for (; d < head_dim; ++d) {
-        output[d] /= denominator;
-    }
+    NormalizeAttentionHead(output, head_dim, denominator);
 }
 
 // ExtraKeyForSecondQuery is used only for consecutive Prefill rows. The

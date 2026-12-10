@@ -1,4 +1,5 @@
 #include "../common/approx_exp_avx2.h"
+#include "../dot_product/dot_product_internal.h"
 #include "../gemm/gemm_internal.h"
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "aethermind/base/check.h"
@@ -165,14 +166,20 @@ float UpdateOnlineSoftmaxState(float* scores, size_t kv_num,
 // Applies one block's weights to a row's in-place output accumulation. The
 // grouped tile path below keeps the same arithmetic but shares each V vector
 // across kFlashGroupRows entries.
-void AccumulateFlashAttentionBlockValues(const float* entry_scores, size_t count, float* out_row,
-                                         size_t head_dim, const std::byte* values, size_t token_stride,
-                                         size_t begin, float factor) noexcept {
+void AccumulateFlashAttentionOutputRow(const float* entry_scores,
+                                       size_t kv_num,
+                                       float* out_row,
+                                       size_t head_dim,
+                                       const std::byte* values,
+                                       size_t token_stride,
+                                       size_t kv_begin,
+                                       float factor) noexcept {
     size_t d = 0;
     for (; d + 8 <= head_dim; d += 8) {
         __m256 acc = _mm256_mul_ps(_mm256_loadu_ps(out_row + d), _mm256_set1_ps(factor));
-        for (size_t j = 0; j < count; ++j) {
-            const __m256 v = LoadEight<KVElementFormat::kF32>(values + (begin + j) * token_stride + d * sizeof(float));
+        for (size_t j = 0; j < kv_num; ++j) {
+            const __m256 v = LoadEight<KVElementFormat::kF32>(
+                    values + (kv_begin + j) * token_stride + d * sizeof(float));
             acc = _mm256_fmadd_ps(_mm256_set1_ps(entry_scores[j]), v, acc);
         }
         _mm256_storeu_ps(out_row + d, acc);
@@ -180,29 +187,35 @@ void AccumulateFlashAttentionBlockValues(const float* entry_scores, size_t count
 
     for (; d < head_dim; ++d) {
         float sum = out_row[d] * factor;
-        for (size_t j = 0; j < count; ++j) {
-            const float v = LoadScalar<KVElementFormat::kF32>(values + (begin + j) * token_stride + d * sizeof(float));
+        for (size_t j = 0; j < kv_num; ++j) {
+            const float v = LoadScalar<KVElementFormat::kF32>(
+                    values + (kv_begin + j) * token_stride + d * sizeof(float));
             sum = std::fma(entry_scores[j], v, sum);
         }
         out_row[d] = sum;
     }
 }
 
-// Runs a single entry through one block: scores, softmax update, then the
-// in-place output accumulation.
-void AccumulateFlashAttentionEntryBlock(FAEntry& entry, size_t head_dim,
-                                        float scale, const std::byte* keys, const std::byte* values,
-                                        size_t token_stride, size_t begin, size_t count,
-                                        float* entry_scores, bool use_approximate_exp) noexcept {
-    for (size_t j = 0; j < count; ++j) {
-        entry_scores[j] = Dot<KVElementFormat::kF32>(
-                                  entry.query,
-                                  keys + (begin + j) * token_stride, head_dim) *
-                          scale;
+// Runs one entry through its visible prefix of a block that crosses the
+// causal diagonal: scores, softmax update, then the in-place output
+// accumulation.
+void AccumulateFlashAttentionPrefixBlock(FAEntry& entry,
+                                         size_t head_dim,
+                                         float scale,
+                                         const std::byte* keys,
+                                         const std::byte* values,
+                                         size_t token_stride,
+                                         size_t kv_begin,
+                                         size_t kv_num,
+                                         float* entry_scores,
+                                         bool use_approx_exp) noexcept {
+    for (size_t j = 0; j < kv_num; ++j) {
+        const auto* key = reinterpret_cast<const float*>(keys + (kv_begin + j) * token_stride);
+        entry_scores[j] = DotProductF32Avx2(entry.query, key, head_dim) * scale;
     }
-    const float factor = UpdateOnlineSoftmaxState(entry_scores, count, entry, use_approximate_exp);
-    AccumulateFlashAttentionBlockValues(entry_scores, count, entry.output, head_dim,
-                                        values, token_stride, begin, factor);
+    float factor = UpdateOnlineSoftmaxState(entry_scores, kv_num, entry, use_approx_exp);
+    AccumulateFlashAttentionOutputRow(entry_scores, kv_num, entry.output, head_dim,
+                                      values, token_stride, kv_begin, factor);
 }
 
 void NormalizeFlashAttentionRow(float* out_row, size_t head_dim, float exp_sum) noexcept {
@@ -258,7 +271,7 @@ void ComputeBlockScores(const FAQueryTile& query,
 }
 
 // Updates kFlashGroupRows outputs for Chunks consecutive 8-wide output chunks.
-// One key iteration amortizes its V loads and weight broadcasts across all
+// One key iteration amortizes it's V loads and weight broadcasts across all
 // chunks; every output element keeps the same ascending-key FMA order, so the
 // chunk count changes scheduling only, not the arithmetic.
 template<size_t Chunks>
@@ -268,8 +281,8 @@ void AccumulateFlashAttentionOutputChunks(FAEntry (&entries)[kMaxFlashEntries],
                                           const float (&factor)[kMaxFlashEntries],
                                           const FAScores& scores,
                                           const std::byte* value_data,
-                                          size_t begin,
                                           size_t token_stride,
+                                          size_t kv_begin,
                                           size_t kv_num) noexcept {
     __m256 acc[kFlashGroupRows][Chunks];
     for (size_t g = 0; g < kFlashGroupRows; ++g) {
@@ -282,7 +295,7 @@ void AccumulateFlashAttentionOutputChunks(FAEntry (&entries)[kMaxFlashEntries],
     }
 
     for (size_t j = 0; j < kv_num; ++j) {
-        const std::byte* value = value_data + (begin + j) * token_stride + d * sizeof(float);
+        const std::byte* value = value_data + (kv_begin + j) * token_stride + d * sizeof(float);
         __m256 v[Chunks];
         for (size_t c = 0; c < Chunks; ++c) {
             v[c] = LoadEight<KVElementFormat::kF32>(value + c * 8 * sizeof(float));
@@ -303,17 +316,18 @@ void AccumulateFlashAttentionOutputChunks(FAEntry (&entries)[kMaxFlashEntries],
     }
 }
 
-// Compute all scores for this key block before updating softmax and reading V.
-void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
-                                   const FAQueryTile& query,
-                                   const std::byte* key_data,
-                                   const std::byte* value_data,
-                                   size_t token_stride,
-                                   size_t begin,
-                                   size_t kv_num,
-                                   FAScores& scores,
-                                   bool use_approx_exp) noexcept {
-    ComputeBlockScores(query, key_data + begin * token_stride,
+// One fully visible block for the whole tile: scores for every entry, then
+// softmax and the grouped output accumulation.
+void AccumulateFlashAttentionFullBlock(FAEntry (&entries)[kMaxFlashEntries],
+                                       const FAQueryTile& query,
+                                       const std::byte* key_data,
+                                       const std::byte* value_data,
+                                       size_t token_stride,
+                                       size_t kv_begin,
+                                       size_t kv_num,
+                                       FAScores& scores,
+                                       bool use_approx_exp) noexcept {
+    ComputeBlockScores(query, key_data + kv_begin * token_stride,
                        token_stride, kv_num, scores);
 
     float factor[kMaxFlashEntries];
@@ -322,32 +336,35 @@ void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
                                              entries[i], use_approx_exp);
     }
 
-    size_t group_begin = 0;
-    for (; group_begin + kFlashGroupRows <= query.entry_num; group_begin += kFlashGroupRows) {
+    size_t entry_begin = 0;
+    for (; entry_begin + kFlashGroupRows <= query.entry_num; entry_begin += kFlashGroupRows) {
         size_t d = 0;
         for (; d + 24 <= query.head_dim; d += 24) {
-            AccumulateFlashAttentionOutputChunks<3>(entries, group_begin, d, factor, scores,
-                                                    value_data, begin, token_stride, kv_num);
+            AccumulateFlashAttentionOutputChunks<3>(
+                    entries, entry_begin, d, factor, scores,
+                    value_data, token_stride, kv_begin, kv_num);
         }
 
         for (; d + 16 <= query.head_dim; d += 16) {
-            AccumulateFlashAttentionOutputChunks<2>(entries, group_begin, d, factor, scores,
-                                                    value_data, begin, token_stride, kv_num);
+            AccumulateFlashAttentionOutputChunks<2>(
+                    entries, entry_begin, d, factor, scores,
+                    value_data, token_stride, kv_begin, kv_num);
         }
 
         for (; d + 8 <= query.head_dim; d += 8) {
-            AccumulateFlashAttentionOutputChunks<1>(entries, group_begin, d, factor, scores,
-                                                    value_data, begin, token_stride, kv_num);
+            AccumulateFlashAttentionOutputChunks<1>(
+                    entries, entry_begin, d, factor, scores,
+                    value_data, token_stride, kv_begin, kv_num);
         }
 
         for (size_t g = 0; g < kFlashGroupRows; ++g) {
-            const size_t i = group_begin + g;
+            const size_t i = entry_begin + g;
             float* const out_row = entries[i].output;
             for (size_t t = d; t < query.head_dim; ++t) {
                 float sum = out_row[t] * factor[i];
                 for (size_t j = 0; j < kv_num; ++j) {
                     const float v = LoadScalar<KVElementFormat::kF32>(
-                            value_data + (begin + j) * token_stride + t * sizeof(float));
+                            value_data + (kv_begin + j) * token_stride + t * sizeof(float));
                     sum = std::fma(scores[i * kFlashKVBlockTokens + j], v, sum);
                 }
                 out_row[t] = sum;
@@ -355,10 +372,10 @@ void AccumulateFlashAttentionBlock(FAEntry (&entries)[kMaxFlashEntries],
         }
     }
 
-    for (size_t e = group_begin; e < query.entry_num; ++e) {
-        AccumulateFlashAttentionBlockValues(
-                scores + e * kFlashKVBlockTokens, kv_num, entries[e].output, query.head_dim,
-                value_data, token_stride, begin, factor[e]);
+    for (size_t i = entry_begin; i < query.entry_num; ++i) {
+        AccumulateFlashAttentionOutputRow(
+                scores + i * kFlashKVBlockTokens, kv_num, entries[i].output,
+                query.head_dim, value_data, token_stride, kv_begin, factor[i]);
     }
 }
 
@@ -376,8 +393,8 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
                                   bool use_approx_exp) noexcept {
     AM_DCHECK(entry_num >= 1 && entry_num <= kMaxFlashEntries);
     // Row-major entries: the first one has the smallest visibility end.
-    const size_t first_end = entries[0].end;
-    const size_t last_end = entries[entry_num - 1].end;
+    const size_t first_entry_end = entries[0].end;
+    const size_t last_entry_end = entries[entry_num - 1].end;
 
     alignas(32) std::array<float, kFlashQueryTileFloats> query_tile; // NOLINT
     bool contiguous = heads_per_row == entry_num || query_row_stride == heads_per_row * head_dim;
@@ -387,7 +404,7 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
                       .entry_num = entry_num,
                       .head_dim = head_dim,
                       .scale = scale};
-    if (!contiguous && first_end >= std::min(kFlashKVBlockTokens, last_end) &&
+    if (!contiguous && first_entry_end >= std::min(kFlashKVBlockTokens, last_entry_end) &&
         entry_num <= query_tile.size() / head_dim) {
         for (size_t i = 0; i < entry_num; ++i) {
             std::copy_n(entries[i].query, head_dim, query_tile.data() + i * head_dim);
@@ -402,25 +419,25 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
         ClearHead(entries[i].output, head_dim);
     }
 
-    for (size_t begin = 0; begin < last_end;) {
-        const size_t kv_num = std::min(kFlashKVBlockTokens, last_end - begin);
-        if (begin + kv_num <= first_end) {
-            AccumulateFlashAttentionBlock(
+    for (size_t kv_begin = 0; kv_begin < last_entry_end;) {
+        const size_t kv_num = std::min(kFlashKVBlockTokens, last_entry_end - kv_begin);
+        if (kv_begin + kv_num <= first_entry_end) {
+            AccumulateFlashAttentionFullBlock(
                     entries, query, keys, values,
-                    token_stride_bytes, begin, kv_num, scores, use_approx_exp);
+                    token_stride_bytes, kv_begin, kv_num, scores, use_approx_exp);
         } else {
             for (size_t i = 0; i < entry_num; ++i) {
-                const size_t end = entries[i].end;
-                if (end <= begin) {
+                const size_t kv_end = entries[i].end;
+                if (kv_end <= kv_begin) {
                     continue;
                 }
-                AccumulateFlashAttentionEntryBlock(
+                AccumulateFlashAttentionPrefixBlock(
                         entries[i], head_dim, scale, keys, values,
-                        token_stride_bytes, begin, std::min(kv_num, end - begin),
+                        token_stride_bytes, kv_begin, std::min(kv_num, kv_end - kv_begin),
                         scores, use_approx_exp);
             }
         }
-        begin += kv_num;
+        kv_begin += kv_num;
     }
 
     for (size_t i = 0; i < entry_num; ++i) {

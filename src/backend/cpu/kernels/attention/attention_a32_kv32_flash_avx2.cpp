@@ -456,27 +456,39 @@ void AccumulateDecodeSplit(const float* query,
     for (size_t begin = 0; begin < tokens;) {
         const size_t count = std::min(kDecodeBlockKeys, tokens - begin);
         float scores[Heads][kDecodeBlockKeys];
-        float maximum[Heads];
-        for (auto& value: maximum) {
-            value = kNegativeInfinity;
-        }
+        GemmArgs args{
+                .lhs = reinterpret_cast<const std::byte*>(query),
+                .rhs = keys + begin * stride,
+                .output = reinterpret_cast<std::byte*>(scores),
+                .m = static_cast<int64_t>(Heads),
+                .n = static_cast<int64_t>(count),
+                .k = static_cast<int64_t>(head_dim),
+                .lhs_m_stride = static_cast<int64_t>(head_dim),
+                .lhs_k_stride = 1,
+                .rhs_k_stride = 1,
+                .rhs_n_stride = static_cast<int64_t>(stride / sizeof(float)),
+                .output_m_stride = kDecodeBlockKeys,
+                .output_n_stride = 1,
+        };
+        RunGemmA32W32Avx2Fma(args);
 
-        for (size_t j = 0; j < count; ++j) {
-            const auto* key = keys + (begin + j) * stride;
-            if constexpr (Heads == 2) {
-                const auto dot = DotPair<KVElementFormat::kF32>(query, query + head_dim, key, head_dim);
-                scores[0][j] = dot.first * scale;
-                scores[1][j] = dot.second * scale;
-            } else {
-                scores[0][j] = Dot<KVElementFormat::kF32>(query, key, head_dim) * scale;
-            }
-            for (size_t h = 0; h < Heads; ++h) {
-                const float score = scores[h][j];
-                if (maximum[h] < score) {
-                    maximum[h] = score;
+        // The shared GEMM reduces with FMA and a horizontal sum, so these
+        // scores no longer follow the reference dot's ascending order. Scaling
+        // and the NaN-rejecting maximum keep their original per-key form.
+        float maximum[Heads];
+        for (size_t h = 0; h < Heads; ++h) {
+            float* const row = scores[h];
+            float row_max = kNegativeInfinity;
+            for (size_t j = 0; j < count; ++j) {
+                const float score = row[j] * scale;
+                row[j] = score;
+                if (row_max < score) {
+                    row_max = score;
                 }
             }
+            maximum[h] = row_max;
         }
+
         for (size_t h = 0; h < Heads; ++h) {
             auto& partial = partials[h];
             if (maximum[h] <= partial.maximum) {
@@ -491,6 +503,7 @@ void AccumulateDecodeSplit(const float* query,
             }
             partial.maximum = maximum[h];
         }
+
         for (size_t j = 0; j < count; ++j) {
             float weights[Heads];
             __m256 vector_weights[Heads];
@@ -545,11 +558,13 @@ void AccumulateFlashDecodeHeads(const float* query,
             ClearHead(next, head_dim);
             next += head_dim;
         }
-        AccumulateDecodeSplit(query, head_dim, scale, keys + begin * stride, values + begin * stride,
+        AccumulateDecodeSplit(query, head_dim, scale, keys + begin * stride,
+                              values + begin * stride,
                               stride, tokens, splits[count]);
         ++count;
         begin += tokens;
     }
+
     for (size_t h = 0; h < Heads; ++h) {
         auto* out = output + h * head_dim;
         float maximum = kNegativeInfinity;

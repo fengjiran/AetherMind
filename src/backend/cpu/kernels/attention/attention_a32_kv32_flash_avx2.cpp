@@ -438,10 +438,10 @@ constexpr size_t kMaxFlashDecodeHeadDim = 512;
 constexpr size_t kDecodeBlockKeys = 64;
 constexpr size_t kTargetDecodeSplitKeys = 256;
 
-struct DecodePartial {
+struct DecodeSplitState {
     float maximum = kNegativeInfinity;
-    float denominator = 0.0f;
-    float* numerator = nullptr;
+    float exp_sum = 0.0f;
+    float* output = nullptr;
 };
 
 template<size_t Heads>
@@ -450,15 +450,15 @@ void AccumulateDecodeSplit(const float* query,
                            float scale,
                            const std::byte* keys,
                            const std::byte* values,
-                           size_t stride,
+                           size_t token_stride_bytes,
                            size_t tokens,
-                           std::array<DecodePartial, Heads>& partials) noexcept {
+                           std::array<DecodeSplitState, Heads>& head_states) noexcept {
     for (size_t begin = 0; begin < tokens;) {
         const size_t count = std::min(kDecodeBlockKeys, tokens - begin);
         float scores[Heads][kDecodeBlockKeys];
         GemmArgs args{
                 .lhs = reinterpret_cast<const std::byte*>(query),
-                .rhs = keys + begin * stride,
+                .rhs = keys + begin * token_stride_bytes,
                 .output = reinterpret_cast<std::byte*>(scores),
                 .m = static_cast<int64_t>(Heads),
                 .n = static_cast<int64_t>(count),
@@ -466,7 +466,7 @@ void AccumulateDecodeSplit(const float* query,
                 .lhs_m_stride = static_cast<int64_t>(head_dim),
                 .lhs_k_stride = 1,
                 .rhs_k_stride = 1,
-                .rhs_n_stride = static_cast<int64_t>(stride / sizeof(float)),
+                .rhs_n_stride = static_cast<int64_t>(token_stride_bytes / sizeof(float)),
                 .output_m_stride = kDecodeBlockKeys,
                 .output_n_stride = 1,
         };
@@ -490,36 +490,37 @@ void AccumulateDecodeSplit(const float* query,
         }
 
         for (size_t h = 0; h < Heads; ++h) {
-            auto& partial = partials[h];
-            if (maximum[h] <= partial.maximum) {
+            auto& state = head_states[h];
+            if (maximum[h] <= state.maximum) {
                 continue;
             }
-            if (partial.denominator != 0.0F) {
-                const float factor = ::expf(partial.maximum - maximum[h]);
-                partial.denominator *= factor;
+
+            if (state.exp_sum != 0.0f) {
+                const float factor = ::expf(state.maximum - maximum[h]);
+                state.exp_sum *= factor;
                 for (size_t d = 0; d < head_dim; ++d) {
-                    partial.numerator[d] *= factor;
+                    state.output[d] *= factor;
                 }
             }
-            partial.maximum = maximum[h];
+            state.maximum = maximum[h];
         }
 
         for (size_t j = 0; j < count; ++j) {
             float weights[Heads];
             __m256 vector_weights[Heads];
             for (size_t h = 0; h < Heads; ++h) {
-                auto& partial = partials[h];
-                const float weight = ::expf(scores[h][j] - partial.maximum);
-                partial.denominator += weight;
+                auto& state = head_states[h];
+                const float weight = ::expf(scores[h][j] - state.maximum);
+                state.exp_sum += weight;
                 weights[h] = weight;
                 vector_weights[h] = _mm256_set1_ps(weight);
             }
-            const auto* value = values + (begin + j) * stride;
+            const auto* value = values + (begin + j) * token_stride_bytes;
             size_t d = 0;
             for (; d + 8 <= head_dim; d += 8) {
                 const __m256 v = LoadEight<KVElementFormat::kF32>(value + d * sizeof(float));
                 for (size_t h = 0; h < Heads; ++h) {
-                    auto* dst = partials[h].numerator + d;
+                    auto* dst = head_states[h].output + d;
                     const __m256 sum = _mm256_add_ps(_mm256_loadu_ps(dst), _mm256_mul_ps(vector_weights[h], v));
                     _mm256_storeu_ps(dst, sum);
                 }
@@ -527,7 +528,7 @@ void AccumulateDecodeSplit(const float* query,
             for (; d < head_dim; ++d) {
                 const float v = LoadScalar<KVElementFormat::kF32>(value + d * sizeof(float));
                 for (size_t h = 0; h < Heads; ++h) {
-                    partials[h].numerator[d] += weights[h] * v;
+                    head_states[h].output[d] += weights[h] * v;
                 }
             }
         }
@@ -542,9 +543,9 @@ void AccumulateFlashDecodeHeads(const float* query,
                                 float scale,
                                 const std::byte* keys,
                                 const std::byte* values,
-                                size_t stride,
+                                size_t token_stride_bytes,
                                 size_t key_end) noexcept {
-    std::array<std::array<DecodePartial, Heads>, MaxSplits> splits;
+    std::array<std::array<DecodeSplitState, Heads>, MaxSplits> splits;
     alignas(32) float scratch[MaxSplits * Heads * kMaxFlashDecodeHeadDim];
     float* next = scratch;
     size_t split_size = MaxSplits == 1
@@ -553,14 +554,14 @@ void AccumulateFlashDecodeHeads(const float* query,
     size_t count = 0;
     for (size_t begin = 0; begin < key_end;) {
         const size_t tokens = std::min(split_size, key_end - begin);
-        for (auto& partial: splits[count]) {
-            partial.numerator = next;
+        for (auto& state: splits[count]) {
+            state.output = next;
             ClearHead(next, head_dim);
             next += head_dim;
         }
-        AccumulateDecodeSplit(query, head_dim, scale, keys + begin * stride,
-                              values + begin * stride,
-                              stride, tokens, splits[count]);
+        AccumulateDecodeSplit(query, head_dim, scale, keys + begin * token_stride_bytes,
+                              values + begin * token_stride_bytes,
+                              token_stride_bytes, tokens, splits[count]);
         ++count;
         begin += tokens;
     }
@@ -576,18 +577,18 @@ void AccumulateFlashDecodeHeads(const float* query,
         float denominator = 0.0F;
         ClearHead(out, head_dim);
         for (size_t c = 0; c < count; ++c) {
-            const auto& partial = splits[c][h];
-            const float weight = ::expf(partial.maximum - maximum);
-            denominator += weight * partial.denominator;
+            const auto& state = splits[c][h];
+            const float weight = ::expf(state.maximum - maximum);
+            denominator += weight * state.exp_sum;
             const __m256 weights = _mm256_set1_ps(weight);
             size_t d = 0;
             for (; d + 8 <= head_dim; d += 8) {
                 const __m256 sum = _mm256_add_ps(_mm256_loadu_ps(out + d),
-                                                 _mm256_mul_ps(weights, _mm256_loadu_ps(partial.numerator + d)));
+                                                 _mm256_mul_ps(weights, _mm256_loadu_ps(state.output + d)));
                 _mm256_storeu_ps(out + d, sum);
             }
             for (; d < head_dim; ++d) {
-                out[d] += weight * partial.numerator[d];
+                out[d] += weight * state.output[d];
             }
         }
         for (size_t d = 0; d < head_dim; ++d) {

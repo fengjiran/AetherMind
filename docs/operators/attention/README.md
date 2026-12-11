@@ -48,6 +48,8 @@ KV 指针、read frontiers 和 query positions 只通过本次 `kv_read` binding
 
 FlashAttention Prefill 的块内 softmax 权重使用 [共享 AVX2/FMA 近似函数](../../../src/backend/cpu/kernels/common/approx_exp_avx2.h) 处理 `[-87, 0]` 内的有限差值。更小的差值和非有限值交给标量 `expf`，以保留渐进下溢、零权重与 NaN 传播。舍入模式非 round-to-nearest、启用 FTZ/DAZ 或浮点异常未全部屏蔽时，整次 Prefill 的权重使用标量 `expf`。块内 max 扫描与指数和沿 key 轴 lane 向量化，指数和每块做一次水平归约；该结合序与逐 token 升序不同，有限输出仍按冻结预算验收。块间重缩放因子与两遍路径继续使用标量 `expf`。
 
+Flash-Decoding 在分片内按 key 升序使用 FMA 累加加权 V，并按分片顺序使用 FMA 合并输出。向量和标量尾部都只舍入一次。有限输出与两遍 FP32 reference 按 `1e-5 + 1e-4 * abs(ref)` 对照。
+
 质量/误差门禁采用 FE_TONEAREST、F32 gradual underflow（x86 FTZ/DAZ 关闭）。Attention 不设置或恢复调用方浮点控制；`*`、`+`、`exp`、`/` 可以产生浮点异常 flags。cache widening 自身仍须满足 [FP16](../fp16_conversion/README.md) / [BF16](../bf16_conversion/README.md) 的转换环境合同。
 
 不新增 Q/K/V payload 预扫描，不 clamp overflow 或 NaN/Inf。特殊值按固定 F32 算术和 `std::exp` 传播，FlashAttention Prefill 按上段的向量 exp 传播并保持同一分类；含 +Inf 或全 -Inf score 可能产生 NaN softmax，不保证有限 output，不以零向量代替。分类回归覆盖 NaN/Inf、算术溢出和 `0 * Inf`，但不要求 Attention 算术 NaN payload 一致。有限值误差预算要求相应输入、中间 score/归约和输出有限。

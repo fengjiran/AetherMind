@@ -134,12 +134,11 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 
 ### 单线程实验实现
 
-注册入口 `RunAttentionF32Avx2` 对满足 `UseFlashDecode` 的调用分派到 `RunFlashDecode<1>`（`ONLINE`，单线程下只归约一个分片）；单测和 benchmark 仍可直接调用 `RunFlashDecode<1>`，或调用 `RunFlashDecode<>` 依次计算并合并多个分片（`SPLIT`）。入口沿用 GQA Decode 的约束，并要求 FP32 Q/KV/output、AVX2/FMA、连续 Q/output 列和至少 16 个可见 key。QK 点积、每个分片的加权 V 及输出归一化都使用实际 `head_dim`，允许非 8 倍数。片内每块 64 keys，`SPLIT` 以 256 keys 为目标片宽，并在更长历史里增大片宽以将分片数限制在 8 个。每次处理一个 query head 或一个同组 head 对。双 head 的分片分子缓冲最多占用 32 KiB 栈空间，支持 `8 <= head_dim <= 512`，超出范围时走两遍路径。
+注册入口 `RunAttentionF32Avx2` 对满足 `UseFlashDecode` 的调用分派到 `RunFlashDecode`，单测和 benchmark 也直接调用它。入口沿用 GQA Decode 的约束，并要求 FP32 Q/KV/output、AVX2/FMA、连续 Q/output 列和至少 16 个可见 key。QK 点积、每个分片的加权 V 及输出归一化都使用实际 `head_dim`，允许非 8 倍数。片内每块 64 keys，片宽取 `max(256, ceil(key_end / 8))`，最多 8 个互相独立的分片按各自的 log-sum-exp 统计合并。每次处理一个 query head 或一个同组 head 对。分片分子缓冲最多占用 32 KiB 栈空间，支持 `8 <= head_dim <= 512`，超出范围时走两遍路径。
 
 与 Prefill 采用相同的无回放策略。非有限 score 和 V 依照分片内的在线更新与分片归约传播。例如，一个分片的首块全为 `-Inf` 时，`exp(-Inf - (-Inf))` 产生 NaN，并传播到该 query head 的输出。极端相消的残差取决于 FP32 的块间重缩放和分片归约顺序。
 
-常规有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute`、`DecodeOnlineCompute`、`DecodeSplitCompute` 三个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行两遍 Decode。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
-
+常规有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute` 与 `DecodeSplitCompute` 两个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行生产分派（满足 `UseFlashDecode` 时走 Flash Decode）。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
 ### 实验顺序与启用条件
 
 | 实验 | 对照和待回答的问题 |

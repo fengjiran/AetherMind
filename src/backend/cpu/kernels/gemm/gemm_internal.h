@@ -165,7 +165,7 @@ Status RunGemmA32W32PackedBBlocked(const PackedGemmF32Args& args) noexcept;
 /// product for an odd row. Larger shapes use transient B packing and a
 /// blocked 6x16 microkernel. Eligible N-contiguous RHS shapes use direct
 /// vector loads along N. Other layouts delegate to the scalar driver.
-void RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept;
+void RunGemmA32W32Avx2(const GemmArgs& args) noexcept;
 #endif
 
 /// @brief Ascending-K reference with separate FP32 multiplication and addition.

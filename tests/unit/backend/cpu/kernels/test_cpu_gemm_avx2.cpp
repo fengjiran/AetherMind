@@ -36,7 +36,7 @@ bool CanExecuteAvx2Fma() {
 
 void ExpectAvx2NearReference(const cpu::detail::GemmArgs& candidate_args,
                              const cpu::detail::GemmArgs& reference_args) {
-    cpu::detail::RunGemmA32W32Avx2Fma(candidate_args);
+    cpu::detail::RunGemmA32W32Avx2(candidate_args);
     cpu::detail::RunGemmA32W32Reference(reference_args);
 
     const float scale_adjusted_absolute_tolerance =
@@ -401,7 +401,7 @@ TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
     for (int64_t i = 0; i < n * k; ++i) {
         rhs[i] = static_cast<float>(i % 53 - 26) / 37.0F;
     }
-    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),
@@ -503,7 +503,7 @@ TEST(CPUKernelGemmAvx2, AcceptsNullOutputForZeroColumns) {
                 .output_m_stride = 3,
                 .output_n_stride = 1,
         };
-        cpu::detail::RunGemmA32W32Avx2Fma(args);
+        cpu::detail::RunGemmA32W32Avx2(args);
     }
 }
 
@@ -514,7 +514,7 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
 
     std::array<float, 8> zero_output{};
     zero_output.fill(-7.0F);
-    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
             .output = reinterpret_cast<std::byte*>(zero_output.data()),
             .m = 1,
             .n = 3,
@@ -527,12 +527,12 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
         EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)]));
     }
 
-    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
             .m = 0,
             .n = 3,
             .k = 7,
     });
-    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
             .m = 1,
             .n = 0,
             .k = 7,
@@ -548,7 +548,7 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
             4.0F,
     };
     std::array<float, 2> output = {101.0F, -101.0F};
-    cpu::detail::RunGemmA32W32Avx2Fma(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
             .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
             .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
             .output = reinterpret_cast<std::byte*>(output.data()),

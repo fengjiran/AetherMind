@@ -239,7 +239,7 @@ void ComputeBlockScores(const FAQueryTile& query,
     for (size_t batch = 0, i = 0; i < query.entry_num; ++batch, i += query.entries_per_batch) {
         args.lhs = reinterpret_cast<const std::byte*>(query.data + batch * query.batch_stride);
         args.output = reinterpret_cast<std::byte*>(scores + i * kFlashKVBlockTokens);
-        RunGemmA32W32Avx2Fma(args);
+        RunGemmA32W32Avx2(args);
     }
 
     const __m256 scale_lanes = _mm256_set1_ps(query.scale);
@@ -470,7 +470,7 @@ void AccumulateDecodeSplit(const float* query,
                 .output_m_stride = kDecodeBlockKeys,
                 .output_n_stride = 1,
         };
-        RunGemmA32W32Avx2Fma(args);
+        RunGemmA32W32Avx2(args);
 
         // The shared GEMM reduces with FMA and a horizontal sum, so these
         // scores no longer follow the reference dot's ascending order. Scaling

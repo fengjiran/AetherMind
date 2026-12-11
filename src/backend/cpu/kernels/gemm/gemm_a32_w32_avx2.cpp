@@ -450,7 +450,7 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 // GCC's sibling call to the blocked driver regressed prepared Linear prefill.
 [[gnu::optimize("no-optimize-sibling-calls")]]
 #endif
-void RunGemmA32W32Avx2Fma(const GemmArgs& args) noexcept {
+void RunGemmA32W32Avx2(const GemmArgs& args) noexcept {
     const F32Avx2Plan plan = PlanF32Avx2(args);
     if (plan.rhs_contiguity == F32RhsContiguity::kKContiguous) {
         RunKContiguousPlanAvx2(args, plan);

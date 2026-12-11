@@ -141,7 +141,7 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
         tail.rhs = reinterpret_cast<const std::byte*>(
                 reinterpret_cast<const float*>(args.rhs) + n_full * args.rhs_n_stride);
         tail.output = reinterpret_cast<std::byte*>(output + n_full);
-        RunGemmA32W32Avx2Fma(tail);
+        RunGemmA32W32Avx2(tail);
     }
 
     if (m_full < args.m) {
@@ -151,7 +151,7 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
                 reinterpret_cast<const float*>(args.lhs) + m_full * args.lhs_m_stride);
         tail.output = reinterpret_cast<std::byte*>(
                 output + m_full * args.output_m_stride);
-        RunGemmA32W32Avx2Fma(tail);
+        RunGemmA32W32Avx2(tail);
     }
 #endif
 }

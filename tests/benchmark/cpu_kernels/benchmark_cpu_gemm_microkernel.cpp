@@ -188,7 +188,7 @@ void BM_GemmF32Avx2FmaKContiguous(benchmark::State& state) {
         return;
     }
     BenchmarkGemmF32(state, RhsLayout::kKContiguous,
-                     &cpu::detail::RunGemmA32W32Avx2Fma,
+                     &cpu::detail::RunGemmA32W32Avx2,
                      2.0e-4F);
 }
 
@@ -202,7 +202,7 @@ void BM_GemmF32Avx2FmaKContiguousPeak(benchmark::State& state) {
         return;
     }
     BenchmarkGemmF32(state, RhsLayout::kKContiguous,
-                     &cpu::detail::RunGemmA32W32Avx2Fma,
+                     &cpu::detail::RunGemmA32W32Avx2,
                      2.0e-4F);
 }
 

@@ -54,7 +54,7 @@ const char* Tile6EntryName(Tile6Entry entry) {
 
 void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
     const auto run = entry == Tile6Entry::kProduction
-                             ? &cpu::detail::RunGemmA32W32Avx2Fma
+                             ? &cpu::detail::RunGemmA32W32Avx2
                              : &cpu::detail::RunGemmA32W32Avx2FmaTile6DupA;
     run(args);
 }

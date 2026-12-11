@@ -3,7 +3,7 @@
 namespace aethermind::cpu::detail {
 
 Status RunLinearF32Avx2Fma(const LinearA32W32KernelArgs& args) noexcept {
-    RunGemmA32W32Avx2Fma(MakeLinearGemmArgs(args));
+    RunGemmA32W32Avx2(MakeLinearGemmArgs(args));
     return Status::Ok();
 }
 

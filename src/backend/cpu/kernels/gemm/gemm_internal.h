@@ -109,7 +109,7 @@ bool IsBf16NativeDotProductSafe(const std::byte* input,
 
 // Validation responsibilities:
 // - plain FP32 entries consume caller-validated GemmArgs and write the result
-//   directly; PlanF32Avx2 (gemm_a32_w32_policy.h) selects the execution path;
+//   directly; SelectF32Avx2RhsContiguity (gemm_a32_w32_policy.h) picks the layout entry;
 // - packed-B checked entries: validate PackedGemmF32Args (dimensions, n_blocks,
 //   byte size, artifact alignment) once before choosing a driver.
 
@@ -166,6 +166,21 @@ Status RunGemmA32W32PackedBBlocked(const PackedGemmF32Args& args) noexcept;
 /// blocked 6x16 microkernel. Eligible N-contiguous RHS shapes use direct
 /// vector loads along N. Other layouts delegate to the scalar driver.
 void RunGemmA32W32Avx2(const GemmArgs& args) noexcept;
+
+/// @brief Runs the K-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
+///
+/// Requires positive M, N and K and unit lhs K, rhs K and output N strides;
+/// the caller guarantees validated storage and AVX2/FMA availability. The
+/// entry selects the K-contiguous strategy from the actual extents and covers
+/// every M and N tail itself.
+void RunGemmA32W32KContiguousAvx2(const GemmArgs& args) noexcept;
+
+/// @brief Runs the N-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
+///
+/// Requires positive M, N and K and unit lhs K, rhs N and output N strides.
+/// The 16-column aligned core runs in the N-contiguous driver and the
+/// remaining N columns are completed by the scalar driver.
+void RunGemmA32W32NContiguousAvx2(const GemmArgs& args) noexcept;
 #endif
 
 /// @brief Ascending-K reference with separate FP32 multiplication and addition.

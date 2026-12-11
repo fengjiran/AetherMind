@@ -49,12 +49,11 @@ enum class F32Avx2Strategy {
     kPackedPanelTile6x16
 };
 
-/// @brief Pure dispatch decision for RunGemmA32W32Avx2.
+/// @brief Pure K-contiguous strategy decision and its covered rectangle.
 ///
 /// `m_full`/`n_full` describe the rectangle covered by the selected driver;
 /// the caller owns the remaining N and M tails.
 struct F32Avx2Plan {
-    F32RhsContiguity rhs_contiguity = F32RhsContiguity::kUnsupported;
     F32Avx2Strategy strategy = F32Avx2Strategy::kNone;
     int64_t m_full = 0;
     int64_t n_full = 0;
@@ -63,7 +62,7 @@ struct F32Avx2Plan {
 /// @brief Builds a full-extent K-contiguous row-pair plan.
 constexpr F32Avx2Plan MakeF32Avx2RowPairPlan(const GemmArgs& args,
                                              F32Avx2Strategy strategy) noexcept {
-    return {F32RhsContiguity::kKContiguous, strategy, args.m, args.n};
+    return {strategy, args.m, args.n};
 }
 
 /// @brief Builds the K-contiguous packed-panel plan and its aligned core extents.
@@ -73,8 +72,7 @@ constexpr F32Avx2Plan MakeF32Avx2PackedPanelPlan(const GemmArgs& args) noexcept 
     const bool fold_odd_row = args.m % 2 != 0 &&
                               args.k >= kBlockedOddRowMinK &&
                               args.n >= kBlockedOddRowMinN;
-    return {F32RhsContiguity::kKContiguous,
-            F32Avx2Strategy::kPackedPanelTile6x16,
+    return {F32Avx2Strategy::kPackedPanelTile6x16,
             fold_odd_row ? args.m : args.m - args.m % 2,
             args.n - args.n % kF32Avx2NR};
 }
@@ -102,24 +100,34 @@ constexpr bool CanUseF32NContiguousAvx2(int64_t m, int64_t k, int64_t n) noexcep
     return m >= 4 && k >= 128 && n >= 64;
 }
 
-/// @brief Selects the AVX2 RHS contiguity and blocking strategy for pre-validated args.
-constexpr F32Avx2Plan PlanF32Avx2(const GemmArgs& args) noexcept {
+/// @brief Columns the N-contiguous driver covers before the scalar tail.
+///
+/// The 16-column core alignment is an execution property of that driver; the
+/// benefit gate stays in CanUseF32NContiguousAvx2.
+constexpr int64_t AlignedF32NContiguousColumnsAvx2(const GemmArgs& args) noexcept {
+    return args.n - args.n % kF32Avx2NR;
+}
+
+/// @brief Selects the RHS contiguity an AVX2 GEMM can use for pre-validated args.
+///
+/// Empty extents and non-unit lhs K / output N strides are rejected first,
+/// K-contiguous RHS wins over N-contiguous RHS, and the N-contiguous driver
+/// still has to clear its amortization threshold. Callers own the scalar or
+/// reference fallback for `kUnsupported`.
+constexpr F32RhsContiguity SelectF32Avx2RhsContiguity(const GemmArgs& args) noexcept {
     if (args.m <= 0 || args.n <= 0 || args.k <= 0 ||
         args.lhs_k_stride != 1 || args.output_n_stride != 1) {
-        return {};
+        return F32RhsContiguity::kUnsupported;
     }
 
     if (args.rhs_k_stride == 1) {
-        return PlanF32KContiguousAvx2(args);
+        return F32RhsContiguity::kKContiguous;
     }
 
     if (args.rhs_n_stride == 1 && CanUseF32NContiguousAvx2(args.m, args.k, args.n)) {
-        return {F32RhsContiguity::kNContiguous,
-                F32Avx2Strategy::kNone,
-                args.m,
-                args.n - args.n % kF32Avx2NR};
+        return F32RhsContiguity::kNContiguous;
     }
-    return {};
+    return F32RhsContiguity::kUnsupported;
 }
 
 enum class PackedBStrategy {

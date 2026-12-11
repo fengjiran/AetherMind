@@ -131,9 +131,9 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
     }
     RunBlockedTile6DupADriverAvx2(args, m_full, n_full);
 
-    // Tails reuse the production entry. With rhs_k_stride==1 and these tail
-    // extents the plan selects row-pair coverage, matching the former private
-    // row-pair tail driver.
+    // Tails reuse the production K-contiguous entry, which mirrors the layout
+    // the unified entry selects for these extents. The guard above already
+    // requires positive extents and the unit strides that entry needs.
     if (n_full < args.n) {
         GemmArgs tail = args;
         tail.m = m_full;
@@ -141,7 +141,7 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
         tail.rhs = reinterpret_cast<const std::byte*>(
                 reinterpret_cast<const float*>(args.rhs) + n_full * args.rhs_n_stride);
         tail.output = reinterpret_cast<std::byte*>(output + n_full);
-        RunGemmA32W32Avx2(tail);
+        RunGemmA32W32KContiguousAvx2(tail);
     }
 
     if (m_full < args.m) {
@@ -151,7 +151,7 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
                 reinterpret_cast<const float*>(args.lhs) + m_full * args.lhs_m_stride);
         tail.output = reinterpret_cast<std::byte*>(
                 output + m_full * args.output_m_stride);
-        RunGemmA32W32Avx2(tail);
+        RunGemmA32W32KContiguousAvx2(tail);
     }
 #endif
 }

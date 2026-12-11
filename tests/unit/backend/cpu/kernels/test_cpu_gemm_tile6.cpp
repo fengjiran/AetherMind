@@ -1,4 +1,5 @@
 #include "aethermind/backend/cpu/cpu_info.h"
+#include "backend/cpu/kernels/gemm/gemm_a32_w32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "gemm_avx2_candidate_entries.h"
 
@@ -53,10 +54,24 @@ const char* Tile6EntryName(Tile6Entry entry) {
 }
 
 void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
-    const auto run = entry == Tile6Entry::kProduction
-                             ? &cpu::detail::RunGemmA32W32Avx2
-                             : &cpu::detail::RunGemmA32W32Avx2FmaTile6DupA;
-    run(args);
+    if (entry == Tile6Entry::kDupA) {
+        cpu::detail::RunGemmA32W32Avx2FmaTile6DupA(args);
+        return;
+    }
+
+    // The production side mirrors the registered callers: pick the layout entry
+    // from the shared selector so the comparison stays like for like.
+    switch (cpu::detail::SelectF32Avx2RhsContiguity(args)) {
+        case cpu::detail::F32RhsContiguity::kKContiguous:
+            cpu::detail::RunGemmA32W32KContiguousAvx2(args);
+            return;
+        case cpu::detail::F32RhsContiguity::kNContiguous:
+            cpu::detail::RunGemmA32W32NContiguousAvx2(args);
+            return;
+        case cpu::detail::F32RhsContiguity::kUnsupported:
+            break;
+    }
+    cpu::detail::RunGemmA32W32Scalar(args);
 }
 
 void ExpectTile6NearReference(Tile6Entry entry,

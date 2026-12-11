@@ -7,7 +7,7 @@
 ///   L3 drivers: panel/rectangle loops over pre-described extents; never call
 ///      scalar or reference fallbacks.
 ///   L2 primitives: single-tile intrinsics; no Status, allocation or fallback.
-///   L1 policy: F32Avx2Plan / PlanF32Avx2 in gemm_a32_w32_policy.h.
+///   L1 policy: F32Avx2Plan / SelectF32Avx2RhsContiguity in gemm_a32_w32_policy.h.
 ///   L0 contract: GemmArgs in gemm_internal.h.
 /// The DupA measurement candidate lives in
 /// tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp.
@@ -448,21 +448,41 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 #if defined(__GNUC__) && !defined(__clang__)
 // GCC's sibling call to the blocked driver regressed prepared Linear prefill.
-[[gnu::optimize("no-optimize-sibling-calls")]]
+#define AM_GEMM_AVX2_KEEP_CALL_BOUNDARY [[gnu::optimize("no-optimize-sibling-calls")]]
+#else
+#define AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 #endif
-void RunGemmA32W32Avx2(const GemmArgs& args) noexcept {
-    const F32Avx2Plan plan = PlanF32Avx2(args);
-    if (plan.rhs_contiguity == F32RhsContiguity::kKContiguous) {
-        RunKContiguousPlanAvx2(args, plan);
-        return;
-    }
 
-    if (plan.rhs_contiguity == F32RhsContiguity::kNContiguous) {
-        RunNContiguousPlanAvx2(args, plan.n_full);
-        return;
+AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
+void RunGemmA32W32KContiguousAvx2(const GemmArgs& args) noexcept {
+    AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
+    AM_DCHECK(args.lhs_k_stride == 1 && args.rhs_k_stride == 1 && args.output_n_stride == 1);
+    RunKContiguousPlanAvx2(args, PlanF32KContiguousAvx2(args));
+}
+
+AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
+void RunGemmA32W32NContiguousAvx2(const GemmArgs& args) noexcept {
+    AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
+    AM_DCHECK(args.lhs_k_stride == 1 && args.rhs_n_stride == 1 && args.output_n_stride == 1);
+    RunNContiguousPlanAvx2(args, AlignedF32NContiguousColumnsAvx2(args));
+}
+
+AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
+void RunGemmA32W32Avx2(const GemmArgs& args) noexcept {
+    switch (SelectF32Avx2RhsContiguity(args)) {
+        case F32RhsContiguity::kKContiguous:
+            RunGemmA32W32KContiguousAvx2(args);
+            return;
+        case F32RhsContiguity::kNContiguous:
+            RunGemmA32W32NContiguousAvx2(args);
+            return;
+        case F32RhsContiguity::kUnsupported:
+            break;
     }
     RunGemmA32W32Scalar(args);
 }
+
+#undef AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 #endif
 
 } // namespace aethermind::cpu::detail

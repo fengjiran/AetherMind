@@ -49,7 +49,7 @@ enum class F32Avx2Strategy {
     kPackedPanelTile6x16
 };
 
-/// @brief Pure dispatch decision for RunGemmA32W32Avx2Fma.
+/// @brief Pure dispatch decision for RunGemmA32W32Avx2.
 ///
 /// `m_full`/`n_full` describe the rectangle covered by the selected driver;
 /// the caller owns the remaining N and M tails.

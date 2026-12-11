@@ -2,7 +2,7 @@
 /// @brief F32 (A32W32) AVX2 GEMM entry, blocking drivers and tile primitives.
 ///
 /// Layer map (dependencies point downward only):
-///   L4 entry/orchestration: RunGemmA32W32Avx2Fma; owns the dispatch plan,
+///   L4 entry/orchestration: RunGemmA32W32Avx2; owns the dispatch plan,
 ///      tail coverage and scalar delegation.
 ///   L3 drivers: panel/rectangle loops over pre-described extents; never call
 ///      scalar or reference fallbacks.

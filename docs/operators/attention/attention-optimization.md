@@ -139,6 +139,35 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 与 Prefill 采用相同的无回放策略。非有限 score 和 V 依照分片内的在线更新与分片归约传播。例如，一个分片的首块全为 `-Inf` 时，`exp(-Inf - (-Inf))` 产生 NaN，并传播到该 query head 的输出。极端相消的残差取决于 FP32 的块间重缩放和分片归约顺序。
 
 常规有限输出与独立 FP32 reference 使用 `1e-5 + 1e-4 * abs(ref)`，模型 Decode logits 使用 `2e-5 + 2e-4 * abs(ref)`，另核对逐步输入、生成 token 和 KV 水位。`DecodeTwoPassCompute` 与 `DecodeSplitCompute` 两个直接基准使用相同的 64、65 和 128 维 Decode 形状。`BenchmarkAttention/F32` 通过已注册入口执行生产分派（满足 `UseFlashDecode` 时走 Flash Decode）。[AVX2 实验计算](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp) · [模型数值预算](../../../tests/fixtures/inference_numerical/README.md)
+
+### 分片工作区与运行期分片数（方案，未实现）
+
+当前实现的分片分子缓冲是 `AccumulateFlashDecodeHeads` 栈上的固定数组（8 片 × Heads × `kMaxFlashDecodeHeadDim` 个 FP32，上界 32 KiB），分片数固定为 8。分片之间已经互相独立，线程化时只需把分片循环换成并行调度；但若要让分片数跟随线程数或上下文长度在运行期决定，就需要把分子缓冲从栈帧移到 plan 预留的 workspace。
+
+**现有基础设施**。`WorkspaceRequirement`（`bytes` / `alignment` / `lifetime` / `reusable`）由预备好的 kernel 声明，`PlanWorkspaceRequirements` 填 `offset`，执行期 `WorkspaceArena::Bind` 产出 `WorkspaceBinding`，经 `KernelContext.workspace_binding` 传入 kernel；会话按 `max(prefill, decode)` 预留并校验 `workspace_limit_bytes()`。[workspace 类型](../../../include/aethermind/base/workspace_types.h) · [KernelContext](../../../include/aethermind/backend/kernel_context.h) · [plan 构建](../../../src/execution/execution_plan_builder.cpp)
+
+**具体改动**。
+
+- 描述符声明需求：`bytes = 8 × 2 × head_dim × sizeof(float)`（8 是分片数上限，2 是成对 head 的上界；`head_dim` 在 `PrepareKernel` 时已知，字节数是预备期常量），`alignment = 64`，`lifetime = kPerToken`，`reusable = true`。
+- `RunFlashDecode` 增加 workspace 参数（或读 `KernelContext.workspace_binding`），用切片替换栈数组；`split_states` 每片只有 `{maximum, exp_sum, output}`，可继续留在栈上。
+- 分片数运行期化：容量由 `workspace.size() / (Heads × head_dim × sizeof(float))` 推导，实际片数 N 在执行期决定（未来等于线程数），`split_size = max(256, ceil(key_end / N))`，N 不超过容量。
+- 直接调用点（单测与 benchmark）自行传入缓冲；生产分派经 `KernelContext` 取 binding。
+
+**收益与代价**。
+
+- 收益：去掉每次调用 32 KiB 固定栈帧及其 `__chkstk` 探测，分片数可运行期决定，无需模板或重新实例化；kernel 内仍零分配（分配发生在 planner）。
+- 代价：新增「容量不超过预备字节数」的校验（越界须显式失败）；decode plan 的 `total_workspace_bytes()` 增加至多 32 KiB 并计入请求资源账本；直接调用点需要改造。
+
+**迁移步骤**。
+
+1. 描述符声明 `workspace_requirement`（`kPerToken`）。
+2. `RunFlashDecode` 接受 workspace，内部按 `size` 推导容量；保留不满足资格时回退两遍的分支。
+3. 单测补一条断言预备的字节数与对齐；直接调用点传缓冲。
+4. 校验 plan 层 `total_workspace_bytes()` 与 `workspace_limit_bytes()` 的关系。
+5. 保留 kernel 内 malloc 计数为零的断言。
+
+**触发时机**：线程方案落地（分片数需跟随线程数）或固定 32 KiB 栈帧成为约束时实施。在此之前，固定 8 片的栈实现已可直接并行化（至多 8 个 worker，合并留在调用线程）。
+
 ### 实验顺序与启用条件
 
 | 实验 | 对照和待回答的问题 |

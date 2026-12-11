@@ -76,7 +76,7 @@ for each nonempty visible KV block in token order:
 output[:] = u[:] / l
 ```
 
-全可见块使用共享 `RunGemmA32W32Avx2Fma` 先为整个 tile 生成 score，再求各条目的块内最大值并读取 V。GEMM 的列数为实际可见 key 数，score 缓冲仍以 64 个 key 为行步长。连续的 Q 条目直接作为一个矩阵，跨 token 存在步长间隔的 Q tile 在可放入 32 KiB 栈缓冲时打包一次。超过容量时按 token 内连续的 head 组分批调用同一个 GEMM。K 按实际 token stride 提供转置视图，Attention 在 softmax 前缩放有效分数。块内最大值、向量 exp 和指数和沿 key 轴向量化，数值由下述固定容差预算验收。
+全可见块使用共享 `RunGemmA32W32Avx2` 先为整个 tile 生成 score，再求各条目的块内最大值并读取 V。GEMM 的列数为实际可见 key 数，score 缓冲仍以 64 个 key 为行步长。连续的 Q 条目直接作为一个矩阵，跨 token 存在步长间隔的 Q tile 在可放入 32 KiB 栈缓冲时打包一次。超过容量时按 token 内连续的 head 组分批调用同一个 GEMM。K 按实际 token stride 提供转置视图，Attention 在 softmax 前缩放有效分数。块内最大值、向量 exp 和指数和沿 key 轴向量化，数值由下述固定容差预算验收。
 
 ### 接入位置与 KV 边界
 

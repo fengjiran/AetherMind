@@ -118,7 +118,7 @@ GEMM driver
 
 ### 4.1 Backend-internal contracts
 
-当前调用参数为非模板 `GemmArgs`：A/B 使用 `const std::byte*`，output 使用 `std::byte*`，M/N/K 与六个元素 stride 保持原合同。`RunGemmA32W32Reference` / `RunGemmA32W32Scalar` / `RunGemmA32W32Avx2Fma` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
+当前调用参数为非模板 `GemmArgs`：A/B 使用 `const std::byte*`，output 使用 `std::byte*`，M/N/K 与六个元素 stride 保持原合同。`RunGemmA32W32Reference` / `RunGemmA32W32Scalar` / `RunGemmA32W32Avx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
 
 CPU-03 的 F32 Linear 已使用 `LinearA32W32PreparedArgs { linear, driver }`：params builder 复用原有 layout/alias 验证，在 cold path 冻结 scalar、AVX2 或原 reference；小 K/无 SIMD 主体、空输出与不适合 optimized 的合法布局直接保留 reference 短路径。原始 Linear 参数继续表达端口语义，非 reference driver 在内部映射到同一 `GemmArgs`。不新增与 `GemmArgs` 同义的 `GemmProblemF32`，也不引入全局 planner/autotuner。W16 的明确 F16/BF16 entry 与数值 fallback 见 [Linear 方案](../linear/linear-optimization.md)。
 

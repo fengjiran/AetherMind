@@ -228,7 +228,7 @@ classDiagram
 
     class RunGemmA32W32Reference
     class RunGemmA32W32Scalar
-    class RunGemmA32W32Avx2Fma
+    class RunGemmA32W32Avx2
     class RunGemmA32W32PackedB
     class PackGemmBPanelAvx2
     class ComputeF32RowPairAvx2
@@ -236,7 +236,7 @@ classDiagram
 
     RunGemmA32W32Reference --> GemmArgs : "消费"
     RunGemmA32W32Scalar --> GemmArgs : "消费"
-    RunGemmA32W32Avx2Fma --> GemmArgs : "消费"
+    RunGemmA32W32Avx2 --> GemmArgs : "消费"
     RunGemmA32W32PackedB --> PackedGemmF32Args : "消费"
     RunBlockedTile6DriverAvx2 --> GemmArgs : "消费"
     PackGemmBPanelAvx2 --> GemmArgs : "生成 B panel"

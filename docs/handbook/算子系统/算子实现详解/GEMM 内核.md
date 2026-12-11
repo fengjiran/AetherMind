@@ -63,7 +63,7 @@ output[m, n] = sum(k = 0..K-1) lhs[m, k] * rhs[k, n]
 
 | 家族 | 入口 | 权重/操作数布局 | 累加与输出 | 主要消费者 |
 |---|---|---|---|---|
-| F32 × F32 | `RunGemmA32W32Avx2Fma`、`RunGemmA32W32Scalar` | plain/identity `[N, K]` 行主序 | F32 累加、F32 输出 | Linear、QKV、GateUp |
+| F32 × F32 | `RunGemmA32W32Avx2`、`RunGemmA32W32Scalar` | plain/identity `[N, K]` 行主序 | F32 累加、F32 输出 | Linear、QKV、GateUp |
 | F32 × packed B | `RunGemmA32W32PackedB` | `[K-panel][N-block][K-row][N-lane]` | F32 累加、F32 输出 | packed candidate 消费者 |
 | F32 × W16 | `TryRunGemmA32WBf16Avx2Fma`、`TryRunGemmA32WF16Avx2Fma` | F16/BF16 `[N, K]` 行主序 | F32 累加、F32 输出 | Linear、LM head、QKV、GateUp |
 | A16 × W16 | `RunGemmA16W16Avx2Fma`、AVX-512 BF16/FP16 | F16/BF16 同型 | F32 累加、同型或 F32 输出 | 同型 A16 Linear |
@@ -98,7 +98,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `gemm_af16_wf16_avx512fp16.cpp` | AVX-512 FP16 widening + F32 FMA | FP16 乘积在 F32 中精确，无额外域检查 |
 | `linear_gemm_internal.h` | Linear 参数到 `GemmArgs` 的逻辑权重转置适配 | `MakeLinearGemmArgs` 只做字段映射，不做形状分类 |
 | `linear_a32_w32_scalar.cpp` | F32 scalar wrapper，调用 `RunGemmA32W32Scalar` | 不复制 GEMM 逻辑 |
-| `linear_a32_w32_avx2.cpp` | F32 AVX2/FMA wrapper，调用 `RunGemmA32W32Avx2Fma` | ISA 隔离在独立翻译单元 |
+| `linear_a32_w32_avx2.cpp` | F32 AVX2/FMA wrapper，调用 `RunGemmA32W32Avx2` | ISA 隔离在独立翻译单元 |
 | `linear_a32_optimized.cpp` | W16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 | `tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp` | DupA 候选 pack/tile/driver/入口 | 仅编译进单测/benchmark，不进入 AetherMind |
@@ -115,7 +115,7 @@ graph TB
 
     subgraph "GEMM 入口"
         Scalar["RunGemmA32W32Scalar"]
-        Avx2["RunGemmA32W32Avx2Fma"]
+        Avx2["RunGemmA32W32Avx2"]
         PackedB["RunGemmA32W32PackedB"]
         W16["TryRunGemmA32WBf16Avx2Fma<br/>TryRunGemmA32WF16Avx2Fma"]
         A16["RunGemmA16W16*"]
@@ -232,12 +232,12 @@ packed-B 参数在 `GemmArgs` 之上增加 artifact 描述：
 |---|---|---|
 | `RunGemmA32W32Reference` | 任意 reference-legal stride | 无 fallback；自身是 oracle |
 | `RunGemmA32W32Scalar` | `k > 0`、`lhs_k_stride == 1`、`output_n_stride == 1`，且 RHS K 或 N 连续 | 委托 reference |
-| `RunGemmA32W32Avx2Fma` | `m/n/k > 0`、`lhs_k_stride == 1`、`output_n_stride == 1`；RHS K 连续，或 RHS N 连续且 `M>=4/K>=128/N>=64` | 委托 scalar |
+| `RunGemmA32W32Avx2` | `m/n/k > 0`、`lhs_k_stride == 1`、`output_n_stride == 1`；RHS K 连续，或 RHS N 连续且 `M>=4/K>=128/N>=64` | 委托 scalar |
 | `RunGemmA32W32PackedB` | artifact 校验通过；`M>=9` 且 slice 对齐时走 blocked | 降级 scan；scan 再降级 reference |
 | `TryRunGemmA32WBf16Avx2Fma` | `k > 0`、`lhs_k_stride == 1`、`rhs_k_stride == 1`、`output_n_stride == 1` | 返回 false，调用方调用 W16 reference |
 | `RunGemmA16W16Avx2Fma` | 两个操作数 `k_stride == 1`；blocked 另需 `M>8`、`K>=8`、`N>=16`、`output_n_stride == 1` | 委托 A16 reference |
 
-注意：`RunGemmA32W32Avx2Fma` 自己不做 CPU 能力检测；descriptor 的 `cpu_requirements` 和 `CpuCapabilities` 已在 resolve 阶段保证 AVX2/FMA 可用。
+注意：`RunGemmA32W32Avx2` 自己不做 CPU 能力检测；descriptor 的 `cpu_requirements` 和 `CpuCapabilities` 已在 resolve 阶段保证 AVX2/FMA 可用。
 
 普通 FP32 的 Reference、Scalar 与 AVX2 入口均为 `void noexcept`：它们消费调用方已校验的 `GemmArgs` 并直接写 output，没有运行期失败分支。packed-B checked 入口仍返回 `Status`，并在选择 scan/blocked 消费者前统一校验 artifact。GCC 下 AVX2 入口保留普通调用边界，避免 sibling-call lowering 退化 prepared Linear Prefill。
 
@@ -338,7 +338,7 @@ identity optimized 的优先级高于 bpanel candidate，所以默认生产路�
 
 ```mermaid
 flowchart TD
-    Enter(["RunGemmA32W32Avx2Fma"]) --> Base{"m/n/k>0、lhs_k_stride==1、<br/>output_n_stride==1？"}
+    Enter(["RunGemmA32W32Avx2"]) --> Base{"m/n/k>0、lhs_k_stride==1、<br/>output_n_stride==1？"}
     Base -->|否| Scalar["RunGemmA32W32Scalar"]
     Base -->|是| RhsK{"rhs_k_stride == 1？"}
     RhsK -->|是| KGroup{"3≤M≤9、K≥128、N>16？"}
@@ -547,7 +547,7 @@ N 尾和 M 尾的语义：
 - 若同时有 N 尾和 M 尾，先对 `m_full` 行做 row pair，再由 `RunKContiguousRowPairAvx2` 的单行余行路径调用 `ComputeF32RowAvx2`，互不重叠。
 - M=9 是否进入本路径取决于 K/N：`K>=128 && N>16` 时走 16 列 row-pair，不进入 blocked。
 
-直接 A 的测量使用生产入口 `RunGemmA32W32Avx2Fma`。要测 blocked，可选 `M=16/64, K=N=4096`。`RunGemmA32W32Avx2FmaTile6DupA` 是独立的 A 广播面板候选，实现在 `tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp`，供测试和 benchmark 使用。
+直接 A 的测量使用生产入口 `RunGemmA32W32Avx2`。要测 blocked，可选 `M=16/64, K=N=4096`。`RunGemmA32W32Avx2FmaTile6DupA` 是独立的 A 广播面板候选，实现在 `tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp`，供测试和 benchmark 使用。
 
 **章节来源**
 - [gemm_a32_w32_avx2.cpp:43-315](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L43-L315)
@@ -557,7 +557,7 @@ N 尾和 M 尾的语义：
 
 ### F32 AVX2 N 连续 direct
 
-当 RHS 是 `[K, N]` 行主序（`rhs_n_stride == 1`，`rhs_k_stride` 可大于 1），且 `M>=4、K>=128、N>=64` 时，`RunGemmA32W32Avx2Fma` 走 `RunNContiguousPlanAvx2`：核心 `RunNContiguousDriverAvx2` 只覆盖 16 列对齐区，入口负责 N 尾。
+当 RHS 是 `[K, N]` 行主序（`rhs_n_stride == 1`，`rhs_k_stride` 可大于 1），且 `M>=4、K>=128、N>=64` 时，`RunGemmA32W32Avx2` 走 `RunNContiguousPlanAvx2`：核心 `RunNContiguousDriverAvx2` 只覆盖 16 列对齐区，入口负责 N 尾。
 
 - N 方向按 16 列切块；每个 K panel 深度 128。
 - 每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 4/2/1 行累加。

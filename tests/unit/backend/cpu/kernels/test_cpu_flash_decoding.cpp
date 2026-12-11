@@ -160,7 +160,7 @@ void CompareDecode(DecodeInputs& data, bool expect_flash = true) {
     EXPECT_EQ(cpu::detail::UseFlashDecode(args, data.read), expect_flash);
     ASSERT_TRUE(cpu::detail::RunAttentionF32Reference(args, data.read).ok());
     args.output = output.data();
-    for (const auto run: {cpu::detail::RunFlashDecode<1>, cpu::detail::RunFlashDecode<>}) {
+    for (const auto run: {cpu::detail::RunFlashDecode}) {
         std::fill(output.begin(), output.end(), kUnwritten);
         const bool interpose = test::MallocInterposerAvailable();
         if (interpose) {
@@ -231,7 +231,7 @@ TEST_F(CPUFlashDecodingAvx2, SplitReductionRetainsResidualAfterLargeCancellation
     // Uniform weights leave 1024 small values after the opposite halves cancel.
     constexpr double expected = 1024 * 0.001 / context;
     std::vector<float> output(data.query.size());
-    ASSERT_TRUE(cpu::detail::RunFlashDecode<>(MakeDecodeArgs(data, output.data()), data.read).ok());
+    ASSERT_TRUE(cpu::detail::RunFlashDecode(MakeDecodeArgs(data, output.data()), data.read).ok());
     for (size_t head = 0; head < DecodeInputs::kQHeads / DecodeInputs::kKVHeads; ++head) {
         EXPECT_NEAR(output[(head + 1) * data.dim - 1], expected, kAbsoluteTolerance);
     }
@@ -268,7 +268,7 @@ TEST_F(CPUFlashDecodingAvx2, NegativeInfinityPrefixPropagatesOnlyToAffectedQuery
 
     std::vector<float> output(data.query.size());
     constexpr size_t group = DecodeInputs::kQHeads / DecodeInputs::kKVHeads;
-    for (const auto run: {cpu::detail::RunFlashDecode<1>, cpu::detail::RunFlashDecode<>}) {
+    for (const auto run: {cpu::detail::RunFlashDecode}) {
         std::fill(output.begin(), output.end(), std::numeric_limits<float>::infinity());
         ASSERT_TRUE(run(MakeDecodeArgs(data, output.data()), data.read).ok());
         for (size_t i = 0; i < data.width; ++i) {

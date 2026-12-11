@@ -198,8 +198,7 @@ void F32Shapes(benchmark::Benchmark* benchmark) {
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionTwoPassF32Avx2>, TwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashAttentionF32Avx2>, FlashPrefillCompute, DataType::Float32(), DataType::Float32())->Apply(SmolLM2Shapes)->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunAttentionTwoPassF32Avx2>, DecodeTwoPassCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashDecode<1>>, DecodeOnlineCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
-BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashDecode<>>, DecodeSplitCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
+BENCHMARK_CAPTURE(BenchmarkAttention<cpu::detail::RunFlashDecode>, DecodeSplitCompute, DataType::Float32(), DataType::Float32())->Apply(FlashDecodeShapes);
 #endif
 BENCHMARK_CAPTURE(BenchmarkAttention, F32, DataType::Float32(), DataType::Float32())->Apply(F32Shapes);
 BENCHMARK_CAPTURE(BenchmarkAttention, KVF16, DataType::Float32(), DataType::Float(16))->Apply(Shapes);

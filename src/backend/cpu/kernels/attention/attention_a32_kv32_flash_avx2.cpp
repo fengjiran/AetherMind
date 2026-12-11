@@ -122,15 +122,11 @@ float ExponentiateScoresAndSum(float* scores, size_t kv_num, float maximum,
     return block_sum;
 }
 
-// Updates the row's online-softmax state with one key block: raises the
-// running maximum (rescaling the running exponential sum when it does),
-// replaces the block's raw scores with their exp(score - maximum) weights in
-// place, and accumulates the weights into that sum. Returns the rescale
-// factor the block's value accumulation must apply to the already accumulated
-// output. Non-finite scores propagate through this arithmetic like mainstream
-// FlashAttention; no row is recomputed.
-float UpdateOnlineSoftmaxState(float* scores, size_t kv_num,
-                               FAEntry& entry, bool use_approx_exp) noexcept {
+// Rebases the running exponential sum to the maximum after this block.
+// The caller applies the returned factor to the accumulated output before
+// adding contributions from the current block.
+float UpdateOnlineSoftmaxState(const float* scores, size_t kv_num, float& maximum,
+                               float& exp_sum) noexcept {
     // Lane-wise max over the key axis; a NaN score never wins a lane, which
     // matches the scalar `score > maximum` form.
     __m256 maximum_lanes = _mm256_set1_ps(kNegativeInfinity);
@@ -150,16 +146,22 @@ float UpdateOnlineSoftmaxState(float* scores, size_t kv_num,
     }
 
     float scale = 1.0f;
-    if (block_max > entry.maximum) {
-        if (entry.exp_sum != 0.0f) {
-            scale = ::expf(entry.maximum - block_max);
-            entry.exp_sum *= scale;
+    if (block_max > maximum) {
+        if (exp_sum != 0.0f) {
+            scale = ::expf(maximum - block_max);
+            exp_sum *= scale;
         }
-        entry.maximum = block_max;
+        maximum = block_max;
     }
 
-    entry.exp_sum += ExponentiateScoresAndSum(scores, kv_num, entry.maximum, use_approx_exp);
     return scale;
+}
+
+float UpdatePrefillSoftmaxState(float* scores, size_t kv_num,
+                                FAEntry& entry, bool use_approx_exp) noexcept {
+    const float factor = UpdateOnlineSoftmaxState(scores, kv_num, entry.maximum, entry.exp_sum);
+    entry.exp_sum += ExponentiateScoresAndSum(scores, kv_num, entry.maximum, use_approx_exp);
+    return factor;
 }
 
 // Applies one block's weights to a row's in-place output accumulation. The
@@ -212,16 +214,17 @@ void AccumulateFlashAttentionPrefixBlock(FAEntry& entry,
         const auto* key = reinterpret_cast<const float*>(keys + (kv_begin + j) * token_stride);
         entry_scores[j] = DotProductF32Avx2(entry.query, key, head_dim) * scale;
     }
-    float factor = UpdateOnlineSoftmaxState(entry_scores, kv_num, entry, use_approx_exp);
+    const float factor = UpdatePrefillSoftmaxState(entry_scores, kv_num, entry, use_approx_exp);
     AccumulateFlashAttentionOutputRow(entry_scores, kv_num, entry.output, head_dim,
                                       values, token_stride, kv_begin, factor);
 }
 
+// Score rows are 32-byte aligned and have a kFlashKVBlockTokens stride.
 void ComputeBlockScores(const FAQueryTile& query,
                         const std::byte* key_block,
                         size_t token_stride,
                         size_t kv_num,
-                        FAScores& scores) noexcept {
+                        float* scores) noexcept {
     const auto dim = static_cast<int64_t>(query.head_dim);
     GemmArgs args{
             .rhs = key_block,
@@ -319,8 +322,8 @@ void AccumulateFlashAttentionFullBlock(FAEntry (&entries)[kMaxFlashEntries],
 
     float factor[kMaxFlashEntries];
     for (size_t i = 0; i < query.entry_num; ++i) {
-        factor[i] = UpdateOnlineSoftmaxState(scores + i * kFlashKVBlockTokens, kv_num,
-                                             entries[i], use_approx_exp);
+        factor[i] = UpdatePrefillSoftmaxState(scores + i * kFlashKVBlockTokens, kv_num,
+                                              entries[i], use_approx_exp);
     }
 
     size_t entry_begin = 0;
@@ -435,8 +438,8 @@ void AccumulateFlashAttentionTile(FAEntry (&entries)[kMaxFlashEntries],
 // --- Split Flash Decode kernel ---
 
 constexpr size_t kMaxFlashDecodeHeadDim = 512;
-constexpr size_t kDecodeBlockKeys = 64;
 constexpr size_t kTargetDecodeSplitKeys = 256;
+constexpr size_t kMaxDecodeSplits = 8;
 
 struct DecodeSplitState {
     float maximum = kNegativeInfinity;
@@ -453,86 +456,59 @@ void AccumulateDecodeSplit(const float* query,
                            size_t token_stride_bytes,
                            size_t tokens,
                            std::array<DecodeSplitState, Heads>& head_states) noexcept {
+    const FAQueryTile query_tile{.data = query,
+                                 .entries_per_batch = Heads,
+                                 .batch_stride = 0,
+                                 .entry_num = Heads,
+                                 .head_dim = head_dim,
+                                 .scale = scale};
+    alignas(32) float scores[Heads * kFlashKVBlockTokens];
     for (size_t begin = 0; begin < tokens;) {
-        const size_t count = std::min(kDecodeBlockKeys, tokens - begin);
-        float scores[Heads][kDecodeBlockKeys];
-        GemmArgs args{
-                .lhs = reinterpret_cast<const std::byte*>(query),
-                .rhs = keys + begin * token_stride_bytes,
-                .output = reinterpret_cast<std::byte*>(scores),
-                .m = static_cast<int64_t>(Heads),
-                .n = static_cast<int64_t>(count),
-                .k = static_cast<int64_t>(head_dim),
-                .lhs_m_stride = static_cast<int64_t>(head_dim),
-                .lhs_k_stride = 1,
-                .rhs_k_stride = 1,
-                .rhs_n_stride = static_cast<int64_t>(token_stride_bytes / sizeof(float)),
-                .output_m_stride = kDecodeBlockKeys,
-                .output_n_stride = 1,
-        };
-        RunGemmA32W32Avx2(args);
-
-        // The shared GEMM reduces with FMA and a horizontal sum, so these
-        // scores no longer follow the reference dot's ascending order. Scaling
-        // and the NaN-rejecting maximum keep their original per-key form.
-        float maximum[Heads];
-        for (size_t h = 0; h < Heads; ++h) {
-            float* const row = scores[h];
-            float row_max = kNegativeInfinity;
-            for (size_t j = 0; j < count; ++j) {
-                const float score = row[j] * scale;
-                row[j] = score;
-                if (row_max < score) {
-                    row_max = score;
-                }
-            }
-            maximum[h] = row_max;
-        }
+        const size_t kv_num = std::min(kFlashKVBlockTokens, tokens - begin);
+        ComputeBlockScores(query_tile, keys + begin * token_stride_bytes,
+                           token_stride_bytes, kv_num, scores);
 
         for (size_t h = 0; h < Heads; ++h) {
             auto& state = head_states[h];
-            if (maximum[h] <= state.maximum) {
-                continue;
-            }
-
-            if (state.exp_sum != 0.0f) {
-                const float factor = ::expf(state.maximum - maximum[h]);
-                state.exp_sum *= factor;
+            const float factor = UpdateOnlineSoftmaxState(
+                    scores + h * kFlashKVBlockTokens, kv_num,
+                    state.maximum, state.exp_sum);
+            if (factor != 1.0f) {
                 for (size_t d = 0; d < head_dim; ++d) {
                     state.output[d] *= factor;
                 }
             }
-            state.maximum = maximum[h];
         }
 
-        for (size_t j = 0; j < count; ++j) {
+        for (size_t j = 0; j < kv_num; ++j) {
             float weights[Heads];
-            __m256 vector_weights[Heads];
             for (size_t h = 0; h < Heads; ++h) {
                 auto& state = head_states[h];
-                const float weight = ::expf(scores[h][j] - state.maximum);
+                const float weight = ::expf(scores[h * kFlashKVBlockTokens + j] - state.maximum);
                 state.exp_sum += weight;
                 weights[h] = weight;
-                vector_weights[h] = _mm256_set1_ps(weight);
             }
+
             const auto* value = values + (begin + j) * token_stride_bytes;
             size_t d = 0;
             for (; d + 8 <= head_dim; d += 8) {
                 const __m256 v = LoadEight<KVElementFormat::kF32>(value + d * sizeof(float));
                 for (size_t h = 0; h < Heads; ++h) {
                     auto* dst = head_states[h].output + d;
-                    const __m256 sum = _mm256_add_ps(_mm256_loadu_ps(dst), _mm256_mul_ps(vector_weights[h], v));
+                    const __m256 sum = _mm256_fmadd_ps(_mm256_set1_ps(weights[h]), v, _mm256_loadu_ps(dst));
                     _mm256_storeu_ps(dst, sum);
                 }
             }
+
             for (; d < head_dim; ++d) {
                 const float v = LoadScalar<KVElementFormat::kF32>(value + d * sizeof(float));
                 for (size_t h = 0; h < Heads; ++h) {
-                    head_states[h].output[d] += weights[h] * v;
+                    auto& dst = head_states[h].output[d];
+                    dst = std::fma(weights[h], v, dst);
                 }
             }
         }
-        begin += count;
+        begin += kv_num;
     }
 }
 
@@ -545,52 +521,55 @@ void AccumulateFlashDecodeHeads(const float* query,
                                 const std::byte* values,
                                 size_t token_stride_bytes,
                                 size_t key_end) noexcept {
-    std::array<std::array<DecodeSplitState, Heads>, MaxSplits> splits;
+    std::array<std::array<DecodeSplitState, Heads>, MaxSplits> split_states;
     alignas(32) float scratch[MaxSplits * Heads * kMaxFlashDecodeHeadDim];
     float* next = scratch;
     size_t split_size = MaxSplits == 1
                                 ? key_end
                                 : std::max(kTargetDecodeSplitKeys, (key_end - 1) / MaxSplits + 1);
-    size_t count = 0;
+    size_t split_num = 0;
     for (size_t begin = 0; begin < key_end;) {
         const size_t tokens = std::min(split_size, key_end - begin);
-        for (auto& state: splits[count]) {
+        for (auto& state: split_states[split_num]) {
             state.output = next;
             ClearHead(next, head_dim);
             next += head_dim;
         }
         AccumulateDecodeSplit(query, head_dim, scale, keys + begin * token_stride_bytes,
                               values + begin * token_stride_bytes,
-                              token_stride_bytes, tokens, splits[count]);
-        ++count;
+                              token_stride_bytes, tokens, split_states[split_num]);
+        ++split_num;
         begin += tokens;
     }
 
     for (size_t h = 0; h < Heads; ++h) {
         auto* out = output + h * head_dim;
         float maximum = kNegativeInfinity;
-        for (size_t c = 0; c < count; ++c) {
-            if (maximum < splits[c][h].maximum) {
-                maximum = splits[c][h].maximum;
+        for (size_t c = 0; c < split_num; ++c) {
+            if (maximum < split_states[c][h].maximum) {
+                maximum = split_states[c][h].maximum;
             }
         }
-        float denominator = 0.0F;
+
+        float denominator = 0.0f;
         ClearHead(out, head_dim);
-        for (size_t c = 0; c < count; ++c) {
-            const auto& state = splits[c][h];
+        for (size_t c = 0; c < split_num; ++c) {
+            const auto& state = split_states[c][h];
             const float weight = ::expf(state.maximum - maximum);
             denominator += weight * state.exp_sum;
-            const __m256 weights = _mm256_set1_ps(weight);
             size_t d = 0;
             for (; d + 8 <= head_dim; d += 8) {
-                const __m256 sum = _mm256_add_ps(_mm256_loadu_ps(out + d),
-                                                 _mm256_mul_ps(weights, _mm256_loadu_ps(state.output + d)));
+                __m256 sum = _mm256_fmadd_ps(_mm256_set1_ps(weight),
+                                             _mm256_loadu_ps(state.output + d),
+                                             _mm256_loadu_ps(out + d));
                 _mm256_storeu_ps(out + d, sum);
             }
+
             for (; d < head_dim; ++d) {
-                out[d] += weight * state.output[d];
+                out[d] = std::fma(weight, state.output[d], out[d]);
             }
         }
+
         for (size_t d = 0; d < head_dim; ++d) {
             out[d] /= denominator;
         }
@@ -657,7 +636,6 @@ Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs& args,
     return Status::Ok();
 }
 
-template<size_t MaxSplits>
 Status RunFlashDecode(const AttentionA32KernelArgs& args,
                       const KVCacheReadBinding& read) noexcept {
     if (!UseFlashDecode(args, read)) {
@@ -674,22 +652,19 @@ Status RunFlashDecode(const AttentionA32KernelArgs& args,
         size_t i = 0;
         for (; i + 2 <= group_size; i += 2) {
             const size_t offset = (kv_head * group_size + i) * head_dim;
-            AccumulateFlashDecodeHeads<2, MaxSplits>(
+            AccumulateFlashDecodeHeads<2, kMaxDecodeSplits>(
                     args.query + offset, args.output + offset, head_dim, args.scale,
                     keys, values, storage.token_stride_bytes, read.query_end);
         }
 
         if (i < group_size) {
             const size_t offset = (kv_head * group_size + i) * head_dim;
-            AccumulateFlashDecodeHeads<1, MaxSplits>(
+            AccumulateFlashDecodeHeads<1, kMaxDecodeSplits>(
                     args.query + offset, args.output + offset, head_dim, args.scale,
                     keys, values, storage.token_stride_bytes, read.query_end);
         }
     }
     return Status::Ok();
 }
-
-template Status RunFlashDecode<1>(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-template Status RunFlashDecode<kMaxDecodeSplits>(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 
 } // namespace aethermind::cpu::detail

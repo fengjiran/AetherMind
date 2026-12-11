@@ -4,6 +4,7 @@
 #include "aethermind/dtypes/bfloat16.h"
 #include "aethermind/dtypes/half.h"
 #include "aethermind/operators/op_params.h"
+#include "backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2_internal.h"
 #include "inference/test_malloc_interposer.h"
 
 #include <array>
@@ -65,12 +66,19 @@ bool IsNaN(const std::byte* src, DataType dtype) {
 }
 
 Status Execute(const ResolvedKernel& kernel, const TensorView& q, const MutableTensorView& out,
-               const KVCacheReadBinding& read, test::MallocCallCounts* counts = nullptr) {
+               const KVCacheReadBinding& read, test::MallocCallCounts* counts = nullptr,
+               [[maybe_unused]] bool* uses_flash_decode = nullptr) {
     alignas(std::max_align_t) std::array<std::byte, kMaxKernelParamsSize> params{};
     const std::array inputs{q};
     const std::array outputs{out};
     AM_RETURN_IF_ERROR(kernel.params_builder(
             {.inputs = inputs, .outputs = outputs, .attrs = kernel.attrs}, params.data()));
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+    if (uses_flash_decode != nullptr && kernel.name == "cpu::attention_f32_kv32_avx2") {
+        const auto& args = *reinterpret_cast<const cpu::detail::AttentionA32KernelArgs*>(params.data());
+        *uses_flash_decode = cpu::detail::UseFlashDecode(args, read);
+    }
+#endif
     if (counts != nullptr) {
         test::BeginMallocCallCounting();
     }
@@ -170,7 +178,10 @@ void CompareWithReference(Precision p, int64_t dim, int64_t col_stride, int64_t 
     ASSERT_TRUE(Execute(*reference, query, ref_output, reference_read).ok());
     test::MallocCallCounts counts{};
     const bool check_allocations = test::MallocInterposerAvailable();
-    ASSERT_TRUE(Execute(*candidate, query, simd_output, read, check_allocations ? &counts : nullptr).ok());
+    bool uses_flash_decode = false;
+    ASSERT_TRUE(Execute(*candidate, query, simd_output, read, check_allocations ? &counts : nullptr,
+                        &uses_flash_decode)
+                        .ok());
     if (check_allocations) {
         EXPECT_EQ(counts.malloc_calls + counts.calloc_calls + counts.realloc_calls + counts.free_calls +
                           counts.aligned_alloc_calls + counts.posix_memalign_calls + counts.memalign_calls,
@@ -200,6 +211,8 @@ void CompareWithReference(Precision p, int64_t dim, int64_t col_stride, int64_t 
             }
         }
     }
+    const bool uses_flash_prefill = candidate->name == "cpu::attention_f32_kv32_avx2" &&
+                                    rows >= 32 && dim >= 8 && col_stride == 1;
     if (input == Input::kOverflowingScore) {
         ASSERT_TRUE(IsNaN(scalar_out.data(), p.activation));
         for (int64_t row = 0; row < rows; ++row) {
@@ -208,7 +221,7 @@ void CompareWithReference(Precision p, int64_t dim, int64_t col_stride, int64_t 
                 EXPECT_TRUE(IsNaN(simd_out.data() + offset, p.activation));
             }
         }
-    } else if (candidate->name == "cpu::attention_f32_kv32_avx2" && rows >= 32 && dim >= 8 && col_stride == 1) {
+    } else if (uses_flash_prefill || uses_flash_decode) {
         for (int64_t row = 0; row < rows; ++row) {
             const auto row_offset = row * output_stride * sizeof(float);
             for (int64_t col = 0; col < width; ++col) {

@@ -2,7 +2,7 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_ATTENTION_ATTENTION_A32_KV32_FLASH_AVX2_INTERNAL_H
 
 /// @file attention_a32_kv32_flash_avx2_internal.h
-/// @brief FP32 AVX2 entry points for FlashAttention Prefill and online/split Flash Decode.
+/// @brief FP32 AVX2 entry points for FlashAttention Prefill and split Flash Decode.
 
 #include "attention_internal.h"
 
@@ -19,17 +19,14 @@ namespace aethermind::cpu::detail {
 Status RunFlashAttentionF32Avx2(const AttentionA32KernelArgs&,
                                 const KVCacheReadBinding&) noexcept;
 
-inline constexpr size_t kMaxDecodeSplits = 8;
-
 /// @brief Runs FP32 Flash Decode, with a two-pass fallback for ineligible calls.
-/// A split limit of one selects the online variant.
-/// The bounded stack scratch supports head dimensions from 8 through 512.
-/// Non-finite scores and values propagate through the online arithmetic without per-head replay.
-template<size_t MaxSplits = kMaxDecodeSplits>
+///
+/// The visible history is reduced in at most eight independent splits that are
+/// combined with their log-sum-exp statistics, so the splits stay
+/// parallelizable. The bounded stack scratch supports head dimensions from 8
+/// through 512. Non-finite scores and values propagate through the online
+/// arithmetic without per-head replay.
 Status RunFlashDecode(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-
-extern template Status RunFlashDecode<1>(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
-extern template Status RunFlashDecode<kMaxDecodeSplits>(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;
 
 /// @brief Whether the invocation satisfies the Flash Decode shape and layout requirements.
 bool UseFlashDecode(const AttentionA32KernelArgs&, const KVCacheReadBinding&) noexcept;

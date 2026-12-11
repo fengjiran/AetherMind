@@ -11,7 +11,7 @@ Status RunAttentionF32Avx2(const AttentionA32KernelArgs& args,
     }
 
     if (UseFlashDecode(args, read)) {
-        return RunFlashDecode<1>(args, read);
+        return RunFlashDecode(args, read);
     }
 
     return RunAttentionTwoPassF32Avx2(args, read);

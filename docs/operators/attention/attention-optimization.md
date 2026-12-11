@@ -116,7 +116,7 @@ output[:] = u[:] / l
 
 ## Flash-Decoding 候选方案
 
-**状态：单线程实验。** 首个目标是降低 SmolLM2-135M 在长历史下生成后续 token 的延迟。此前单核 FP32 基线中，512 和 2048-token prompt 后的 8 步 Decode 分别为 29.14 和 51.65 ms/token，Attention 占 Decode 执行时间的比例从 20.6% 升至 51.3%。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
+**状态：单线程已接入生产分派，并行化未实现。** 首个目标是降低 SmolLM2-135M 在长历史下生成后续 token 的延迟。此前单核 FP32 基线中，512 和 2048-token prompt 后的 8 步 Decode 分别为 29.14 和 51.65 ms/token，Attention 占 Decode 执行时间的比例从 20.6% 升至 51.3%。[SmolLM2-135M 基线](benchmarks/desktop-54h5mmi-attention.md#训练权重-smollm2-135m-的长上下文-prefill-与-decode-基线)
 
 ### 沿可见历史分片
 
@@ -132,7 +132,7 @@ output = sum_c(w_c * u_c) / sum_c(w_c * l_c)
 
 每个活动的「分片、query head」组合需要 `head_dim + 2` 个 FP32 元素保存合并状态。按计划允许的最大并发分片数和同时处理的 head 数预留 scratch，并计入对齐与片内临时空间。各 worker 独占局部状态，调用线程在同步归约后写出结果。所有 worker 在 kernel 返回前结束本次访问，KV 指针的借用和整份 plan 的提交仍遵循现有 execution 合同。
 
-### 单线程实验实现
+### 单线程实现与分派
 
 注册入口 `RunAttentionF32Avx2` 对满足 `UseFlashDecode` 的调用分派到 `RunFlashDecode`，单测和 benchmark 也直接调用它。入口沿用 GQA Decode 的约束，并要求 FP32 Q/KV/output、AVX2/FMA、连续 Q/output 列和至少 16 个可见 key。QK 点积、每个分片的加权 V 及输出归一化都使用实际 `head_dim`，允许非 8 倍数。片内每块 64 keys，片宽取 `max(256, ceil(key_end / 8))`，最多 8 个互相独立的分片按各自的 log-sum-exp 统计合并。每次处理一个 query head 或一个同组 head 对。分片分子缓冲最多占用 32 KiB 栈空间，支持 `8 <= head_dim <= 512`，超出范围时走两遍路径。
 

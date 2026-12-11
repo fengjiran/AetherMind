@@ -8,7 +8,7 @@ CPU-04 第三段已接入 [Prefill 双 query 行](attention-optimization.md)：�
 
 默认分派在 AVX2/FMA、FP32 Q/K/V/output、Q 与输出列连续、`head_dim>=8` 且至少 32 行的 Prefill 调用中使用在线重缩放的 FlashAttention（「行 × GQA head」条目 tile、64-key 块，全可见块通过共享 FP32 AVX2 GEMM 完成 QK）。SmolLM2 本机复测的 512-token 和 2048-token 样本分别有 12 和 28,379 个 Prefill logits 分量超出既有容差，首 token 与两遍基线一致。[实现方案](attention-optimization.md#flashattention-长-prefill-实现方案) · [模型数值记录](benchmarks/desktop-54h5mmi-attention.md#真实-prefill-分派与模型数值边界) · [历史 score 缓存实验](benchmarks/desktop-54h5mmi-attention.md#双行完整-score-缓存-c)
 
-Flash-Decoding 的单线程 `ONLINE` 和 `SPLIT` 采用与 Prefill 相同的无回放数值策略，供单测和 benchmark 直接调用。FP32 SmolLM2-135M 的 512 和 2048-token prompt 已完成逐步 logits、生成轨迹与 KV 水位对照，2048-token 多片候选相对两遍路径有 1 个 logits 分量超出容差。[单线程实现](attention-optimization.md#单线程实验实现) · [数值与性能记录](benchmarks/desktop-54h5mmi-attention.md#flashdecode-移除逐-head-回放)
+注册入口对满足 `UseFlashDecode` 的 Decode 调用分派到 `RunFlashDecode`：可见历史切成至多 8 个互相独立的分片，按各自的 log-sum-exp 统计合并，单测和 benchmark 直接调用同一入口。它与 Prefill 采用相同的无回放数值策略，非有限 score 和 V 按分片内的在线更新与分片归约传播。FP32 SmolLM2-135M 的 512 和 2048-token prompt 已完成逐步 logits、生成轨迹与 KV 水位对照；接入前的历史对照中，2048-token 多片候选相对两遍路径有 1 个 logits 分量超出容差。[单线程实现](attention-optimization.md#单线程实现与分派) · [数值与性能记录](benchmarks/desktop-54h5mmi-attention.md#flashdecode-移除逐-head-回放)
 
 ## 端口与布局（P3 O0）
 

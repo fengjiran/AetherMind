@@ -9,6 +9,7 @@
 #include "aethermind/base/check.h"
 #include "backend/cpu/kernels/gemm/gemm_a32_w32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
+#include "linear_gemm_internal.h"
 #include "linear_internal.h"
 
 #include <array>
@@ -826,15 +827,6 @@ Status BuildLinearF32OptimizedArgs(const KernelParamsBuildContext& context, void
         AM_RETURN_IF_ERROR(BuildLinearF32Args(context, &bound));
     }
     auto driver = &RunLinearF32Scalar;
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-    if constexpr (Native) {
-        if (bound.weight_col_stride == 1 ||
-            (bound.weight_row_stride == 1 &&
-             CanUseF32NContiguousAvx2(bound.row_count, bound.in_features, bound.out_features))) {
-            driver = &RunLinearF32Avx2Fma;
-        }
-    }
-#endif
     // No K-vector body exists here; prepared A/B evidence showed a material
     // small-M regression. Freeze the compatible oracle rather than dispatching
     // through the SIMD driver on every execution. Empty outputs also avoid all
@@ -845,6 +837,20 @@ Status BuildLinearF32OptimizedArgs(const KernelParamsBuildContext& context, void
         (bound.weight_col_stride != 1 && bound.weight_row_stride != 1)) {
         driver = &RunLinearF32Reference;
     }
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+    else if constexpr (Native) {
+        switch (SelectF32Avx2RhsContiguity(MakeLinearGemmArgs(bound))) {
+            case F32RhsContiguity::kKContiguous:
+                driver = &RunLinearF32Avx2KContiguous;
+                break;
+            case F32RhsContiguity::kNContiguous:
+                driver = &RunLinearF32Avx2NContiguous;
+                break;
+            case F32RhsContiguity::kUnsupported:
+                break;
+        }
+    }
+#endif
     ::new (params_buffer) LinearA32W32PreparedArgs{bound, driver};
     return Status::Ok();
 }

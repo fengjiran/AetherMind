@@ -595,7 +595,7 @@ TEST(CPUKernelLinear, BindsNContiguousWeightsForAvailableIsa) {
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
         if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(
                     CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}))) {
-            expected_driver = &RunLinearF32Avx2Fma;
+            expected_driver = &RunLinearF32Avx2NContiguous;
         }
 #endif
         EXPECT_EQ(bound.driver, expected_driver);

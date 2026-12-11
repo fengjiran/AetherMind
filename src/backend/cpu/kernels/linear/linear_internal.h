@@ -55,6 +55,18 @@ Status RunLinearF32Scalar(const LinearA32W32KernelArgs& args) noexcept;
 /// The caller must ensure AVX2 and FMA are usable. GEMM chooses the blocked
 /// driver or fallback for the bound shape and strides.
 Status RunLinearF32Avx2Fma(const LinearA32W32KernelArgs& args) noexcept;
+
+/// @brief Runs FP32 Linear through the K-contiguous RHS AVX2/FMA GEMM entry.
+///
+/// Binding selects this driver only when the bound strides satisfy the entry's
+/// K-contiguous contract.
+Status RunLinearF32Avx2KContiguous(const LinearA32W32KernelArgs& args) noexcept;
+
+/// @brief Runs FP32 Linear through the N-contiguous RHS AVX2/FMA GEMM entry.
+///
+/// Binding selects this driver only when the bound strides satisfy the entry's
+/// N-contiguous contract.
+Status RunLinearF32Avx2NContiguous(const LinearA32W32KernelArgs& args) noexcept;
 #endif
 
 /// @brief Pre-validated FP32-activation, reduced-precision-weight arguments.

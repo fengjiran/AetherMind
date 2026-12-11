@@ -239,10 +239,13 @@ void ComputeBlockScores(const FAQueryTile& query,
             .output_n_stride = 1,
     };
 
+    // The tile always carries positive extents and the unit lhs K, rhs K and
+    // output N strides the K-contiguous entry requires, so no per-block layout
+    // selection is needed here.
     for (size_t batch = 0, i = 0; i < query.entry_num; ++batch, i += query.entries_per_batch) {
         args.lhs = reinterpret_cast<const std::byte*>(query.data + batch * query.batch_stride);
         args.output = reinterpret_cast<std::byte*>(scores + i * kFlashKVBlockTokens);
-        RunGemmA32W32Avx2(args);
+        RunGemmA32W32KContiguousAvx2(args);
     }
 
     const __m256 scale_lanes = _mm256_set1_ps(query.scale);

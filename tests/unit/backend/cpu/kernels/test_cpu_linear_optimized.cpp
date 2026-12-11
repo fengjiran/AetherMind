@@ -157,7 +157,9 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
         const auto avx2_fma = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
         if (uses_optimized && backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
-            expected_driver = &RunLinearF32Avx2Fma;
+            // Non-strided plain and packed identity weights both keep a unit
+            // weight column stride, so binding selects the K-contiguous entry.
+            expected_driver = &RunLinearF32Avx2KContiguous;
         }
 #endif
         EXPECT_EQ(prepared->driver, expected_driver);

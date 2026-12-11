@@ -483,3 +483,56 @@ taskset -c 2 build/tests/benchmark/aethermind_benchmark \
 
 - 正确性：`*Attention*` **127/127** 通过，测试零改动。现有 `CPUKernelAttentionSimd` 的 decode 对拍用例**不能区分两条路径**：合成 K 以 19 为周期，全局最大 score 在首块内即可达到，后续块不再抬高最大值，因此不触发重缩放；点积在二进分数输入下精确；两条路径使用同一 `expf`、同一升序累加与独立乘加。临时插桩确认该套件中 Flash Decode 命中 9 次仍逐字节一致，因此本轮的正确性依据是上一节的解析解用例与模型级对拍，而不是这套逐字节门禁。
 - **Accepted（本机算子级延迟）。** 符合资格的形状降幅一致且远超同组波动，两个对照组无变化。模型级 Decode logits 已由上一节「FlashDecode 移除逐 head 回放」覆盖：`ONLINE` 在 512 与 2048-token 上对默认两遍路径均满足 `2e-5 + 2e-4 * abs(ref)`，而 `SPLIT` 在 2048-token 第三步有 1 项超限（最大容差占用 104.98%）。本轮只接入 `RunFlashDecode<1>`，`RunFlashDecode<>` 保持单测与 benchmark 直接调用。
+
+## Prefill 与 Flash-Decoding 共享 QK 和在线 softmax 状态更新
+
+- `ComputeBlockScores` 共用 64-key 块的 QK GEMM 和 score 缩放。`UpdateOnlineSoftmaxState` 共用块内最大值和在线重缩放。Prefill 使用原有的块内向量 exp，Decode 将标量 `expf`、按 key 升序累加指数和及双 head 的 V 累加留在同一个循环。两轮尝试将 Decode 的标量 exp 提前写回 score 缓冲，第二轮中 513、2049-key 注册 Decode 的配对中位耗时均增加约 8.3%，因此恢复了原循环。
+- A 为 `73045fbb`，B 为同一提交加 `candidate.patch`。两侧均为本机 WSL2、GCC 14.2、Release、FP32 AVX2/FMA。同一 benchmark 可执行文件通过 `LD_LIBRARY_PATH` 加载两版共享库，固定 guest CPU 2。以下数据为已准备、已绑定 Attention 的 CPU 时间。每进程三次 repetition，`--benchmark_min_time=0.12s`，一组 A/A、四组交错 A/B。表中为各侧进程中位数，所有形状均为 64 维、9 Q heads、3 KV heads。
+
+| 入口 / Query 行数 / 可见 keys | A / B（µs） | 四组 A/B 范围 | A/A |
+|---|---:|---:|---:|
+| 注册 Decode / 1 / 16 | 1.48 / 1.65 | +6.36% 至 +61.73% | −7.71% |
+| 注册 Decode / 1 / 513 | 42.50 / 38.23 | −23.61% 至 −1.04% | −0.26% |
+| 注册 Decode / 1 / 2049 | 170.12 / 163.04 | −8.70% 至 +7.68% | −2.75% |
+| 注册 Decode / 1 / 4096 | 355.76 / 329.66 | −27.03% 至 −2.44% | +8.54% |
+| SPLIT 直接入口 / 1 / 513 | 39.68 / 38.12 | −10.72% 至 −0.92% | +0.86% |
+| SPLIT 直接入口 / 1 / 2049 | 173.85 / 158.30 | −13.90% 至 −5.08% | +10.33% |
+| 注册 Prefill / 512 / 512 | 4622.55 / 4556.57 | −6.21% 至 +7.38% | +6.61% |
+| 注册 Prefill / 2048 / 2048 | 61671.71 / 61850.49 | −4.82% 至 +5.64% | −9.08% |
+
+- 16、513-key 注册 Decode 以 `--benchmark_min_time=0.30s` 复测同样的 A/A 和四组 A/B。16 keys 为 1.49 / 1.71 µs，四组均变慢，A/A 为 +1.67%。513 keys 为 40.04 / 41.98 µs，四组配对有快有慢，A/A 为 −0.71%。
+- FlashDecode、Attention 和 KV 更新相关单测 148 项通过。SmolLM2-135M revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`，FP32/O2 packed，使用 `2 + i % 997` 构造 512、2048-token prompt。按各自的基线对照注册 Decode 和通过诊断 hook 运行的 SPLIT。四组各 393,216 项 Decode logits 逐位一致，生成 token 和提交水位一致。
+- 采用共享实现。16-key 注册 Decode 有约 0.22 µs 的短上下文开销。Prefill 的配对差值有快有慢，长上下文 Decode 的耗时变化仍受同机波动影响。
+- 原始计时、各轮补丁、二进制校验和、模型轨迹和复现命令见 `benchmark-results/operators/attention/20261211T032206Z_73045fbb_desktop-54h5mmi_shared-flash-block/`。
+
+## Flash-Decoding 分片内的加权 V 使用 FMA
+
+- A 与 B 均基于 `73045fbb` 加共享 QK/softmax 的工作树补丁。B 将分片内的加权 V 改为向量 `_mm256_fmadd_ps` 和标量 `std::fma`。反汇编确认单 head 和双 head 的向量主循环和标量尾部均使用 FMA。
+- 本机 WSL2、GCC 14.2、Release、FP32 AVX2/FMA。用 `LD_LIBRARY_PATH` 切换库，固定 guest CPU 2。`BenchmarkAttention/F32` 测已准备和绑定的注册 Decode，`DecodeSplitCompute` 直接运行多分片入口。单 query，9 Q heads、3 KV heads，每进程三次 repetition，`--benchmark_min_time=0.12s`，一组 A/A、四组交错 A/B。负百分比表示候选耗时下降。
+
+| 入口 / 可见 keys / head_dim | A / B（µs） | 四组 A/B 范围 | A/A |
+|---|---:|---:|---:|
+| 注册 / 16 / 64 | 1.54 / 1.53 | −4.68% 至 +5.10% | +4.19% |
+| 注册 / 513 / 64 | 37.24 / 37.40 | −3.16% 至 +3.70% | +5.69% |
+| 注册 / 2049 / 64 | 150.04 / 152.68 | −1.53% 至 +23.61% | −4.74% |
+| 注册 / 4096 / 64 | 319.79 / 326.12 | −2.28% 至 +7.84% | −6.43% |
+| 注册 / 513 / 65 | 41.87 / 41.93 | −1.20% 至 +28.86% | −11.87% |
+| 注册 / 513 / 128 | 64.37 / 62.22 | −6.35% 至 +10.39% | −2.91% |
+| SPLIT / 513 / 64 | 35.83 / 35.43 | −10.92% 至 +8.19% | +62.63% |
+| SPLIT / 2049 / 64 | 161.71 / 162.13 | −3.13% 至 +2.90% | +38.82% |
+
+- 初次运行有 5 个注册路径单测在逐字节比较处失败。按已绑定参数调用 `UseFlashDecode` 判断实际路径，将对应有限输出改为已有的 `1e-5 + 1e-4 * abs(ref)` 容差。padding 和回退路径继续逐字节检查。调整后 FlashDecode、Attention 和 KV 更新相关单测 148 项通过，相消、分片边界和非有限值用例通过。
+- SmolLM2-135M revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2` 使用 FP32/O2 packed，prompt 长度为 512、2048，内容为 `2 + i % 997`。注册 Decode 和 SPLIT 各自对照改动前的路径，每组 393,216 项 Decode logits 均满足 `2e-5 + 2e-4 * abs(ref)`。注册路径最大绝对差为 `1.81e-5`，最大容差占用 57.41%。SPLIT 最大绝对差为 `2.77e-5`，最大容差占用 78.28%。四组 argmax、生成 token 和 KV 水位一致。
+- 采用 FMA 统一 Flash-Decoding 向量和标量尾部的乘加语义。配对耗时有快有慢，尚未测得稳定的延迟收益。完整补丁、构建校验和、计时和模型对照见 `benchmark-results/operators/attention/20261211T043638Z_73045fbb_desktop-54h5mmi_flash-decode-value-fma/`。
+
+### 删除向量权重副本
+
+以上节 FMA 候选为基线，复测注册 Decode 的 16、2049 keys 及 SPLIT 的 2049 keys。沿用同一构建配置、CPU 绑定和四组 A/B。三种形状的配对中位变化分别为 +0.33%、−5.09%、−1.50%，均低于对应 A/A 的绝对差值。反汇编确认单、双 head 的权重广播都在维度循环外，20 项 FlashDecode 和 SIMD Attention 单测通过。补丁、计时和反汇编见 `benchmark-results/operators/attention/20261211T045009Z_73045fbb_desktop-54h5mmi_flash-decode-scalar-weights/`。
+
+### 跨分片输出归约使用 FMA
+
+以删除向量权重副本后的实现为基线，将跨分片输出向量的累加改为 `_mm256_fmadd_ps`，标量尾部使用 `std::fma`。反汇编确认单、双 head 及 `ONLINE`、`SPLIT` 都生成向量和标量 FMA。148 项相关单测通过，包含多分片相消和维度尾部。
+
+沿用单 query、64 维、9 Q heads、3 KV heads 的基准形状和四组 A/B。注册 Decode 的 16、2049 keys 和 SPLIT 的 2049 keys 的配对中位变化分别为 +2.47%、−0.38%、−4.68%，均处于相应的 A/A 波动范围内。
+
+SmolLM2-135M 使用 2048-token prompt，沿用上节模型配置与验证过程。注册 Decode 的 393,216 项 logits 与基线逐位一致。SPLIT 的同等数量 logits 均在模型容差内，最大绝对差 `2.29e-5`，最大容差占用 60.48%。两条路径的生成 token 和 KV 水位均一致。补丁、校验和、计时、反汇编和模型对照见 `benchmark-results/operators/attention/20261211T062442Z_73045fbb_desktop-54h5mmi_flash-decode-merge-fma/`。

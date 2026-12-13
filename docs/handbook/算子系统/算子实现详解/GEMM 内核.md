@@ -160,30 +160,49 @@ graph TB
 
 ### GemmArgs
 
-`GemmArgs` 是 backend-private、已由调用方验证的借用参数。所有 stride 以元素为单位，而不是字节。
+`GemmArgs` 是 backend-private、已由调用方验证的借用参数，字段顺序与 `cblas_sgemm` 一致。元素 stride 不是字段，而是 `(layout, trans, ld)` 的 `constexpr` 成员函数。
 
 | 字段 | 含义 |
 |---|---|
-| `lhs`、`rhs`、`output` | `std::byte*` 借用指针；不隐含 dtype、对齐或对象生命周期 |
-| `m`、`n`、`k` | 逻辑矩阵维度 |
-| `lhs_m_stride` | A 的行步长 |
-| `lhs_k_stride` | A 的 K 步长 |
-| `rhs_k_stride` | B 的 K 步长 |
-| `rhs_n_stride` | B 的 N 步长 |
-| `output_m_stride` | C 的行步长 |
-| `output_n_stride` | C 的列步长 |
+| `layout` | 三个操作数共用的存储顺序：`kRowMajor`(101) → `x[p*ld+q]`；`kColMajor`(102) → `x[p+q*ld]`。数值与 CBLAS 对齐，类型名独立以避免 ODR 冲突 |
+| `trans_a`、`trans_b` | 存储形状与逻辑形状的关系：`kNoTrans` 同形，`kTrans` 存转置。只改寻址，不搬数据 |
+| `m`、`n`、`k` | **逻辑**形状：`op(A)=[M,K]`、`op(B)=[K,N]`、`C=[M,N]` |
+| `alpha`、`beta` | BLAS 契约字段；当前仅实现 `(1, 0)`，其余由 `ValidateGemmArgs` 返回 `Unimplemented` |
+| `a`、`b`、`c` | `std::byte*` 借用指针；不隐含 dtype、对齐或对象生命周期 |
+| `lda`、`ldb`、`ldc` | 存储 leading 轴的元素跨距；非 leading 方向隐含单位 stride |
+
+| 派生 stride（`constexpr` 成员函数） | 公式 |
+|---|---|
+| `a_m_stride()` / `a_k_stride()` | `IsLogicalRowMajor(layout, trans_a)` 时 `(lda, 1)`，否则 `(1, lda)` |
+| `b_k_stride()` / `b_n_stride()` | `IsLogicalRowMajor(layout, trans_b)` 时 `(ldb, 1)`，否则 `(1, ldb)` |
+| `c_m_stride()` / `c_n_stride()` | `kRowMajor` 时 `(ldc, 1)`，否则 `(1, ldc)`；C 没有转置标志 |
+
+**词汇分层**：契约层（本结构、`MinLda`/`MinLdb`/`MinLdc`、`MakeGemmArgsFromStrides`、`ValidateGemmArgs`）一律用 BLAS 的 A/B/C；执行层（driver 内部局部变量与索引公式）一律用 `lhs`/`rhs`/`output`，因为那里关心的是"两个输入 + 一个输出"的角色而不是 BLAS 的字母。两层唯一的交汇点是每个 driver 入口的 6 行 hoist，它同时充当翻译表：
+
+```cpp
+const auto* const lhs = reinterpret_cast<const float*>(args.a);   // 契约 A → 执行 lhs
+const int64_t lhs_m_stride = args.a_m_stride();
+// rhs ← args.b / args.b_k_stride()，output ← args.c / args.c_m_stride()
+```
+
+`MatMulArgs` 保持 `lhs`/`rhs`/`output`：它是 batch 描述而非 BLAS 契约，每个 batch 再转换成 `GemmArgs`。
+
+`IsLogicalRowMajor(layout, trans) = (layout == kRowMajor) == (trans == kNoTrans)`。因为 `(layout, trans)` 有 2:1 退化（`Row+NoTrans` ≡ `Col+Trans`），A/B 的四种组合只产生两种 stride 组合；C 没有 trans 标志，所以**整调用的 Row↔Col 切换不是 stride 等价变换**。这些映射、`ldx` 下界与"可被单个 leading dimension 描述"的判定，连同 5 条 CBLAS 枚举值对齐，共 53 条 `static_assert` 在 `gemm_internal.h` 里于编译期钉住。
 
 合同要点：
 
 - 对外语义是覆盖写 `C = A × B`。K 面板之间的累加是 driver 内部状态，不扩展成公共 `alpha/beta` API。
 - `m == 0` 或 `n == 0` 是 no-op。
-- `k == 0` 时向每个输出元素写正零（F32 为 `+0.0F`，A16 为同宽位零），不读取 `lhs` 或 `rhs`。
+- `k == 0` 时向每个输出元素写正零（F32 为 `+0.0F`，A16 为同宽位零），不读取 `a` 或 `b`。
+- `lda`/`ldb`/`ldc` 下界按**存储形状**计算（`trans` 会改变存储形状），由 `MinLda`/`MinLdb`/`MinLdc` 单一来源给出，`ValidateGemmArgs` 与编译期断言共用同一公式。
 - 每个入口自行解释存储格式。F32 入口把被访问的地址视为自然对齐的 `float`；`std::byte*` 不构成放宽 F16/BF16 或非对齐标量访问的许可。W16/A16 入口明确按 byte 读取 16-bit 元素。
 - 调用方负责 dtype、shape、stride、alias、地址范围与整数溢出校验；微内核不做高层合法性检查。
 - 输出必须 injective，且与输入/权重可证明不重叠。fallback 可能重算并覆盖已经写出的部分结果，因此这条约束是安全前提。
+- 契约给每个操作数只有一个 leading dimension，因此一对 stride 必须含单位 stride（双单位是 `lda=1` 的退化情形）。同一操作数两个 stride 都非单位时没有可命名的 `ld`，绑定期用 `IsLeadingDimensionExpressible` 拒绝，`MakeGemmArgsFromStrides` 假设调用方已完成该判定。
 
 **章节来源**
-- [gemm_internal.h:24-48](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L48)
+- [gemm_internal.h:24-350](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L350)
+- [gemm_blas_contract.cpp:1-57](../../../../src/backend/cpu/kernels/gemm/gemm_blas_contract.cpp#L1-L57)
 
 ### PackedGemmF32Args
 
@@ -198,11 +217,11 @@ packed-B 参数在 `GemmArgs` 之上增加 artifact 描述：
 | `n_blocks` | `ceil(logical_n / 16)` |
 | `gemm.n` | 当前输出 slice 宽度，必须满足 `n <= logical_n - weight_n_offset` |
 
-`gemm.rhs` 与 rhs stride 在 packed 路径中不使用。校验失败返回 `InvalidArgument`，不会尝试把 packed 字节当作 plain RHS。
+`gemm.b` 与 `gemm.ldb` 在 packed 路径中不使用，且必须是 `nullptr` 与 `0`；`ValidatePackedBArgs` 校验该哨兵，避免"空 B"与"packed B"混淆。校验失败返回 `InvalidArgument`，不会尝试把 packed 字节当作 plain RHS。
 
 **章节来源**
-- [gemm_internal.h:50-64](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L50-L64)
-- [gemm_a32_w32_packed_b_reference.cpp:11-41](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_packed_b_reference.cpp#L11-L41)
+- [gemm_internal.h:352-370](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L352-L370)
+- [gemm_a32_w32_packed_b_reference.cpp:11-45](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_packed_b_reference.cpp#L11-L45)
 
 ### GemmA16W16Args
 
@@ -231,11 +250,11 @@ packed-B 参数在 `GemmArgs` 之上增加 artifact 描述：
 | 入口 | 前置条件 | 不满足时 |
 |---|---|---|
 | `RunGemmA32W32Reference` | 任意 reference-legal stride | 无 fallback；自身是 oracle |
-| `RunGemmA32W32Scalar` | `k > 0`、`lhs_k_stride == 1`、`output_n_stride == 1`，且 RHS K 或 N 连续 | 委托 reference |
-| `RunGemmA32W32Avx2` | `m/n/k > 0`、`lhs_k_stride == 1`、`output_n_stride == 1`；RHS K 连续，或 RHS N 连续且 `M>=4/K>=128/N>=64` | 委托 scalar |
+| `RunGemmA32W32Scalar` | `k > 0`、`a_k_stride() == 1`、`c_n_stride() == 1`，且 RHS K 或 N 连续 | 委托 reference |
+| `RunGemmA32W32Avx2` | `m/n/k > 0`、`a_k_stride() == 1`、`c_n_stride() == 1`；RHS K 连续，或 RHS N 连续且 `M>=4/K>=128/N>=64` | 委托 scalar |
 | `RunGemmA32W32PackedB` | artifact 校验通过；`M>=9` 且 slice 对齐时走 blocked | 降级 scan；scan 再降级 reference |
-| `TryRunGemmA32WBf16Avx2Fma` | `k > 0`、`lhs_k_stride == 1`、`rhs_k_stride == 1`、`output_n_stride == 1` | 返回 false，调用方调用 W16 reference |
-| `RunGemmA16W16Avx2Fma` | 两个操作数 `k_stride == 1`；blocked 另需 `M>8`、`K>=8`、`N>=16`、`output_n_stride == 1` | 委托 A16 reference |
+| `TryRunGemmA32WBf16Avx2Fma` | `k > 0`、`a_k_stride() == 1`、`b_k_stride() == 1`、`c_n_stride() == 1` | 返回 false，调用方调用 W16 reference |
+| `RunGemmA16W16Avx2Fma` | 两个操作数 `k_stride == 1`；blocked 另需 `M>8`、`K>=8`、`N>=16`、`c_n_stride() == 1` | 委托 A16 reference |
 
 注意：`RunGemmA32W32Avx2` 自己不做 CPU 能力检测；descriptor 的 `cpu_requirements` 和 `CpuCapabilities` 已在 resolve 阶段保证 AVX2/FMA 可用。
 
@@ -248,7 +267,7 @@ K 连续内部按以下路径分派：
 - `3 <= M <= 9 && K >= 128 && N > 16`：按 16 列分组复用原始权重，走 row-pair；M=9 不再默认进入 blocked。
 - 其余：6×16 blocked；`K >= 2048 && N >= 1024` 时奇数尾行也并入 blocked，否则 `m_full` 取偶、M 尾最多 1 行。
 
-N 连续路径要求 `rhs_n_stride == 1` 且满足 `CanUseF32NContiguousAvx2`，内部使用 KC=128、4/2/1 行和 16 列；N 尾不足 16 列时委托 scalar。
+N 连续路径要求 `b_n_stride() == 1` 且满足 `CanUseF32NContiguousAvx2`，内部使用 KC=128、4/2/1 行和 16 列；N 尾不足 16 列时委托 scalar。
 
 **章节来源**
 - [gemm_internal.h:110-192](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L110-L192)
@@ -285,18 +304,20 @@ Linear 参数到 GEMM 参数的字段映射由 `MakeLinearGemmArgs` 完成，不
 
 | `LinearA32W32KernelArgs` | `GemmArgs` |
 |---|---|
-| `input` | `lhs` |
-| `weight` | `rhs` |
-| `output` | `output` |
+| `input` | `a` |
+| `weight` | `b` |
+| `output` | `c` |
 | `row_count` | `m` |
 | `out_features` | `n` |
 | `in_features` | `k` |
-| `input_row_stride` | `lhs_m_stride` |
-| `input_col_stride` | `lhs_k_stride` |
-| `weight_col_stride` | `rhs_k_stride` |
-| `weight_row_stride` | `rhs_n_stride` |
-| `output_row_stride` | `output_m_stride` |
-| `output_col_stride` | `output_n_stride` |
+| `input_row_stride` | `lda`（本路径恒为 `Row + NoTrans`） |
+| `input_col_stride` | `a_k_stride()` |
+| `weight_col_stride` | `b_k_stride()` |
+| `weight_row_stride` | `ldb`（本路径恒为 `Row + Trans`） |
+| `output_row_stride` | `ldc` |
+| `output_col_stride` | `c_n_stride()` |
+
+`MakeLinearGemmArgs` 在 `input_col_stride == 1`、`output_col_stride == 1` 时把 Linear 映射为 `layout=kRowMajor, trans_a=kNoTrans, trans_b=kTrans`；两个列 stride 任一非 1 时无法用 BLAS 契约表达，由绑定层改选 reference driver 而不是猜一个转置标志。
 
 `BuildLinearF32OptimizedArgs<Packed, Native>` 的选择顺序是：
 
@@ -338,9 +359,9 @@ identity optimized 的优先级高于 bpanel candidate，所以默认生产路�
 
 ```mermaid
 flowchart TD
-    Enter(["RunGemmA32W32Avx2"]) --> Base{"m/n/k>0、lhs_k_stride==1、<br/>output_n_stride==1？"}
+    Enter(["RunGemmA32W32Avx2"]) --> Base{"m/n/k>0、a_k_stride()==1、<br/>c_n_stride()==1？"}
     Base -->|否| Scalar["RunGemmA32W32Scalar"]
-    Base -->|是| RhsK{"rhs_k_stride == 1？"}
+    Base -->|是| RhsK{"b_k_stride() == 1？"}
     RhsK -->|是| KGroup{"3≤M≤9、K≥128、N>16？"}
     KGroup -->|是| ColGroup["16 列分组 row-pair<br/>权重按 16 列复用"]
     KGroup -->|否| KSmall{"M≤8 或 N<16？"}
@@ -348,7 +369,7 @@ flowchart TD
     KSmall -->|否| OddTail{"K≥2048 且 N≥1024？"}
     OddTail -->|是| BlockedOdd["6×16 blocked<br/>奇数尾行 1×16 并入"]
     OddTail -->|否| Blocked["6×16 blocked<br/>m_full 取偶，M 尾 1 行"]
-    RhsK -->|否| RhsN{"rhs_n_stride==1 且<br/>M≥4、K≥128、N≥64？"}
+    RhsK -->|否| RhsN{"b_n_stride()==1 且<br/>M≥4、K≥128、N≥64？"}
     RhsN -->|是| NContig["N 连续 direct AVX2<br/>KC=128、4/2/1 行、16 列"]
     RhsN -->|否| Scalar
     Scalar --> ScalarLayout{"k>0 且 A-K/输出-N 单位 stride？"}
@@ -425,11 +446,11 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 
 **N-contiguous 路径**（`RunRhsNContiguousRowBlock<Rows>`）：
 
-- 适用于 B 的 N 方向连续（`rhs_n_stride == 1`）、K 方向有跨度（例如 `[K, N]` 行主序）。
+- 适用于 B 的 N 方向连续（`b_n_stride() == 1`）、K 方向有跨度（例如 `[K, N]` 行主序）。
 - `NC=128`、`KC=128`；若 `N<=128`，单个 N 块覆盖全部输出，直接跑完整 K，避免部分和往返。
 - 遍历顺序是 K panel → N block → row → K；同一小块 B 页在推进 K 前被相邻 N tile 复用。
 - 最多 4 行的 sum 暂存为 `4 × 128` floats（2 KiB），不分配堆内存。
-- `N<=64 && K<=128 && rhs_k_stride<=64` 的 tiny 多行形状走 4 列轻量路径，避免宽暂存设置开销。
+- `N<=64 && K<=128 && b_k_stride()<=64` 的 tiny 多行形状走 4 列轻量路径，避免宽暂存设置开销。
 
 `kScalarSmallMMax = 8` 是保守分界，不是实测阈值；在 K-contiguous 下它只决定 panel 不适用的形状（M=2、K 太小、N 太窄）。
 
@@ -557,13 +578,13 @@ N 尾和 M 尾的语义：
 
 ### F32 AVX2 N 连续 direct
 
-当 RHS 是 `[K, N]` 行主序（`rhs_n_stride == 1`，`rhs_k_stride` 可大于 1），且 `M>=4、K>=128、N>=64` 时，`RunGemmA32W32Avx2` 走 `RunNContiguousPlanAvx2`：核心 `RunNContiguousDriverAvx2` 只覆盖 16 列对齐区，入口负责 N 尾。
+当 RHS 是 `[K, N]` 行主序（`b_n_stride() == 1`，`b_k_stride()` 可大于 1），且 `M>=4、K>=128、N>=64` 时，`RunGemmA32W32Avx2` 走 `RunNContiguousPlanAvx2`：核心 `RunNContiguousDriverAvx2` 只覆盖 16 列对齐区，入口负责 N 尾。
 
 - N 方向按 16 列切块；每个 K panel 深度 128。
 - 每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 4/2/1 行累加。
 - `kb == 0` 的首个 K panel 覆盖写输出；后续 panel 从输出读回部分和，继续按升序 K 累加。
 - 不足 16 列的 N 尾调整 RHS/output 指针后委托 scalar；不生成 B panel，也没有额外栈 scratch。
-- 不满足阈值或 `rhs_k_stride`/`rhs_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。
+- 不满足阈值或 `b_k_stride()`/`b_n_stride()` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。
 
 **章节来源**
 - [gemm_a32_w32_avx2.cpp:222-251](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp#L222-L251)
@@ -586,7 +607,7 @@ packed artifact 的物理轴顺序是 `[K-panel][N-block][K-row][N-lane]`，形�
 
 `RunPackedBBlockedValidated`：
 
-- `PlanPackedB` 在 `M>=9`、`N>=16`、`lhs_k_stride==1`、`output_n_stride==1` 且 `weight_n_offset%16==0` 时选择 blocked。
+- `PlanPackedB` 在 `M>=9`、`N>=16`、`a_k_stride()==1`、`c_n_stride()==1` 且 `weight_n_offset%16==0` 时选择 blocked。
 - `m_full = m - m%2`，`n_full = n - n%16`；首个 K panel 覆盖写核心，后续 panel 累加。
 - 循环顺序是 `kb → mb(48 行) → nb(16 列)`：A 面板 48×512（96 KiB）每个 `(kb, mb)` 打包一次，然后在 `nb` 方向复用；B 直接读 artifact。
 - 行循环使用共享 K4 内核的 6/4/2 行块。N 尾和 M 尾直接调用已校验的 scan，子切片继承父调用的 artifact。
@@ -638,8 +659,8 @@ reference 逐元素 byte-safe widening，按升序 K 做 F32 独立乘加；零 
 
 AVX2 driver：
 
-- 若 `lhs_k_stride != 1`、`rhs_k_stride != 1` 或任一维为 0，直接委托 A16 reference。
-- `M<=8`、`K<8`、`N<16` 或 `output_n_stride != 1` 时，按输出元素逐个调用 8-lane widening 点积。
+- 若 `a_k_stride() != 1`、`b_k_stride() != 1` 或任一维为 0，直接委托 A16 reference。
+- `M<=8`、`K<8`、`N<16` 或 `c_n_stride() != 1` 时，按输出元素逐个调用 8-lane widening 点积。
 - 否则进入 blocked：`MB=48`、`NC=128`、`KC=512`。
 - 对每个 `(mb, nb)` 输出块，先把 `48 × 128` FP32 sums 清零；然后在 K 面板循环里打包 A（48×512，96 KiB）、打包 B（512×16，32 KiB，N 尾补零）、做幅值门，并用 6/4/2 tile 累加到 sums。
 - 全部 K 面板结束后才把 sums 一次性舍入到输出 dtype。这是与其它路径最关键的差异：A16 不允许每个 K 面板都读写输出，否则 16-bit 舍入会累积。
@@ -1108,9 +1129,9 @@ graph LR
 | M=8/M=9 性能关系变化 | K 连续且 `K>=128,N>16` 时 M=3..9 都走 16 列 row-pair，M=9 不再默认进 blocked；只有 `N==16`，或 `N>16 && K<128` 的 M=9 才走 blocked；`M=9,N<16` 仍走 row pair | 先看 K/N 条件，再用 M=10/16 作为 blocked 起点评估 |
 | M=7 比 M=4/8 慢 | 奇数行由多目标点积处理 | 若业务固定为奇数 M，考虑补齐到偶数 |
 | N=17 时吞吐明显下降 | 16 列 blocked + 1 列 row pair | 这是 N 尾成本；关注真实 N 分布 |
-| N 连续形状没有命中 AVX2 | 需要 `rhs_n_stride==1` 且 `M>=4,K>=128,N>=64`；否则 scalar | 检查 Linear 权重布局与阈值；scalar 可能仍走 N 连续路径 |
+| N 连续形状没有命中 AVX2 | 需要 `b_n_stride()==1` 且 `M>=4,K>=128,N>=64`；否则 scalar | 检查 Linear 权重布局与阈值；scalar 可能仍走 N 连续路径 |
 | W16 结果走 reference | 幅值门失败、非有限输出、非单位 stride | 检查输入幅值、stride 与 dtype；参考实现是安全结果 |
-| A16 结果走 reference | 幅值门失败、输出非有限、形状不满足 blocked | 检查 K>=8、N>=16、output_n_stride==1 |
+| A16 结果走 reference | 幅值门失败、输出非有限、形状不满足 blocked | 检查 K>=8、N>=16、c_n_stride()==1 |
 | packed-B 返回 `InvalidArgument` | `n_blocks`、字节数、对齐或 slice 越界不匹配 | 用 `CpuBPanelF32Kc512Nr16PackedByteSize` 与 recipe 核对 |
 | 线程栈溢出 | A16 需要约 152 KiB，W16 packed-A 需要 128 KiB | 增大 worker 栈或改回 direct-A/较小 tile |
 | 性能数字与文档不符 | 机器不同、频率漂移、未交错 | 按目标机、同构建、随机交错重新采集 |
@@ -1216,7 +1237,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 | RHS N 连续但 K 不连续 | N 连续 direct（仅 F32 阈值内） | 不适用 | reference | reference |
 | A32/W16：`M<=8` | — | — | direct 2×4 | — |
 | A32/W16：`M>8` | — | — | blocked 6/4/2 | — |
-| A16/W16：`M>8,K>=8,N>=16,output_n_stride==1` | — | — | — | blocked 6/4/2 |
+| A16/W16：`M>8,K>=8,N>=16,c_n_stride()==1` | — | — | — | blocked 6/4/2 |
 | A16/W16：其余单位 stride 形状 | — | — | — | 逐输出 dot |
 | 非单位 lhs K / output N | scalar/reference | reference | reference | reference |
 | 非单位 rhs K/N 且都非连续 | reference | 不适用 | reference | reference |

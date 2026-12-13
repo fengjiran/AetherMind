@@ -202,18 +202,26 @@ K 连续路径的 `ComputeF32RowAvx2` 处理单行输出和行对分块后剩余
 ```mermaid
 classDiagram
     class GemmArgs {
-        +lhs
-        +rhs
-        +output
+        +layout
+        +trans_a
+        +trans_b
         +m
         +n
         +k
-        +lhs_m_stride
-        +lhs_k_stride
-        +rhs_k_stride
-        +rhs_n_stride
-        +output_m_stride
-        +output_n_stride
+        +alpha
+        +a
+        +lda
+        +b
+        +ldb
+        +beta
+        +c
+        +ldc
+        +a_m_stride()
+        +a_k_stride()
+        +b_k_stride()
+        +b_n_stride()
+        +c_m_stride()
+        +c_n_stride()
     }
 
     class PackedGemmF32Args {

@@ -49,13 +49,20 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
     const size_t weight_bytes = A16ElementBytes(params.operand_dtype);
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
 
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t lhs_k_stride = args.a_k_stride();
+    const int64_t rhs_k_stride = args.b_k_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t output_n_stride = args.c_n_stride();
+
     if (args.k == 0) {
         const float zero = 0.0F;
         for (int64_t row = 0; row < args.m; ++row) {
             for (int64_t col = 0; col < args.n; ++col) {
                 std::byte* const destination =
-                        args.output +
-                        (row * args.output_m_stride + col * args.output_n_stride) *
+                        args.c +
+                        (row * output_m_stride + col * output_n_stride) *
                                 output_bytes;
                 if (params.output_dtype == DataType::Float32()) {
                     std::memcpy(destination, &zero, sizeof(zero));
@@ -71,21 +78,21 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
     for (int64_t row = 0; row < args.m; ++row) {
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
-                    args.rhs + (col * args.rhs_n_stride) * weight_bytes;
+                    args.b + (col * rhs_n_stride) * weight_bytes;
             float sum = 0.0F;
             for (int64_t k = 0; k < args.k; ++k) {
                 const std::byte* const input_element =
-                        args.lhs +
-                        (row * args.lhs_m_stride + k * args.lhs_k_stride) *
+                        args.a +
+                        (row * lhs_m_stride + k * lhs_k_stride) *
                                 input_bytes;
                 const std::byte* const weight_element =
-                        weight_row + (k * args.rhs_k_stride) * weight_bytes;
+                        weight_row + (k * rhs_k_stride) * weight_bytes;
                 sum += LoadA16Element(input_element, params.operand_dtype) *
                        LoadA16Element(weight_element, params.operand_dtype);
             }
             std::byte* const destination =
-                    args.output +
-                    (row * args.output_m_stride + col * args.output_n_stride) *
+                    args.c +
+                    (row * output_m_stride + col * output_n_stride) *
                             output_bytes;
             StoreA16Element(destination, sum, params.output_dtype);
         }

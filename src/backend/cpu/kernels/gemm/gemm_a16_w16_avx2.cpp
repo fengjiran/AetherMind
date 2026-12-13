@@ -87,8 +87,9 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
     alignas(32) float panel_a[kGemmAvx2MB * kGemmAvx2KC];
     alignas(32) float panel_b[kGemmAvx2KC * kGemmAvx2NR];
     alignas(32) float sums[kGemmAvx2MB * kOutputColumns];
-    const size_t input_row_bytes = args.lhs_m_stride * sizeof(uint16_t);
-    const size_t weight_row_bytes = args.rhs_n_stride * sizeof(uint16_t);
+    const size_t input_row_bytes = args.a_m_stride() * sizeof(uint16_t);
+    const size_t weight_row_bytes = args.b_n_stride() * sizeof(uint16_t);
+    const int64_t output_m_stride = args.c_m_stride();
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
 
     for (int64_t mb = 0; mb < args.m; mb += kGemmAvx2MB) {
@@ -104,10 +105,10 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
                 const int64_t kc = std::min(args.k - kb, kGemmAvx2KC);
                 const size_t k_offset = kb * sizeof(uint16_t);
                 const float max_a = PackActivationRows<Widen>(
-                        args.lhs + mb * input_row_bytes + k_offset,
+                        args.a + mb * input_row_bytes + k_offset,
                         input_row_bytes, rows, padded_rows, kc, panel_a);
                 for (int64_t col = 0; col < cols; col += kGemmAvx2NR) {
-                    const auto* weight = args.rhs + (nb + col) * weight_row_bytes + k_offset;
+                    const auto* weight = args.b + (nb + col) * weight_row_bytes + k_offset;
                     const float max_b = cols - col >= kGemmAvx2NR
                                                 ? PackGemmW16BPanelAvx2<Widen>(weight, weight_row_bytes, kc, panel_b)
                                                 : PackWeightTail<Widen>(weight, weight_row_bytes, cols - col, kc, panel_b);
@@ -135,8 +136,8 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
                 }
             }
             for (int64_t row = 0; row < rows; ++row) {
-                auto* dest = args.output +
-                             ((mb + row) * args.output_m_stride + nb) * output_bytes;
+                auto* dest = args.c +
+                             ((mb + row) * output_m_stride + nb) * output_bytes;
                 for (int64_t col = 0; col < cols; ++col) {
                     const float value = sums[row * padded_cols + col];
                     if (!std::isfinite(value)) {
@@ -155,13 +156,13 @@ Status RunAvx2(const GemmA16W16Args& params) noexcept {
     const GemmArgs& args = params.gemm;
     // The vector loop requires unit column strides; any other positive layout
     // uses the scalar reference so the prepared arguments never fail.
-    if (args.lhs_k_stride != 1 || args.rhs_k_stride != 1 ||
+    if (args.a_k_stride() != 1 || args.b_k_stride() != 1 ||
         args.m == 0 || args.n == 0 || args.k == 0) {
         return RunGemmA16W16Reference(params);
     }
 
     if (args.m > 8 && args.k >= 8 && args.n >= kGemmAvx2NR &&
-        args.output_n_stride == 1) {
+        args.c_n_stride() == 1) {
         // A rejected block may follow completed blocks. The reference
         // overwrites the whole disjoint output in that case.
         return TryRunBlocked<Widen>(params) ? Status::Ok() : RunGemmA16W16Reference(params);
@@ -170,17 +171,21 @@ Status RunAvx2(const GemmA16W16Args& params) noexcept {
     const size_t input_bytes = A16ElementBytes(params.operand_dtype);
     const size_t weight_bytes = A16ElementBytes(params.operand_dtype);
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t output_n_stride = args.c_n_stride();
 
     for (int64_t row = 0; row < args.m; ++row) {
         const std::byte* const input_row =
-                args.lhs + (row * args.lhs_m_stride) * input_bytes;
+                args.a + (row * lhs_m_stride) * input_bytes;
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
-                    args.rhs + (col * args.rhs_n_stride) * weight_bytes;
+                    args.b + (col * rhs_n_stride) * weight_bytes;
             const float sum = DotProduct<Widen>(input_row, weight_row, args.k);
             StoreA16Element(
-                    args.output +
-                            (row * args.output_m_stride + col * args.output_n_stride) *
+                    args.c +
+                            (row * output_m_stride + col * output_n_stride) *
                                     output_bytes,
                     sum, params.output_dtype);
         }

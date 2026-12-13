@@ -23,8 +23,11 @@ namespace aethermind::cpu::detail {
 template<typename WeightOps, int Rows, int Cols>
 bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
                        float input_magnitude) noexcept {
-    const auto* input = reinterpret_cast<const float*>(args.lhs);
-    auto* output = reinterpret_cast<float*>(args.output);
+    const auto* input = reinterpret_cast<const float*>(args.a);
+    auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
     __m256 acc[Rows][Cols];
     for (int r = 0; r < Rows; ++r) {
         for (int c = 0; c < Cols; ++c) {
@@ -41,12 +44,12 @@ bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
     for (; k + 8 <= args.k; k += 8) {
         __m256 inputs[Rows];
         for (int r = 0; r < Rows; ++r) {
-            inputs[r] = _mm256_loadu_ps(input + (row + r) * args.lhs_m_stride + k);
+            inputs[r] = _mm256_loadu_ps(input + (row + r) * lhs_m_stride + k);
         }
 
         for (int c = 0; c < Cols; ++c) {
             const __m256 weights = WeightOps::LoadEight(
-                    args.rhs + ((col + c) * args.rhs_n_stride + k) * sizeof(uint16_t));
+                    args.b + ((col + c) * rhs_n_stride + k) * sizeof(uint16_t));
             __m256& magnitude = weight_magnitude[c % kMagnitudeChains];
             magnitude = _mm256_max_ps(magnitude, _mm256_andnot_ps(sign, weights));
             for (int r = 0; r < Rows; ++r) {
@@ -77,10 +80,10 @@ bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
     for (; k < args.k; ++k) {
         for (int c = 0; c < Cols; ++c) {
             const float weight = WeightOps::LoadOne(
-                    args.rhs + ((col + c) * args.rhs_n_stride + k) * sizeof(uint16_t));
+                    args.b + ((col + c) * rhs_n_stride + k) * sizeof(uint16_t));
             max_weight = std::max(max_weight, std::fabs(weight));
             for (int r = 0; r < Rows; ++r) {
-                results[r][c] += input[(row + r) * args.lhs_m_stride + k] * weight;
+                results[r][c] += input[(row + r) * lhs_m_stride + k] * weight;
             }
         }
     }
@@ -94,7 +97,7 @@ bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
             if (!std::isfinite(results[r][c])) {
                 return false;
             }
-            output[(row + r) * args.output_m_stride + col + c] = results[r][c];
+            output[(row + r) * output_m_stride + col + c] = results[r][c];
         }
     }
     return true;
@@ -102,12 +105,13 @@ bool TryGemmW16DotTile(const GemmArgs& args, int64_t row, int64_t col,
 
 template<typename WeightOps, int Rows>
 bool TryGemmW16Rows(const GemmArgs& args, int64_t row) noexcept {
-    const auto* input = reinterpret_cast<const float*>(args.lhs);
+    const auto* input = reinterpret_cast<const float*>(args.a);
+    const int64_t lhs_m_stride = args.a_m_stride();
     float max_input = 0.0f;
     for (int r = 0; r < Rows; ++r) {
         max_input = std::max(
                 max_input,
-                GemmInputMagnitude(input + (row + r) * args.lhs_m_stride, args.k));
+                GemmInputMagnitude(input + (row + r) * lhs_m_stride, args.k));
     }
 
     int64_t col = 0;
@@ -138,8 +142,11 @@ bool TryGemmW16Direct(const GemmArgs& args) noexcept {
 
 template<typename WeightOps, bool PackA>
 bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) noexcept {
-    const auto* input = reinterpret_cast<const float*>(args.lhs);
-    auto* output = reinterpret_cast<float*>(args.output);
+    const auto* input = reinterpret_cast<const float*>(args.a);
+    auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     // Reuse each B panel across a larger M block. Cap the logical direct A
     // footprint at 512 KiB per K panel to limit repeated reads and page walks;
@@ -147,20 +154,20 @@ bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
     constexpr int64_t kDirectRows = 252;
     static_assert(kDirectRows % kGemmAvx2MR6 == 0);
     const int64_t row_block = PackA ? kGemmAvx2MB : kDirectRows;
-    const int64_t a_stride = PackA ? kGemmAvx2KC : args.lhs_m_stride;
+    const int64_t a_stride = PackA ? kGemmAvx2KC : lhs_m_stride;
     alignas(32) float panel_a[PackA ? kGemmAvx2MB * kGemmAvx2KC : 1];
     alignas(32) float panel_b[kGemmAvx2KC * kGemmAvx2NR];
-    const size_t weight_row_bytes = args.rhs_n_stride * sizeof(uint16_t);
+    const size_t weight_row_bytes = static_cast<size_t>(rhs_n_stride) * sizeof(uint16_t);
     for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
         const int64_t kc = std::min(kGemmAvx2KC, args.k - kb);
         for (int64_t mb = 0; mb < m_full; mb += row_block) {
             // Both row_block candidates are even and m_full is rounded to an
             // even count, so every block decomposes into whole 6/4/2-row tiles.
             const int64_t rows = std::min(row_block, m_full - mb);
-            const float* src_a = input + mb * args.lhs_m_stride + kb;
+            const float* src_a = input + mb * lhs_m_stride + kb;
             float max_a = 0.0f;
             for (int64_t row = 0; row < rows; ++row) {
-                const float* src = src_a + row * args.lhs_m_stride;
+                const float* src = src_a + row * lhs_m_stride;
                 if constexpr (PackA) {
                     std::copy_n(src, kc, panel_a + row * kGemmAvx2KC);
                 }
@@ -169,7 +176,7 @@ bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
 
             const float* a = PackA ? panel_a : src_a;
             for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
-                const auto* src = args.rhs + (nb * args.rhs_n_stride + kb) * sizeof(uint16_t);
+                const auto* src = args.b + (nb * rhs_n_stride + kb) * sizeof(uint16_t);
                 if (const float max_b = PackGemmW16BPanelAvx2<WeightOps>(
                             src, weight_row_bytes, kc, panel_b);
                     !GemmReductionMagnitudeIsSafe(max_a, max_b, args.k)) {
@@ -179,17 +186,17 @@ bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
                 for (int64_t row = 0; row < rows;) {
                     const int64_t remaining = rows - row;
                     const float* a_row = a + row * a_stride;
-                    float* const out_row = output + (mb + row) * args.output_m_stride + nb;
+                    float* const out_row = output + (mb + row) * output_m_stride + nb;
                     if (remaining >= kGemmAvx2MR6) {
-                        AccumulateF32Tile6x16Avx2(a_row, panel_b, kc, args.output_m_stride,
+                        AccumulateF32Tile6x16Avx2(a_row, panel_b, kc, output_m_stride,
                                                   out_row, a_stride);
                         row += kGemmAvx2MR6;
                     } else if (remaining >= 4) {
-                        AccumulateF32Tile4x16Avx2(a_row, panel_b, kc, args.output_m_stride,
+                        AccumulateF32Tile4x16Avx2(a_row, panel_b, kc, output_m_stride,
                                                   out_row, a_stride);
                         row += 4;
                     } else {
-                        AccumulateF32Tile2x16Avx2(a_row, panel_b, kc, args.output_m_stride,
+                        AccumulateF32Tile2x16Avx2(a_row, panel_b, kc, output_m_stride,
                                                   out_row, a_stride);
                         row += 2;
                     }
@@ -202,8 +209,11 @@ bool TryGemmW16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
 
 template<typename WeightOps>
 bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
-    const auto* input = reinterpret_cast<const float*>(args.lhs);
-    auto* output = reinterpret_cast<float*>(args.output);
+    const auto* input = reinterpret_cast<const float*>(args.a);
+    auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
     // Even row count so the 6/4/2-row tile decomposition covers every blocked
     // row; at most one odd row remains for the direct M-tail path.
     const int64_t m_full = args.m - args.m % 2;
@@ -213,7 +223,7 @@ bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
     }
 
     for (int64_t row = 0; row < m_full; ++row) {
-        std::fill_n(output + row * args.output_m_stride, n_full, 0.0f);
+        std::fill_n(output + row * output_m_stride, n_full, 0.0f);
     }
 
     // A short K, such as the narrow-K LM head in the model fixture, has little
@@ -228,7 +238,7 @@ bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
 
     for (int64_t row = 0; row < m_full; ++row) {
         for (int64_t col = 0; col < n_full; ++col) {
-            if (!std::isfinite(output[row * args.output_m_stride + col])) {
+            if (!std::isfinite(output[row * output_m_stride + col])) {
                 return false;
             }
         }
@@ -238,8 +248,8 @@ bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
         GemmArgs edge = args;
         edge.m = m_full;
         edge.n -= n_full;
-        edge.rhs += (n_full * args.rhs_n_stride) * sizeof(uint16_t);
-        edge.output = reinterpret_cast<std::byte*>(output + n_full);
+        edge.b += (n_full * rhs_n_stride) * sizeof(uint16_t);
+        edge.c = reinterpret_cast<std::byte*>(output + n_full);
         if (!TryGemmW16Direct<WeightOps>(edge)) {
             return false;
         }
@@ -248,8 +258,8 @@ bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
     if (m_full < args.m) {
         GemmArgs edge = args;
         edge.m -= m_full;
-        edge.lhs = reinterpret_cast<const std::byte*>(input + m_full * args.lhs_m_stride);
-        edge.output = reinterpret_cast<std::byte*>(output + m_full * args.output_m_stride);
+        edge.a = reinterpret_cast<const std::byte*>(input + m_full * lhs_m_stride);
+        edge.c = reinterpret_cast<std::byte*>(output + m_full * output_m_stride);
         if (!TryGemmW16Direct<WeightOps>(edge)) {
             return false;
         }
@@ -260,7 +270,7 @@ bool TryGemmW16Blocked(const GemmArgs& args) noexcept {
 template<typename WeightOps>
 bool TryGemmA32W16Avx2Fma(const GemmArgs& args) noexcept {
     if (args.m == 0 || args.n == 0 || args.k == 0 ||
-        args.lhs_k_stride != 1 || args.rhs_k_stride != 1 || args.output_n_stride != 1) {
+        args.a_k_stride() != 1 || args.b_k_stride() != 1 || args.c_n_stride() != 1) {
         return false;
     }
     return args.m <= 8 ? TryGemmW16Direct<WeightOps>(args) : TryGemmW16Blocked<WeightOps>(args);

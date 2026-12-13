@@ -343,20 +343,13 @@ TEST(LinearA16Avx2Fma, BlockedProjectionPreservesBf16ProductOverflow) {
     WriteA16(weight.data(), 1.0F, dtype, (n - 1) * k);
     WriteA16(weight.data(), 2.0F, dtype, (n - 1) * k + 8);
     const cpu::detail::GemmA16W16Args args{
-            .gemm = {
-                    .lhs = input.data(),
-                    .rhs = weight.data(),
-                    .output = reinterpret_cast<std::byte*>(output.data()),
-                    .m = m,
-                    .n = n,
-                    .k = k,
-                    .lhs_m_stride = k,
-                    .lhs_k_stride = 1,
-                    .rhs_k_stride = 1,
-                    .rhs_n_stride = k,
-                    .output_m_stride = n,
-                    .output_n_stride = 1,
-            },
+            .gemm = cpu::detail::MakeGemmArgsFromStrides(
+                    input.data(), weight.data(),
+                    reinterpret_cast<std::byte*>(output.data()),
+                    m, n, k,
+                    k, 1,
+                    1, k,
+                    n, 1),
             .operand_dtype = dtype,
             .output_dtype = DataType::Float32(),
     };

@@ -48,19 +48,25 @@ const char* LayoutName(RhsLayout layout) noexcept {
 }
 
 Status ValidateGemmOutput(const cpu::detail::GemmArgs& args, float error_tolerance) {
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t lhs_k_stride = args.a_k_stride();
+    const int64_t rhs_k_stride = args.b_k_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t output_n_stride = args.c_n_stride();
     for (int64_t row = 0; row < args.m; ++row) {
         for (int64_t col = 0; col < args.n; ++col) {
             double expected = 0.0;
             for (int64_t inner = 0; inner < args.k; ++inner) {
-                auto a = static_cast<double>(reinterpret_cast<const float*>(args.lhs)[row * args.lhs_m_stride +
-                                                                                      inner * args.lhs_k_stride]);
-                auto b = static_cast<double>(reinterpret_cast<const float*>(args.rhs)[inner * args.rhs_k_stride +
-                                                                                      col * args.rhs_n_stride]);
+                auto a = static_cast<double>(reinterpret_cast<const float*>(args.a)[row * lhs_m_stride +
+                                                                                    inner * lhs_k_stride]);
+                auto b = static_cast<double>(reinterpret_cast<const float*>(args.b)[inner * rhs_k_stride +
+                                                                                    col * rhs_n_stride]);
                 expected += a * b;
             }
 
-            const float actual = reinterpret_cast<const float*>(args.output)[row * args.output_m_stride +
-                                                                             col * args.output_n_stride];
+            const float actual = reinterpret_cast<const float*>(args.c)[row * output_m_stride +
+                                                                        col * output_n_stride];
             const auto ref = static_cast<float>(expected);
             if (!std::isfinite(actual) || !std::isfinite(ref)) {
                 return Status::Internal(
@@ -116,20 +122,7 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
     FillDeterministic(lhs);
     FillDeterministic(rhs);
 
-    const cpu::detail::GemmArgs args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(output.data()),
-            .m = m,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1,
-            .rhs_n_stride = rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding,
-            .output_m_stride = n,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(output.data()), m, n, k, k, 1, rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1, rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding, n, 1);
 
     runner(args);
 

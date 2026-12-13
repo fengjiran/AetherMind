@@ -63,10 +63,10 @@ void AccumulateF32Tile6x16DupAvx2(const float* buf_a, const float* buf_b,
 
 void RunBlockedTile6DupADriverAvx2(const GemmArgs& args, int64_t m_full,
                                    int64_t n_full) noexcept {
-    const auto* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    const auto* const rhs_data = reinterpret_cast<const std::byte*>(args.rhs);
-    auto* const output_data = reinterpret_cast<float*>(args.output);
-    const size_t rhs_row_bytes = static_cast<size_t>(args.rhs_n_stride) * sizeof(float);
+    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
+    const auto* const rhs_data = reinterpret_cast<const std::byte*>(args.b);
+    auto* const output_data = reinterpret_cast<float*>(args.c);
+    const size_t rhs_row_bytes = static_cast<size_t>(args.b_n_stride()) * sizeof(float);
 
     // Both panels are reused across the other operand's block loop, which is
     // what lets the duplicated A layout amortize its 8x size amplification.
@@ -77,14 +77,14 @@ void RunBlockedTile6DupADriverAvx2(const GemmArgs& args, int64_t m_full,
         const int64_t kc_len = std::min(kCandidateKC, args.k - kb);
         for (int64_t mb = 0; mb < m_full; mb += kCandidateMC) {
             const int64_t mb_rows = std::min(kCandidateMC, m_full - mb);
-            PackGemmAPanelDupAvx2(lhs_data, args.lhs_m_stride, kb, mb, mb_rows,
+            PackGemmAPanelDupAvx2(lhs_data, args.a_m_stride(), kb, mb, mb_rows,
                                   kc_len, buf_a);
             for (int64_t nb = 0; nb < n_full; nb += kCandidateNC) {
                 const int64_t nb_len = std::min(kCandidateNC, n_full - nb);
                 for (int64_t sub = 0; sub < nb_len; sub += kCandidateNR) {
                     const auto* const b_source =
                             rhs_data +
-                            static_cast<size_t>((nb + sub) * args.rhs_n_stride + kb) *
+                            static_cast<size_t>((nb + sub) * args.b_n_stride() + kb) *
                                     sizeof(float);
                     PackGemmBPanelAvx2<F32GemmWeightOps, false>(
                             b_source, rhs_row_bytes, kc_len,
@@ -96,8 +96,8 @@ void RunBlockedTile6DupADriverAvx2(const GemmArgs& args, int64_t m_full,
                         AccumulateF32Tile6x16DupAvx2(
                                 buf_a + row * kc_len * 8,
                                 buf_b + sub * kCandidateKC, kc_len,
-                                args.output_m_stride,
-                                output_data + (mb + row) * args.output_m_stride + nb + sub,
+                                args.c_m_stride(),
+                                output_data + (mb + row) * args.c_m_stride() + nb + sub,
                                 kc_len * 8);
                     }
                 }
@@ -117,17 +117,17 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
     RunGemmA32W32Scalar(args);
 #else
     if (args.m < 9 || args.k <= 0 || args.n <= 0 ||
-        args.lhs_k_stride != 1 || args.rhs_k_stride != 1 ||
-        args.output_n_stride != 1) {
+        args.a_k_stride() != 1 || args.b_k_stride() != 1 ||
+        args.c_n_stride() != 1) {
         RunGemmA32W32Scalar(args);
         return;
     }
 
     const int64_t m_full = args.m - args.m % kCandidateMR6;
     const int64_t n_full = args.n - args.n % kCandidateNR;
-    auto* const output = reinterpret_cast<float*>(args.output);
+    auto* const output = reinterpret_cast<float*>(args.c);
     for (int64_t row = 0; row < m_full; ++row) {
-        std::fill_n(output + row * args.output_m_stride, n_full, 0.0F);
+        std::fill_n(output + row * args.c_m_stride(), n_full, 0.0F);
     }
     RunBlockedTile6DupADriverAvx2(args, m_full, n_full);
 
@@ -138,19 +138,19 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
         GemmArgs tail = args;
         tail.m = m_full;
         tail.n = args.n - n_full;
-        tail.rhs = reinterpret_cast<const std::byte*>(
-                reinterpret_cast<const float*>(args.rhs) + n_full * args.rhs_n_stride);
-        tail.output = reinterpret_cast<std::byte*>(output + n_full);
+        tail.b = reinterpret_cast<const std::byte*>(
+                reinterpret_cast<const float*>(args.b) + n_full * args.b_n_stride());
+        tail.c = reinterpret_cast<std::byte*>(output + n_full);
         RunGemmA32W32KContiguousAvx2(tail);
     }
 
     if (m_full < args.m) {
         GemmArgs tail = args;
         tail.m = args.m - m_full;
-        tail.lhs = reinterpret_cast<const std::byte*>(
-                reinterpret_cast<const float*>(args.lhs) + m_full * args.lhs_m_stride);
-        tail.output = reinterpret_cast<std::byte*>(
-                output + m_full * args.output_m_stride);
+        tail.a = reinterpret_cast<const std::byte*>(
+                reinterpret_cast<const float*>(args.a) + m_full * args.a_m_stride());
+        tail.c = reinterpret_cast<std::byte*>(
+                output + m_full * args.c_m_stride());
         RunGemmA32W32KContiguousAvx2(tail);
     }
 #endif

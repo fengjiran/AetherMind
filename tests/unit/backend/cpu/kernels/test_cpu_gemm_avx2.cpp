@@ -43,10 +43,10 @@ void ExpectAvx2NearReference(const cpu::detail::GemmArgs& candidate_args,
             2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(candidate_args.k));
     for (int64_t row = 0; row < candidate_args.m; ++row) {
         for (int64_t col = 0; col < candidate_args.n; ++col) {
-            const float actual = reinterpret_cast<const float*>(candidate_args.output)[row * candidate_args.output_m_stride +
-                                                                                       col * candidate_args.output_n_stride];
-            const float expected = reinterpret_cast<const float*>(reference_args.output)[row * reference_args.output_m_stride +
-                                                                                         col * reference_args.output_n_stride];
+            const float actual = reinterpret_cast<const float*>(candidate_args.c)[row * candidate_args.c_m_stride() +
+                                                                                  col * candidate_args.c_n_stride()];
+            const float expected = reinterpret_cast<const float*>(reference_args.c)[row * reference_args.c_m_stride() +
+                                                                                    col * reference_args.c_n_stride()];
             const float absolute_error = std::fabs(actual - expected);
             const float relative_error = absolute_error / std::max(std::fabs(expected), 1.0e-6F);
             EXPECT_TRUE(absolute_error <= scale_adjusted_absolute_tolerance ||
@@ -83,22 +83,9 @@ TEST_P(CPUKernelGemmAvx2FastPathTest, MatchesDoubleReferenceForKAndNTails) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = 1,
-            .n = test_case.n,
-            .k = test_case.k,
-            .lhs_m_stride = test_case.k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = weight_row_stride,
-            .output_m_stride = test_case.n,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), 1, test_case.n, test_case.k, test_case.k, 1, 1, weight_row_stride, test_case.n, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(candidate_args, reference_args);
 }
 
@@ -140,22 +127,9 @@ TEST(CPUKernelGemmAvx2, SupportsPaddedUnalignedInputsAndOutputGuards) {
     FillValues(lhs_storage);
     FillValues(rhs_storage);
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs_storage.data() + 1),
-            .rhs = reinterpret_cast<const std::byte*>(rhs_storage.data() + 1),
-            .output = reinterpret_cast<std::byte*>(candidate_storage.data() + 1),
-            .m = 1,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = weight_row_stride,
-            .output_m_stride = n,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs_storage.data() + 1), reinterpret_cast<const std::byte*>(rhs_storage.data() + 1), reinterpret_cast<std::byte*>(candidate_storage.data() + 1), 1, n, k, k, 1, 1, weight_row_stride, n, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_storage.data() + 1);
+    reference_args.c = reinterpret_cast<std::byte*>(reference_storage.data() + 1);
     ExpectAvx2NearReference(candidate_args, reference_args);
     EXPECT_EQ(candidate_storage.front(), 31.0F);
     EXPECT_EQ(candidate_storage.back(), 31.0F);
@@ -185,22 +159,9 @@ TEST(CPUKernelGemmAvx2, NContiguousPaddedRowsAndTailsMatchReference) {
                     std::numeric_limits<float>::quiet_NaN());
     }
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = m,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = lhs_m_stride,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = rhs_k_stride,
-            .rhs_n_stride = 1,
-            .output_m_stride = output_m_stride,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), m, n, k, lhs_m_stride, 1, rhs_k_stride, 1, output_m_stride, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(candidate_args, reference_args);
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = n; col < output_m_stride; ++col) {
@@ -226,22 +187,9 @@ TEST(CPUKernelGemmAvx2, NContiguousGateMinimumMatchesReference) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = m,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = rhs_k_stride,
-            .rhs_n_stride = 1,
-            .output_m_stride = output_m_stride,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), m, n, k, k, 1, rhs_k_stride, 1, output_m_stride, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(candidate_args, reference_args);
 }
 
@@ -276,22 +224,9 @@ TEST_P(CPUKernelGemmAvx2SmallMTest, MatchesDoubleReference) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = test_case.m,
-            .n = test_case.n,
-            .k = test_case.k,
-            .lhs_m_stride = lhs_m_stride,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = rhs_n_stride,
-            .output_m_stride = output_m_stride,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), test_case.m, test_case.n, test_case.k, lhs_m_stride, 1, 1, rhs_n_stride, output_m_stride, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(candidate_args, reference_args);
 
     // Output guards stay untouched in the padding past each logical row end.
@@ -340,22 +275,9 @@ TEST_P(CPUKernelGemmAvx2BlockedTest, MatchesDoubleReference) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = test_case.m,
-            .n = test_case.n,
-            .k = test_case.k,
-            .lhs_m_stride = lhs_m_stride,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = rhs_n_stride,
-            .output_m_stride = output_m_stride,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), test_case.m, test_case.n, test_case.k, lhs_m_stride, 1, 1, rhs_n_stride, output_m_stride, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(candidate_args, reference_args);
 
     for (int64_t row = 0; row < test_case.m; ++row) {
@@ -401,20 +323,7 @@ TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
     for (int64_t i = 0; i < n * k; ++i) {
         rhs[i] = static_cast<float>(i % 53 - 26) / 37.0F;
     }
-    cpu::detail::RunGemmA32W32KContiguousAvx2(cpu::detail::GemmArgs{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(output.data()),
-            .m = m,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = k,
-            .output_m_stride = n,
-            .output_n_stride = 1,
-    });
+    cpu::detail::RunGemmA32W32KContiguousAvx2(cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(output.data()), m, n, k, k, 1, 1, k, n, 1));
 
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {
@@ -446,40 +355,14 @@ TEST(CPUKernelGemmAvx2, FallsBackForGenericMAndNonUnitStrides) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = m,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = k + 3,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = k + 5,
-            .output_m_stride = n + 4,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), m, n, k, k + 3, 1, 1, k + 5, n + 4, 1);
     auto reference_args = candidate_args;
-    reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(candidate_args, reference_args);
 
-    const cpu::detail::GemmArgs strided_args{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = 1,
-            .n = 2,
-            .k = 3,
-            .lhs_m_stride = 6,
-            .lhs_k_stride = 2,
-            .rhs_k_stride = 7,
-            .rhs_n_stride = 2,
-            .output_m_stride = 6,
-            .output_n_stride = 2,
-    };
+    const cpu::detail::GemmArgs strided_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(candidate_output.data()), 1, 2, 3, 6, 2, 7, 2, 6, 2);
     auto strided_reference_args = strided_args;
-    strided_reference_args.output = reinterpret_cast<std::byte*>(reference_output.data());
+    strided_reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectAvx2NearReference(strided_args, strided_reference_args);
 }
 
@@ -491,18 +374,7 @@ TEST(CPUKernelGemmAvx2, AcceptsNullOutputForZeroColumns) {
     constexpr int64_t k = 16;
     const std::array<float, 9 * k> lhs{};
     for (const int64_t m: {2, 9}) {
-        const cpu::detail::GemmArgs args{
-                .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-                .m = m,
-                .n = 0,
-                .k = k,
-                .lhs_m_stride = k,
-                .lhs_k_stride = 1,
-                .rhs_k_stride = 1,
-                .rhs_n_stride = k,
-                .output_m_stride = 3,
-                .output_n_stride = 1,
-        };
+        const cpu::detail::GemmArgs args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), nullptr, nullptr, m, 0, k, k, 1, 1, k, 3, 1);
         cpu::detail::RunGemmA32W32Avx2(args);
     }
 }
@@ -514,29 +386,14 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
 
     std::array<float, 8> zero_output{};
     zero_output.fill(-7.0F);
-    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
-            .output = reinterpret_cast<std::byte*>(zero_output.data()),
-            .m = 1,
-            .n = 3,
-            .k = 0,
-            .output_m_stride = 5,
-            .output_n_stride = 1,
-    });
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::MakeGemmArgsFromStrides(nullptr, nullptr, reinterpret_cast<std::byte*>(zero_output.data()), 1, 3, 0, 0, 0, 0, 0, 5, 1));
     for (int64_t col = 0; col < 3; ++col) {
         EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F);
         EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)]));
     }
 
-    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
-            .m = 0,
-            .n = 3,
-            .k = 7,
-    });
-    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
-            .m = 1,
-            .n = 0,
-            .k = 7,
-    });
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::MakeGemmArgsFromStrides(nullptr, nullptr, nullptr, 0, 3, 7, 0, 0, 0, 0, 0, 0));
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::MakeGemmArgsFromStrides(nullptr, nullptr, nullptr, 1, 0, 7, 0, 0, 0, 0, 0, 0));
 
     constexpr std::array<float, 3> lhs = {1.0F, -2.0F, 0.5F};
     constexpr std::array<float, 6> rhs = {
@@ -548,37 +405,24 @@ TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
             4.0F,
     };
     std::array<float, 2> output = {101.0F, -101.0F};
-    cpu::detail::RunGemmA32W32Avx2(cpu::detail::GemmArgs{
-            .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-            .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-            .output = reinterpret_cast<std::byte*>(output.data()),
-            .m = 1,
-            .n = 2,
-            .k = 3,
-            .lhs_m_stride = 3,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = 3,
-            .output_m_stride = 2,
-            .output_n_stride = 1,
-    });
+    cpu::detail::RunGemmA32W32Avx2(cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(output.data()), 1, 2, 3, 3, 1, 1, 3, 2, 1));
     EXPECT_FLOAT_EQ(output[0], -0.5F);
     EXPECT_FLOAT_EQ(output[1], -4.5F);
 }
 
 void ExpectLayoutEntryMatchesUnifiedEntry(const cpu::detail::GemmArgs& args) {
-    std::vector<float> unified_output(static_cast<size_t>(args.m * args.output_m_stride),
+    std::vector<float> unified_output(static_cast<size_t>(args.m * args.c_m_stride()),
                                       std::numeric_limits<float>::quiet_NaN());
     std::vector<float> entry_output(unified_output.size(),
                                     std::numeric_limits<float>::quiet_NaN());
 
     cpu::detail::GemmArgs unified_args = args;
-    unified_args.output = reinterpret_cast<std::byte*>(unified_output.data());
+    unified_args.c = reinterpret_cast<std::byte*>(unified_output.data());
     cpu::detail::RunGemmA32W32Avx2(unified_args);
 
     cpu::detail::GemmArgs entry_args = args;
-    entry_args.output = reinterpret_cast<std::byte*>(entry_output.data());
-    if (args.rhs_k_stride == 1) {
+    entry_args.c = reinterpret_cast<std::byte*>(entry_output.data());
+    if (args.b_k_stride() == 1) {
         cpu::detail::RunGemmA32W32KContiguousAvx2(entry_args);
     } else {
         cpu::detail::RunGemmA32W32NContiguousAvx2(entry_args);
@@ -586,7 +430,7 @@ void ExpectLayoutEntryMatchesUnifiedEntry(const cpu::detail::GemmArgs& args) {
 
     for (int64_t row = 0; row < args.m; ++row) {
         for (int64_t col = 0; col < args.n; ++col) {
-            const size_t index = static_cast<size_t>(row * args.output_m_stride + col);
+            const size_t index = static_cast<size_t>(row * args.c_m_stride() + col);
             EXPECT_EQ(entry_output[index], unified_output[index])
                     << "m=" << args.m << " n=" << args.n << " k=" << args.k
                     << " row=" << row << " col=" << col;
@@ -606,19 +450,7 @@ TEST(CPUKernelGemmAvx2, KContiguousEntryMatchesUnifiedEntry) {
                 std::vector<float> rhs(static_cast<size_t>(n * k));
                 FillValues(lhs);
                 FillValues(rhs);
-                ExpectLayoutEntryMatchesUnifiedEntry(cpu::detail::GemmArgs{
-                        .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-                        .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-                        .m = m,
-                        .n = n,
-                        .k = k,
-                        .lhs_m_stride = k,
-                        .lhs_k_stride = 1,
-                        .rhs_k_stride = 1,
-                        .rhs_n_stride = k,
-                        .output_m_stride = n,
-                        .output_n_stride = 1,
-                });
+                ExpectLayoutEntryMatchesUnifiedEntry(cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), nullptr, m, n, k, k, 1, 1, k, n, 1));
             }
         }
     }
@@ -636,19 +468,7 @@ TEST(CPUKernelGemmAvx2, NContiguousEntryMatchesUnifiedEntry) {
                 std::vector<float> rhs(static_cast<size_t>(k * n));
                 FillValues(lhs);
                 FillValues(rhs);
-                ExpectLayoutEntryMatchesUnifiedEntry(cpu::detail::GemmArgs{
-                        .lhs = reinterpret_cast<const std::byte*>(lhs.data()),
-                        .rhs = reinterpret_cast<const std::byte*>(rhs.data()),
-                        .m = m,
-                        .n = n,
-                        .k = k,
-                        .lhs_m_stride = k,
-                        .lhs_k_stride = 1,
-                        .rhs_k_stride = n,
-                        .rhs_n_stride = 1,
-                        .output_m_stride = n,
-                        .output_n_stride = 1,
-                });
+                ExpectLayoutEntryMatchesUnifiedEntry(cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), nullptr, m, n, k, k, 1, n, 1, n, 1));
             }
         }
     }
@@ -658,17 +478,7 @@ TEST(CPUKernelGemmAvx2, NContiguousEntryMatchesUnifiedEntry) {
 
 cpu::detail::GemmArgs MakePlanArgs(int64_t m, int64_t n, int64_t k,
                                    int64_t rhs_k_stride, int64_t rhs_n_stride) {
-    return cpu::detail::GemmArgs{
-            .m = m,
-            .n = n,
-            .k = k,
-            .lhs_m_stride = k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = rhs_k_stride,
-            .rhs_n_stride = rhs_n_stride,
-            .output_m_stride = n,
-            .output_n_stride = 1,
-    };
+    return cpu::detail::MakeGemmArgsFromStrides(nullptr, nullptr, nullptr, m, n, k, k, 1, rhs_k_stride, rhs_n_stride, n, 1);
 }
 
 TEST(CPUKernelGemmAvx2Policy, RejectsZeroDimensionsAndNonUnitStrides) {
@@ -681,11 +491,11 @@ TEST(CPUKernelGemmAvx2Policy, RejectsZeroDimensionsAndNonUnitStrides) {
               F32RhsContiguity::kUnsupported);
 
     cpu::detail::GemmArgs args = MakePlanArgs(4, 64, 128, 1, 1);
-    args.lhs_k_stride = 2;
+    args.trans_a = cpu::detail::GemmTranspose::kTrans;
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kUnsupported);
 
     args = MakePlanArgs(4, 64, 128, 1, 1);
-    args.output_n_stride = 2;
+    args.layout = cpu::detail::GemmLayout::kColMajor;
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kUnsupported);
 }
 
@@ -812,7 +622,7 @@ TEST(CPUKernelGemmAvx2Policy, PackedBScanHandlesUnalignedSlicesAndInputKStride) 
     };
     EXPECT_EQ(cpu::detail::PlanPackedB(packed), PackedBStrategy::kScan);
     packed.weight_n_offset = 16;
-    packed.gemm.lhs_k_stride = 2;
+    packed.gemm.trans_a = cpu::detail::GemmTranspose::kTrans;
     EXPECT_EQ(cpu::detail::PlanPackedB(packed), PackedBStrategy::kScan);
 }
 
@@ -824,9 +634,9 @@ TEST(CPUKernelGemmAvx2Policy, PackedBReferenceHandlesStridedOutputAndZeroK) {
             .logical_k = 128,
             .n_blocks = 1,
     };
-    packed.gemm.output_n_stride = 2;
+    packed.gemm.layout = cpu::detail::GemmLayout::kColMajor;
     EXPECT_EQ(cpu::detail::PlanPackedB(packed), PackedBStrategy::kReference);
-    packed.gemm.output_n_stride = 1;
+    packed.gemm.layout = cpu::detail::GemmLayout::kRowMajor;
     packed.gemm.k = 0;
     packed.logical_k = 0;
     EXPECT_EQ(cpu::detail::PlanPackedB(packed), PackedBStrategy::kReference);

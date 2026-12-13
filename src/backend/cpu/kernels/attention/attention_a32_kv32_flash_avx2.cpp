@@ -226,25 +226,21 @@ void ComputeBlockScores(const FAQueryTile& query,
                         size_t kv_num,
                         float* scores) noexcept {
     const auto dim = static_cast<int64_t>(query.head_dim);
-    GemmArgs args{
-            .rhs = key_block,
-            .m = static_cast<int64_t>(query.entries_per_batch),
-            .n = static_cast<int64_t>(kv_num),
-            .k = dim,
-            .lhs_m_stride = dim,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = static_cast<int64_t>(token_stride / sizeof(float)),
-            .output_m_stride = kFlashKVBlockTokens,
-            .output_n_stride = 1,
-    };
+    GemmArgs args = MakeGemmArgsFromStrides(
+            nullptr, key_block, nullptr,
+            static_cast<int64_t>(query.entries_per_batch),
+            static_cast<int64_t>(kv_num),
+            dim,
+            dim, 1,
+            1, static_cast<int64_t>(token_stride / sizeof(float)),
+            kFlashKVBlockTokens, 1);
 
     // The tile always carries positive extents and the unit lhs K, rhs K and
     // output N strides the K-contiguous entry requires, so no per-block layout
     // selection is needed here.
     for (size_t batch = 0, i = 0; i < query.entry_num; ++batch, i += query.entries_per_batch) {
-        args.lhs = reinterpret_cast<const std::byte*>(query.data + batch * query.batch_stride);
-        args.output = reinterpret_cast<std::byte*>(scores + i * kFlashKVBlockTokens);
+        args.a = reinterpret_cast<const std::byte*>(query.data + batch * query.batch_stride);
+        args.c = reinterpret_cast<std::byte*>(scores + i * kFlashKVBlockTokens);
         RunGemmA32W32KContiguousAvx2(args);
     }
 

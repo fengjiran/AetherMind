@@ -163,7 +163,9 @@ void ExpectStridedReductionFallsBackToDoubleAccumulation(MatMulDriver run) {
             .m = 1,
             .n = 1,
             .k = 3,
-            .lhs_m_stride = 5,
+            // One row, so the row stride is never addressed; the non-unit K
+            // stride is what forces the double-accumulation fallback.
+            .lhs_m_stride = 1,
             .lhs_k_stride = 2,
             .rhs_k_stride = 1,
             .rhs_n_stride = 1,
@@ -335,21 +337,24 @@ TEST(CPUKernelMatMul, ReferenceExecutesRankTwoMatrices) {
 }
 
 TEST(CPUKernelMatMul, ReferenceNormalizesTransposeAndStridedLayouts) {
+    // A has padded rows, the transposed RHS carries its own padded pitch, and
+    // the output is column-major: one unit stride per operand, three different
+    // leading dimensions.
     constexpr int64_t lhs_shape[2] = {2, 3};
-    constexpr int64_t lhs_strides[2] = {7, 2};
+    constexpr int64_t lhs_strides[2] = {7, 1};
     constexpr int64_t rhs_shape[2] = {2, 3};
     constexpr int64_t rhs_strides[2] = {5, 1};
     constexpr int64_t output_shape[2] = {2, 2};
-    constexpr int64_t output_strides[2] = {8, 3};
+    constexpr int64_t output_strides[2] = {1, 8};
     std::array<float, 12> lhs{};
     std::array<float, 9> rhs{};
     std::array<float, 12> output{};
     lhs[0] = 1.0F;
-    lhs[2] = 2.0F;
-    lhs[4] = 3.0F;
+    lhs[1] = 2.0F;
+    lhs[2] = 3.0F;
     lhs[7] = -1.0F;
-    lhs[9] = 0.0F;
-    lhs[11] = 4.0F;
+    lhs[8] = 0.0F;
+    lhs[9] = 4.0F;
     rhs[0] = 2.0F;
     rhs[1] = 0.5F;
     rhs[2] = -2.0F;
@@ -368,9 +373,9 @@ TEST(CPUKernelMatMul, ReferenceNormalizesTransposeAndStridedLayouts) {
 
     ASSERT_TRUE(status.ok()) << status.ToString();
     EXPECT_FLOAT_EQ(output[0], -3.0F);
-    EXPECT_FLOAT_EQ(output[3], 8.0F);
-    EXPECT_FLOAT_EQ(output[8], -10.0F);
-    EXPECT_FLOAT_EQ(output[11], 5.0F);
+    EXPECT_FLOAT_EQ(output[8], 8.0F);
+    EXPECT_FLOAT_EQ(output[1], -10.0F);
+    EXPECT_FLOAT_EQ(output[9], 5.0F);
 }
 
 TEST(CPUKernelMatMul, ReferenceBroadcastsDifferentRankBatchDimensions) {

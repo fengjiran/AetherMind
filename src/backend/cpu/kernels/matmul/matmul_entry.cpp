@@ -6,6 +6,7 @@
 #include "aethermind/dtypes/bfloat16.h"
 #include "aethermind/dtypes/half.h"
 #include "aethermind/operators/op_params.h"
+#include "matmul_gemm_internal.h"
 #include "matmul_internal.h"
 #include "utils/overflow_check.h"
 
@@ -142,6 +143,14 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
     if (!has_output_elements) {
         ::new (params_buffer) MatMulArgs(built_args);
         return Status::Ok();
+    }
+
+    // Only an invocation that actually computes needs one unit stride per
+    // accessed operand; empty batches, empty outputs and zero-K reductions all
+    // returned above.
+    if (!IsGemmContractExpressible(built_args)) {
+        return Status::InvalidArgument(
+                "MatMul requires every operand to carry exactly one unit stride");
     }
 
     AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,

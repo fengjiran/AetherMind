@@ -10,20 +10,14 @@ void RunProjection(const GateUpLinearA32W32KernelArgs& args,
                    int64_t out_features,
                    int64_t output_row_stride,
                    int64_t output_col_stride) noexcept {
-    RunGemmA32W32Reference(GemmArgs{
-            .lhs = reinterpret_cast<const std::byte*>(args.in_features == 0 ? nullptr : args.input),
-            .rhs = reinterpret_cast<const std::byte*>(args.in_features == 0 ? nullptr : weight),
-            .output = reinterpret_cast<std::byte*>(output),
-            .m = args.row_count,
-            .n = out_features,
-            .k = args.in_features,
-            .lhs_m_stride = args.input_row_stride,
-            .lhs_k_stride = args.input_col_stride,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = args.in_features,
-            .output_m_stride = output_row_stride,
-            .output_n_stride = output_col_stride,
-    });
+    RunGemmA32W32Reference(MakeGemmArgsFromStrides(
+            reinterpret_cast<const std::byte*>(args.in_features == 0 ? nullptr : args.input),
+            reinterpret_cast<const std::byte*>(args.in_features == 0 ? nullptr : weight),
+            reinterpret_cast<std::byte*>(output),
+            args.row_count, out_features, args.in_features,
+            args.input_row_stride, args.input_col_stride,
+            1, args.in_features,
+            output_row_stride, output_col_stride));
 }
 
 } // namespace

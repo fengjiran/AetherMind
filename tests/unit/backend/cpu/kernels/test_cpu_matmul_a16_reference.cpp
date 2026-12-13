@@ -63,7 +63,8 @@ TYPED_TEST(CPUKernelMatMulA16Reference, ExecutesLoweredBroadcastTransposedMatMul
     EXPECT_EQ(plan->steps().front().kernel.name,
               dtype.IsFloat16() ? "cpu::matmul_f16_reference" : "cpu::matmul_bf16_reference");
 
-    const std::array<TypeParam, 12> lhs{1.0F, 0.0F, 2.0F, 0.0F, 3.0F, 0.0F, 0.0F, -1.0F, 0.0F, 0.0F, 0.0F, 4.0F};
+    const std::array<TypeParam, 12> lhs{1.0F, 2.0F, 3.0F, 0.0F, 0.0F, 0.0F,
+                                        0.0F, -1.0F, 0.0F, 4.0F, 0.0F, 0.0F};
     const std::array<TypeParam, 18> rhs{
             2.0F, 0.5F, -2.0F, -1.0F, 3.0F, 1.0F, // batch 0
             1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F,   // batch 1
@@ -72,10 +73,12 @@ TYPED_TEST(CPUKernelMatMulA16Reference, ExecutesLoweredBroadcastTransposedMatMul
     constexpr float padding = -77.0F;
     std::array<TypeParam, 24> output;
     output.fill(TypeParam(padding));
-    constexpr int64_t lhs_strides[] = {7, 7, 7, 2};
+    // One unit stride per operand: lhs K stride, rhs K stride and output N
+    // stride are all 1; the padded pitches are the leading dimensions.
+    constexpr int64_t lhs_strides[] = {7, 7, 7, 1};
     constexpr int64_t rhs_strides[] = {6, 3, 1};
     constexpr int64_t output_shape[] = {2, 3, 1, 2};
-    constexpr int64_t output_strides[] = {12, 4, 4, 2};
+    constexpr int64_t output_strides[] = {12, 4, 4, 1};
     test::ExecutionBindingCollector collector(*plan, runtime.GetAllocator(Device::CPU()));
     collector.Set(0, StepTensorBinding{
                              .inputs = {
@@ -90,8 +93,13 @@ TYPED_TEST(CPUKernelMatMulA16Reference, ExecutesLoweredBroadcastTransposedMatMul
     ASSERT_TRUE(status.ok()) << status.ToString();
     constexpr float expected[] = {-3.0F, 8.0F, 1.0F, 2.0F, 3.0F, 0.0F, -10.0F, 5.0F, -1.0F, 0.0F, 4.0F, -2.0F};
     for (size_t i = 0; i < std::size(expected); ++i) {
-        EXPECT_EQ(static_cast<float>(output[2 * i]), expected[i]) << i;
-        EXPECT_EQ(static_cast<float>(output[2 * i + 1]), padding) << i;
+        // Output batch axes are [2, 3]; each batch writes one row of two columns.
+        const size_t batch = i / 2;
+        const size_t offset = (batch / 3) * 12 + (batch % 3) * 4 + (i % 2);
+        EXPECT_EQ(static_cast<float>(output[offset]), expected[i]) << i;
+    }
+    for (const size_t lane: std::array<size_t, 12>{2, 3, 6, 7, 10, 11, 14, 15, 18, 19, 22, 23}) {
+        EXPECT_EQ(static_cast<float>(output[lane]), padding) << lane;
     }
 }
 

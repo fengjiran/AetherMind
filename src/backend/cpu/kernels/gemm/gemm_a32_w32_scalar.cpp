@@ -29,19 +29,23 @@ constexpr int64_t kScalarSmallMMax = 8;
 
 template<int Rows>
 void RunNContiguousSmallRowBlock(const GemmArgs& args, int64_t first_row) noexcept {
-    const auto* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    const auto* const rhs_data = reinterpret_cast<const float*>(args.rhs);
-    auto* const output_data = reinterpret_cast<float*>(args.output);
+    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
+    const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
+    auto* const output_data = reinterpret_cast<float*>(args.c);
+
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_k_stride = args.b_k_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     int64_t col = 0;
     for (; col + 4 <= args.n; col += 4) {
         std::array<std::array<float, 4>, Rows> sums{};
         int64_t inner = 0;
         for (; inner + 1 < args.k; inner += 2) {
-            const float* const weight0 = rhs_data + inner * args.rhs_k_stride + col;
-            const float* const weight1 = weight0 + args.rhs_k_stride;
+            const float* const weight0 = rhs_data + inner * rhs_k_stride + col;
+            const float* const weight1 = weight0 + rhs_k_stride;
             for (int r = 0; r < Rows; ++r) {
-                const float* const lhs = lhs_data + (first_row + r) * args.lhs_m_stride;
+                const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
                 const float lhs0 = lhs[inner];
                 const float lhs1 = lhs[inner + 1];
                 for (int c = 0; c < 4; ++c) {
@@ -52,9 +56,9 @@ void RunNContiguousSmallRowBlock(const GemmArgs& args, int64_t first_row) noexce
         }
 
         if (inner < args.k) {
-            const float* const weight = rhs_data + inner * args.rhs_k_stride + col;
+            const float* const weight = rhs_data + inner * rhs_k_stride + col;
             for (int r = 0; r < Rows; ++r) {
-                const float lhs = lhs_data[(first_row + r) * args.lhs_m_stride + inner];
+                const float lhs = lhs_data[(first_row + r) * lhs_m_stride + inner];
                 for (int c = 0; c < 4; ++c) {
                     sums[r][c] += lhs * weight[c];
                 }
@@ -63,18 +67,18 @@ void RunNContiguousSmallRowBlock(const GemmArgs& args, int64_t first_row) noexce
 
         for (int r = 0; r < Rows; ++r) {
             std::copy_n(sums[r].data(), 4,
-                        output_data + (first_row + r) * args.output_m_stride + col);
+                        output_data + (first_row + r) * output_m_stride + col);
         }
     }
 
     for (int r = 0; r < Rows; ++r) {
-        const float* const lhs = lhs_data + (first_row + r) * args.lhs_m_stride;
+        const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
         for (int64_t c = col; c < args.n; ++c) {
             float sum = 0.0f;
             for (int64_t inner = 0; inner < args.k; ++inner) {
-                sum += lhs[inner] * rhs_data[inner * args.rhs_k_stride + c];
+                sum += lhs[inner] * rhs_data[inner * rhs_k_stride + c];
             }
-            output_data[(first_row + r) * args.output_m_stride + c] = sum;
+            output_data[(first_row + r) * output_m_stride + c] = sum;
         }
     }
 }
@@ -85,15 +89,19 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
         // Bound B's physical span to 32 KiB. Wide accumulator setup is not
         // amortized on these tiny multi-row problems; large strides still use
         // the cache-aware path even when logical N is small.
-        if (args.n <= 64 && args.k <= 128 && args.rhs_k_stride <= 64) {
+        if (args.n <= 64 && args.k <= 128 && args.b_k_stride() <= 64) {
             RunNContiguousSmallRowBlock<Rows>(args, first_row);
             return;
         }
     }
 
-    const auto* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    const auto* const rhs_data = reinterpret_cast<const float*>(args.rhs);
-    auto* const output_data = reinterpret_cast<float*>(args.output);
+    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
+    const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
+    auto* const output_data = reinterpret_cast<float*>(args.c);
+
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_k_stride = args.b_k_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     // Visit adjacent N tiles within one K panel, so the same small group of
     // B pages is reused before advancing K. Merely tiling K inside a full-K
@@ -110,17 +118,17 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
             std::array<std::array<float, kScalarNContiguousBlock>, Rows> sums{};
             if (kb != 0) {
                 for (int r = 0; r < Rows; ++r) {
-                    const float* const output = output_data + (first_row + r) * args.output_m_stride + col;
+                    const float* const output = output_data + (first_row + r) * output_m_stride + col;
                     std::copy_n(output, width, sums[r].data());
                 }
             }
 
             int64_t inner = kb;
             for (; inner + 1 < k_end; inner += 2) {
-                const float* const weight0 = rhs_data + inner * args.rhs_k_stride + col;
-                const float* const weight1 = weight0 + args.rhs_k_stride;
+                const float* const weight0 = rhs_data + inner * rhs_k_stride + col;
+                const float* const weight1 = weight0 + rhs_k_stride;
                 for (int r = 0; r < Rows; ++r) {
-                    const float* const lhs = lhs_data + (first_row + r) * args.lhs_m_stride;
+                    const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
                     const float lhs0 = lhs[inner];
                     const float lhs1 = lhs[inner + 1];
                     for (int64_t c = 0; c < width; ++c) {
@@ -132,9 +140,9 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
             }
 
             if (inner < k_end) {
-                const float* const weight = rhs_data + inner * args.rhs_k_stride + col;
+                const float* const weight = rhs_data + inner * rhs_k_stride + col;
                 for (int r = 0; r < Rows; ++r) {
-                    const float lhs = lhs_data[(first_row + r) * args.lhs_m_stride + inner];
+                    const float lhs = lhs_data[(first_row + r) * lhs_m_stride + inner];
                     for (int64_t c = 0; c < width; ++c) {
                         sums[r][c] += lhs * weight[c];
                     }
@@ -142,7 +150,7 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
             }
 
             for (int r = 0; r < Rows; ++r) {
-                float* const output = output_data + (first_row + r) * args.output_m_stride + col;
+                float* const output = output_data + (first_row + r) * output_m_stride + col;
                 std::copy_n(sums[r].data(), width, output);
             }
             col += width;
@@ -154,21 +162,25 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
 template<int Rows>
 void RunRhsKContiguousOutputBlock(const GemmArgs& args, int64_t first_row,
                                   int64_t first_col) noexcept {
-    const auto* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    const auto* const rhs_data = reinterpret_cast<const float*>(args.rhs);
-    auto* const output_data = reinterpret_cast<float*>(args.output);
+    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
+    const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
+    auto* const output_data = reinterpret_cast<float*>(args.c);
+
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     std::array<const float*, Rows> lhs_rows{};
     std::array<float*, Rows> output_rows{};
     std::array<std::array<float, kScalarKContiguousOutputBlock>, Rows> sums{};
     for (int i = 0; i < Rows; ++i) {
-        lhs_rows[i] = lhs_data + (first_row + i) * args.lhs_m_stride;
-        output_rows[i] = output_data + (first_row + i) * args.output_m_stride + first_col;
+        lhs_rows[i] = lhs_data + (first_row + i) * lhs_m_stride;
+        output_rows[i] = output_data + (first_row + i) * output_m_stride + first_col;
     }
 
     std::array<const float*, kScalarKContiguousOutputBlock> weights{};
     for (int64_t c = 0; c < kScalarKContiguousOutputBlock; ++c) {
-        weights[c] = rhs_data + (first_col + c) * args.rhs_n_stride;
+        weights[c] = rhs_data + (first_col + c) * rhs_n_stride;
     }
 
     // Release builds compile with -O3: the constant-bound column loops below
@@ -205,16 +217,20 @@ void RunRhsKContiguousOutputBlock(const GemmArgs& args, int64_t first_row,
 template<int Rows>
 void RunRhsKContiguousOutputTail(const GemmArgs& args, int64_t first_row,
                                  int64_t first_col) noexcept {
-    const auto* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    const auto* const rhs_data = reinterpret_cast<const float*>(args.rhs);
-    auto* const output_data = reinterpret_cast<float*>(args.output);
+    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
+    const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
+    auto* const output_data = reinterpret_cast<float*>(args.c);
+
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     for (int r = 0; r < Rows; ++r) {
-        const float* const lhs = lhs_data + (first_row + r) * args.lhs_m_stride;
-        float* const output = output_data + (first_row + r) * args.output_m_stride;
+        const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
+        float* const output = output_data + (first_row + r) * output_m_stride;
         for (int64_t c = first_col; c < args.n; ++c) {
             float sum = 0.0f;
-            const float* weight = rhs_data + c * args.rhs_n_stride;
+            const float* weight = rhs_data + c * rhs_n_stride;
             for (int64_t inner = 0; inner < args.k; ++inner) {
                 sum += lhs[inner] * weight[inner];
             }
@@ -279,9 +295,14 @@ void RunGenericM(const GemmArgs& args) noexcept {
 }
 
 void RunRhsKContiguousPanelRows(const GemmArgs& args) noexcept {
-    const auto* lhs = reinterpret_cast<const float*>(args.lhs);
-    const auto* rhs = reinterpret_cast<const float*>(args.rhs);
-    auto* output = reinterpret_cast<float*>(args.output);
+    const auto* lhs = reinterpret_cast<const float*>(args.a);
+    const auto* rhs = reinterpret_cast<const float*>(args.b);
+    auto* output = reinterpret_cast<float*>(args.c);
+
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t rhs_n_stride = args.b_n_stride();
+    const int64_t output_m_stride = args.c_m_stride();
+
     alignas(64) float panel[kScalarKContiguousPanelDepth][kScalarKContiguousPanelColumns];
 
     // Multi-row (prefill-like) panel path: transpose a bounded B slice once for
@@ -294,13 +315,13 @@ void RunRhsKContiguousPanelRows(const GemmArgs& args) noexcept {
             const int64_t kc = std::min(kScalarKContiguousPanelDepth, args.k - kb);
             for (int64_t k = 0; k < kc; ++k) {
                 for (int64_t c = 0; c < kScalarKContiguousPanelColumns; ++c) {
-                    panel[k][c] = rhs[(col + c) * args.rhs_n_stride + kb + k];
+                    panel[k][c] = rhs[(col + c) * rhs_n_stride + kb + k];
                 }
             }
 
             for (int64_t row = 0; row < args.m; ++row) {
-                const float* input = lhs + row * args.lhs_m_stride + kb;
-                float* dst = output + row * args.output_m_stride + col;
+                const float* input = lhs + row * lhs_m_stride + kb;
+                float* dst = output + row * output_m_stride + col;
                 std::array<float, kScalarKContiguousPanelColumns> sums{};
                 if (kb != 0) {
                     std::copy_n(dst, kScalarKContiguousPanelColumns, sums.data());
@@ -321,8 +342,8 @@ void RunRhsKContiguousPanelRows(const GemmArgs& args) noexcept {
     if (col < args.n) {
         GemmArgs tail = args;
         tail.n -= col;
-        tail.rhs = reinterpret_cast<const std::byte*>(rhs + col * args.rhs_n_stride);
-        tail.output = reinterpret_cast<std::byte*>(output + col);
+        tail.b = reinterpret_cast<const std::byte*>(rhs + col * rhs_n_stride);
+        tail.c = reinterpret_cast<std::byte*>(output + col);
         RunGenericM<true>(tail);
     }
 }
@@ -336,12 +357,12 @@ void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
 
     // Preserve the reference's exact zero-inner semantics and retain it for
     // every layout that this candidate does not explicitly optimize.
-    if (args.k == 0 || args.lhs_k_stride != 1 || args.output_n_stride != 1) {
+    if (args.k == 0 || args.a_k_stride() != 1 || args.c_n_stride() != 1) {
         RunGemmA32W32Reference(args);
         return;
     }
 
-    if (args.rhs_k_stride == 1) {
+    if (args.b_k_stride() == 1) {
         if (args.m == 1) {
             RunRhsKContiguousRowBlock<1>(args, 0);
         } else if (args.m >= kScalarKContiguousPanelMinM && args.n >= kScalarKContiguousPanelColumns &&
@@ -356,7 +377,7 @@ void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
         return;
     }
 
-    if (args.rhs_n_stride == 1) {
+    if (args.b_n_stride() == 1) {
         if (args.m == 1) {
             RunRhsNContiguousRowBlock<1>(args, 0);
         } else {

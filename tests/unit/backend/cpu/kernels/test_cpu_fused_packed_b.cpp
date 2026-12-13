@@ -66,20 +66,7 @@ void ExpectSegmentNearReference(const std::vector<float>& input,
                                 const std::vector<float>& output,
                                 float guard) {
     std::vector<float> expected(static_cast<size_t>(rows * output_stride), guard);
-    const cpu::detail::GemmArgs reference{
-            .lhs = reinterpret_cast<const std::byte*>(input.data()),
-            .rhs = reinterpret_cast<const std::byte*>(weights.data() + weight_row_offset * k),
-            .output = reinterpret_cast<std::byte*>(expected.data()),
-            .m = rows,
-            .n = output_n,
-            .k = k,
-            .lhs_m_stride = k,
-            .lhs_k_stride = 1,
-            .rhs_k_stride = 1,
-            .rhs_n_stride = k,
-            .output_m_stride = output_stride,
-            .output_n_stride = 1,
-    };
+    const cpu::detail::GemmArgs reference = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(input.data()), reinterpret_cast<const std::byte*>(weights.data() + weight_row_offset * k), reinterpret_cast<std::byte*>(expected.data()), rows, output_n, k, k, 1, 1, k, output_stride, 1);
     cpu::detail::RunGemmA32W32Reference(reference);
     for (int64_t row = 0; row < rows; ++row) {
         for (int64_t col = 0; col < output_n; ++col) {

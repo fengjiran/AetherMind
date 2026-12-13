@@ -59,13 +59,16 @@ void PackF32APanelKc512(const float* lhs,
 // accumulate in double, matching the packed reference semantics.
 void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
     const GemmArgs& args = packed.gemm;
-    const float* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    float* const output_data = reinterpret_cast<float*>(args.output);
+    const float* const lhs_data = reinterpret_cast<const float*>(args.a);
+    float* const output_data = reinterpret_cast<float*>(args.c);
     const float* const packed_b_data = reinterpret_cast<const float*>(packed.packed_b);
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t lhs_k_stride = args.a_k_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     for (int64_t row = 0; row < args.m; ++row) {
-        const float* const lhs_row = lhs_data + row * args.lhs_m_stride;
-        float* const output_row = output_data + row * args.output_m_stride;
+        const float* const lhs_row = lhs_data + row * lhs_m_stride;
+        float* const output_row = output_data + row * output_m_stride;
         int64_t col = 0;
         for (; col < args.n &&
                (packed.weight_n_offset + col) % kPackedBNR != 0;
@@ -73,7 +76,7 @@ void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
             double sum = 0.0;
             const int64_t weight_n = packed.weight_n_offset + col;
             for (int64_t k = 0; k < args.k; ++k) {
-                sum += static_cast<double>(lhs_row[k * args.lhs_k_stride]) *
+                sum += static_cast<double>(lhs_row[k * lhs_k_stride]) *
                        static_cast<double>(packed_b_data[cpu::CpuBPanelF32Kc512Nr16ElementIndex(
                                weight_n, k, packed.n_blocks)]);
             }
@@ -94,7 +97,7 @@ void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
                 const float* const b_panel = packed_b_data + panel_index;
                 for (int64_t kk = 0; kk < kc_len; ++kk) {
                     const __m256 x = _mm256_broadcast_ss(
-                            lhs_row + (kb + kk) * args.lhs_k_stride);
+                            lhs_row + (kb + kk) * lhs_k_stride);
                     const float* const b_row = b_panel + kk * kPackedBNR;
                     acc0 = _mm256_fmadd_ps(x, _mm256_loadu_ps(b_row), acc0);
                     acc1 = _mm256_fmadd_ps(x, _mm256_loadu_ps(b_row + 8), acc1);
@@ -110,7 +113,7 @@ void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
             double sum = 0.0;
             const int64_t weight_n = packed.weight_n_offset + col;
             for (int64_t k = 0; k < args.k; ++k) {
-                sum += static_cast<double>(lhs_row[k * args.lhs_k_stride]) *
+                sum += static_cast<double>(lhs_row[k * lhs_k_stride]) *
                        static_cast<double>(packed_b_data[cpu::CpuBPanelF32Kc512Nr16ElementIndex(
                                weight_n, k, packed.n_blocks)]);
             }
@@ -128,9 +131,11 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
     // row; at most one odd row remains for the scan M-tail.
     const int64_t m_full = args.m - args.m % 2;
     const int64_t n_full = args.n - args.n % kPackedBNR;
-    const float* const lhs_data = reinterpret_cast<const float*>(args.lhs);
-    float* const output_data = reinterpret_cast<float*>(args.output);
+    const float* const lhs_data = reinterpret_cast<const float*>(args.a);
+    float* const output_data = reinterpret_cast<float*>(args.c);
     const float* const packed_b_data = reinterpret_cast<const float*>(packed.packed_b);
+    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t output_m_stride = args.c_m_stride();
 
     alignas(32) float buf_a[kPackedBMB * kPackedBKC];
     int64_t kb = 0;
@@ -140,7 +145,7 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
         const bool accumulate = kb != 0;
         for (int64_t mb = 0; mb < m_full; mb += kPackedBMB) {
             const int64_t mb_rows = std::min(kPackedBMB, m_full - mb);
-            PackF32APanelKc512(lhs_data, args.lhs_m_stride, kb, mb, mb_rows,
+            PackF32APanelKc512(lhs_data, lhs_m_stride, kb, mb, mb_rows,
                                kc_len, buf_a);
             for (int64_t nb = 0; nb < n_full; nb += kPackedBNR) {
                 const int64_t weight_n = packed.weight_n_offset + nb;
@@ -152,20 +157,20 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
                     const int64_t remaining = mb_rows - row;
                     AM_DCHECK(remaining % 2 == 0);
                     const float* const a_row = buf_a + row * kPackedBKC;
-                    float* const out_row = output_data + (mb + row) * args.output_m_stride + nb;
+                    float* const out_row = output_data + (mb + row) * output_m_stride + nb;
                     if (remaining >= kGemmAvx2MR6) {
                         AccumulateF32Tile6x16Avx2(a_row, b_panel, kc_len,
-                                                  args.output_m_stride, out_row, kPackedBKC,
+                                                  output_m_stride, out_row, kPackedBKC,
                                                   accumulate);
                         row += kGemmAvx2MR6;
                     } else if (remaining >= 4) {
                         AccumulateF32Tile4x16Avx2(a_row, b_panel, kc_len,
-                                                  args.output_m_stride, out_row, kPackedBKC,
+                                                  output_m_stride, out_row, kPackedBKC,
                                                   accumulate);
                         row += 4;
                     } else {
                         AccumulateF32Tile2x16Avx2(a_row, b_panel, kc_len,
-                                                  args.output_m_stride, out_row, kPackedBKC,
+                                                  output_m_stride, out_row, kPackedBKC,
                                                   accumulate);
                         row += 2;
                     }
@@ -180,14 +185,14 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
         PackedGemmF32Args right_edge = packed;
         right_edge.gemm.m = m_full;
         right_edge.gemm.n = args.n - n_full;
-        right_edge.gemm.output = reinterpret_cast<std::byte*>(output_data + n_full);
+        right_edge.gemm.c = reinterpret_cast<std::byte*>(output_data + n_full);
         right_edge.weight_n_offset += n_full;
         RunPackedBScanValidated(right_edge);
     }
     if (m_full < args.m) {
         PackedGemmF32Args bottom_edge = packed;
-        bottom_edge.gemm.lhs = reinterpret_cast<const std::byte*>(lhs_data + m_full * args.lhs_m_stride);
-        bottom_edge.gemm.output = reinterpret_cast<std::byte*>(output_data + m_full * args.output_m_stride);
+        bottom_edge.gemm.a = reinterpret_cast<const std::byte*>(lhs_data + m_full * lhs_m_stride);
+        bottom_edge.gemm.c = reinterpret_cast<std::byte*>(output_data + m_full * output_m_stride);
         bottom_edge.gemm.m = args.m - m_full;
         RunPackedBScanValidated(bottom_edge);
     }
@@ -204,10 +209,10 @@ Status RunPackedBChecked(const PackedGemmF32Args& packed,
     if (args.m == 0 || args.n == 0) {
         return Status::Ok();
     }
-    if (args.output == nullptr) {
+    if (args.c == nullptr) {
         return Status::InvalidArgument("Packed GEMM scan requires output data");
     }
-    if (args.k > 0 && args.lhs == nullptr) {
+    if (args.k > 0 && args.a == nullptr) {
         return Status::InvalidArgument("Packed GEMM scan requires input data");
     }
 

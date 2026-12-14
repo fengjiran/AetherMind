@@ -123,8 +123,8 @@ constexpr bool IsLeadingDimensionExpressible(int64_t a_m_stride, int64_t a_k_str
 ///   non-leading stride is implicitly 1.
 ///
 /// `alpha`/`beta` are part of the contract but only (1, 0) is implemented;
-/// ValidateGemmArgs rejects every other combination. `kConjTrans` is rejected
-/// outright rather than silently treated as `kTrans`.
+/// drivers assume that combination and never read the fields. `kConjTrans` is
+/// rejected outright rather than silently treated as `kTrans`.
 ///
 /// The precision-specific entry defines operand formats, accumulation and
 /// rounding; the pointers do not imply a dtype or relax alignment and
@@ -327,14 +327,6 @@ constexpr GemmArgs MakePackedGemmArgsFromStrides(const std::byte* a, std::byte* 
     args.ldb = 0;
     return args;
 }
-
-/// @brief Cold-path validation of one BLAS contract.
-///
-/// Rejects illegal enums, `kConjTrans`, negative extents, `lda`/`ldb`/`ldc`
-/// below their storage-shape lower bounds, and every `(alpha, beta)` other
-/// than `(1, 0)`. Pure, noexcept, no allocation; called by binding-time
-/// params builders, never on an execution path.
-Status ValidateGemmArgs(const GemmArgs& args) noexcept;
 
 /// @brief Pre-validated FP32 GEMM whose B operand is an opaque KC=512, NR=16 B-panel.
 ///

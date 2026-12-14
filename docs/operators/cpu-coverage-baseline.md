@@ -82,7 +82,7 @@ KV16 near-limit 验收模型（`.models/kv16-acceptance`，2048 capacity）由�
 | GateUpLinear | F32 / F32 / F32 | **unsupported** | `cpu::gate_up_linear_f32_w32_avx2_fma` |
 | GateUpLinear | F32 / F16 / F32 | **unsupported** | `cpu::gate_up_linear_f32_wf16_avx2_fma` |
 | GateUpLinear | F32 / BF16 / F32 | **unsupported** | `cpu::gate_up_linear_f32_wbf16_avx2_fma` |
-| MatMul | F32 / F32 / F32 | `cpu::matmul_f32_reference` | **unsupported** |
+| MatMul | F32 / F32 / F32 | `cpu::matmul_f32_avx2_fma`（无 AVX2/FMA 时 `cpu::matmul_f32_scalar`） | **unsupported** |
 | MatMul | F16 / F16 / F16 | `cpu::matmul_f16_reference` | **unsupported** |
 | MatMul | BF16 / BF16 / BF16 | `cpu::matmul_bf16_reference` | **unsupported** |
 
@@ -152,7 +152,7 @@ Add 另注册 Double/Int32/Int64（非 Llama 主链，未列入）；语义-only
 
 | 观察 | 源码依据 | 后续工作包 |
 |---|---|---|
-| FP32 Linear 已接入 scalar/AVX2 生产入口；MatMul 仍为 reference，不扩张未测 consumer | [linear_entry.cpp](../../src/backend/cpu/kernels/linear/linear_entry.cpp)、[matmul_entry.cpp](../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)、`GEMM_HAS_AVX2_FMA_KERNEL=1` | CPU-03 |
+| FP32 Linear 与 MatMul 已接入 scalar/AVX2 生产入口；MatMul 的 F32 reference 保留为 oracle、不再注册 | [linear_entry.cpp](../../src/backend/cpu/kernels/linear/linear_entry.cpp)、[matmul_entry.cpp](../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)、[GEMM 台账](gemm/execution-path-matrix.md) | CPU-03 |
 | F32 B-panel candidate priority 10，identity optimized 20；布局 promotion 继续由完整证据决定 | [linear_entry.cpp:999](../../src/backend/cpu/kernels/linear/linear_entry.cpp#L999)、[cpu_backend.cpp:405](../../src/backend/cpu/cpu_backend.cpp#L405) | CPU-03 promotion 决策 |
 | RmsNorm F32 plain＝AVX2/FMA（priority 20），packed-identity＝reference（priority 10）→ O2/packed F32 RMSNorm 落标量 | [rmsnorm_entry.cpp:534](../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L534)、[rmsnorm_entry.cpp:671](../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L671) | CPU-05（fused-vs-unfused） |
 | W16/A32 Linear/QKV/GateUp 已接入 SIMD/blocking，reference 保留为 ISA/布局/数值 fallback | [Linear 优化方案](linear/linear-optimization.md) | CPU-02（证据见机器记录） |

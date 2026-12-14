@@ -2,6 +2,7 @@
 
 - **优化提案**: [GEMM 优化方案](cpu-gemm-optimization.md)（FP32、FP16、BF16 的 CPU 优化与 CUDA 接续路线）
 - **专项提案**: [CPU GEMM Packed Weight 提案](cpu-gemm-packed-weight.md)（exact recipe 与 packed-B 具体化）
+- **消费者与执行路径台账**: [execution-path-matrix.md](execution-path-matrix.md)（基线 f27c4819；合同、布局与 driver 归属快照）
 - **规范**: [算子开发与优化工作流](../../guides/operator-development-workflow.md)
 
 ## 证据记录
@@ -19,7 +20,7 @@
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| 共享参数边界 | Implemented | 非模板 `GemmArgs`，A/B/output 为 byte 指针，stride 保持元素单位；明确的 `RunGemm*` entry 决定存储解释与数值合同，packed-B 参数及 F32 布局独立保留 |
+| 共享参数边界 | Implemented | BLAS 形 `GemmArgs`（layout/trans/lda/ldb/ldc + 派生 stride，由 `MakeGemmArgsFromStrides` 从已校验视图构造）；明确的 `RunGemm*` entry 决定存储解释与数值合同，packed-B 参数及 F16/BF16 合同独立保留。`alpha`/`beta` 仅实现 (1,0) 且 driver 不读取，见[台账](execution-path-matrix.md) |
 | portable scalar K-contiguous Prefill | Implemented / 本机 prepared 验证 | `M>=3,K>=32,N>=32` 的完整列块使用 16 KiB 临时权重 panel（`M=2` 只有一次 B 遍历，保留 4 列路径）；plain/identity 及 streaming 结果见[单机记录](benchmarks/54h5mmi-gemm.md#scalar-k-连续-prefill-的行块与临时权重块对照)。 |
 | portable scalar N-contiguous | Implemented / 本机 prepared 验证 | 单行使用专用入口，多行按 4/2/1 行分解。NC/KC、升序 K 与零分配合同沿用原实现。N 连续 plain Linear 的同形状对照见[单机记录](benchmarks/54h5mmi-gemm.md#scalar-n-连续路径的四行分块)。 |
 | exact recipe 生产链 | Implemented | descriptor → backend query → inference request → pack artifact → exact-key store / plan |
@@ -30,7 +31,7 @@
 | AVX2 Prefill 与 W16 Decode | Implemented | FP32 direct A 与 B panel 复用，W16/A32 SIMD panel 转置与单行幅值分链，同型 A16 的 FP32 分块累加。见 [实施顺序](cpu-gemm-optimization.md#71-cpu-0203-之后的实施顺序) 和 [机器记录](benchmarks/54h5mmi-gemm.md) |
 | FP32 AVX2 权重复用 | Implemented / 本机 prepared 验证 | K 连续的小 M 路径按 16 列复用权重，大投影的 blocked 尾行复用 B 面板。N 连续的多行 Linear 直接沿 N 向量化。[形状对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径) |
 | FP32 AVX2 6×16 寄存器分配 | Implemented / 本机 prepared 验证 | plain 和 identity 的直接 A tile 每次推进一个 K，热循环中的 12 个累加器驻留 YMM。[汇编与对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-6x16-微内核的指令吞吐) |
-| A16/W16 GEMM driver | Implemented | 同型 FP16/BF16 的 reference 和 ISA 路径通过共享参数供 Linear 调用，结果以同型 16-bit 或 FP32 写回。见 [内部合同](cpu-gemm-optimization.md#41-backend-internal-contracts) |
+| A16/B16 GEMM driver | Implemented | 同型 FP16/BF16 的 reference 和 ISA 路径通过共享参数供 Linear 调用，结果以同型 16-bit 或 FP32 写回。见 [内部合同](cpu-gemm-optimization.md#41-backend-internal-contracts) |
 | W16/A32 长 Prefill | Implemented | direct A 与有界 M block 的 B panel 复用。Decode 的单核带宽对照见 [机器记录](benchmarks/54h5mmi-gemm.md) |
 | CUDA | Proposed | 从 FP32 O1/plain 基线开始。见 [CUDA 接入顺序](cpu-gemm-optimization.md#74-cuda-接入顺序) |
 

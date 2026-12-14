@@ -35,7 +35,7 @@ template<class Widen>
 float PackActivationRows(const std::byte* source, size_t row_bytes,
                          int64_t rows, int64_t padded_rows, int64_t kc, float* panel) noexcept {
     __m256 max_vector = _mm256_setzero_ps();
-    float max_tail = 0.0F;
+    float max_tail = 0.0f;
     for (int64_t row = 0; row < rows; ++row) {
         const auto* input = source + row * row_bytes;
         auto* dest = panel + row * kGemmAvx2KC;
@@ -43,7 +43,7 @@ float PackActivationRows(const std::byte* source, size_t row_bytes,
         for (; k + 8 <= kc; k += 8) {
             const __m256 values = Widen::LoadEight(input + k * sizeof(uint16_t));
             _mm256_store_ps(dest + k, values);
-            const __m256 magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.0F), values);
+            const __m256 magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), values);
             max_vector = _mm256_max_ps(magnitude, max_vector);
         }
         for (; k < kc; ++k) {
@@ -52,7 +52,7 @@ float PackActivationRows(const std::byte* source, size_t row_bytes,
         }
     }
     for (int64_t row = rows; row < padded_rows; ++row) {
-        std::fill_n(panel + row * kGemmAvx2KC, kc, 0.0F);
+        std::fill_n(panel + row * kGemmAvx2KC, kc, 0.0f);
     }
     alignas(32) float magnitudes[8];
     _mm256_store_ps(magnitudes, max_vector);
@@ -65,14 +65,14 @@ float PackActivationRows(const std::byte* source, size_t row_bytes,
 template<class Widen>
 float PackWeightTail(const std::byte* source, size_t row_bytes,
                      int64_t cols, int64_t kc, float* panel) noexcept {
-    float magnitude = 0.0F;
+    float magnitude = 0.0f;
     for (int64_t k = 0; k < kc; ++k) {
         float* dest = panel + k * kGemmAvx2NR;
         for (int64_t col = 0; col < cols; ++col) {
             dest[col] = Widen::LoadOne(source + col * row_bytes + k * sizeof(uint16_t));
             magnitude = std::max(magnitude, std::fabs(dest[col]));
         }
-        std::fill(dest + cols, dest + kGemmAvx2NR, 0.0F);
+        std::fill(dest + cols, dest + kGemmAvx2NR, 0.0f);
     }
     return magnitude;
 }
@@ -100,7 +100,7 @@ bool TryRunBlocked(const GemmA16W16Args& params) noexcept {
         for (int64_t nb = 0; nb < args.n; nb += kOutputColumns) {
             const int64_t cols = std::min(args.n - nb, kOutputColumns);
             const int64_t padded_cols = (cols + kGemmAvx2NR - 1) / kGemmAvx2NR * kGemmAvx2NR;
-            std::fill_n(sums, padded_rows * padded_cols, 0.0F);
+            std::fill_n(sums, padded_rows * padded_cols, 0.0f);
             for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
                 const int64_t kc = std::min(args.k - kb, kGemmAvx2KC);
                 const size_t k_offset = kb * sizeof(uint16_t);

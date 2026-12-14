@@ -137,12 +137,12 @@ struct GemmArgs {
     int64_t m{};
     int64_t n{};
     int64_t k{};
-    float alpha = 1.0F;
+    float alpha = 1.0f;
     const std::byte* a{};
     int64_t lda{};
     const std::byte* b{};
     int64_t ldb{};
-    float beta = 0.0F;
+    float beta = 0.0f;
     std::byte* c{};
     int64_t ldc{};
 
@@ -289,12 +289,13 @@ static_assert(!IsLeadingDimensionExpressible(0, 0));
 ///
 /// Callers must reject inexpressible combinations with
 /// IsLeadingDimensionExpressible before converting; this function assumes them.
-constexpr GemmArgs MakeGemmArgsFromStrides(const std::byte* a, const std::byte* b,
-                                           std::byte* c, int64_t m, int64_t n, int64_t k,
+constexpr GemmArgs MakeGemmArgsFromStrides(const std::byte* a,
+                                           const std::byte* b,
+                                           std::byte* c,
+                                           int64_t m, int64_t n, int64_t k,
                                            int64_t a_m_stride, int64_t a_k_stride,
                                            int64_t b_k_stride, int64_t b_n_stride,
-                                           int64_t c_m_stride,
-                                           int64_t c_n_stride) noexcept {
+                                           int64_t c_m_stride, int64_t c_n_stride) noexcept {
     const bool row_major = c_n_stride == 1;
     const bool a_logical_row_major = a_k_stride == 1;
     const bool b_logical_row_major = b_n_stride == 1;
@@ -319,8 +320,7 @@ constexpr GemmArgs MakeGemmArgsFromStrides(const std::byte* a, const std::byte* 
 constexpr GemmArgs MakePackedGemmArgsFromStrides(const std::byte* a, std::byte* c,
                                                  int64_t m, int64_t n, int64_t k,
                                                  int64_t a_m_stride, int64_t a_k_stride,
-                                                 int64_t c_m_stride,
-                                                 int64_t c_n_stride) noexcept {
+                                                 int64_t c_m_stride, int64_t c_n_stride) noexcept {
     GemmArgs args = MakeGemmArgsFromStrides(a, nullptr, c, m, n, k, a_m_stride, a_k_stride,
                                             1, 1, c_m_stride, c_n_stride);
     args.b = nullptr;

@@ -57,7 +57,7 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
     const int64_t output_n_stride = args.c_n_stride();
 
     if (args.k == 0) {
-        const float zero = 0.0F;
+        const float zero = 0.0f;
         for (int64_t row = 0; row < args.m; ++row) {
             for (int64_t col = 0; col < args.n; ++col) {
                 std::byte* const destination =
@@ -79,7 +79,7 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
         for (int64_t col = 0; col < args.n; ++col) {
             const std::byte* const weight_row =
                     args.b + (col * rhs_n_stride) * weight_bytes;
-            float sum = 0.0F;
+            float sum = 0.0f;
             for (int64_t k = 0; k < args.k; ++k) {
                 const std::byte* const input_element =
                         args.a +

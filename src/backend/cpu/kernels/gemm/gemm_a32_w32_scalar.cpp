@@ -365,7 +365,8 @@ void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
     if (args.b_k_stride() == 1) {
         if (args.m == 1) {
             RunRhsKContiguousRowBlock<1>(args, 0);
-        } else if (args.m >= kScalarKContiguousPanelMinM && args.n >= kScalarKContiguousPanelColumns &&
+        } else if (args.m >= kScalarKContiguousPanelMinM &&
+                   args.n >= kScalarKContiguousPanelColumns &&
                    args.k >= kScalarKContiguousPanelMinK) {
             // Multi-row shapes amortize the transposed panel across all M rows.
             RunRhsKContiguousPanelRows(args);

@@ -71,7 +71,7 @@ void RunPackedBReferenceValidated(const PackedGemmF32Args& packed) noexcept {
         for (int64_t row = 0; row < args.m; ++row) {
             for (int64_t col = 0; col < args.n; ++col) {
                 output_data[row * output_m_stride +
-                            col * output_n_stride] = 0.0F;
+                            col * output_n_stride] = 0.0f;
             }
         }
         return;

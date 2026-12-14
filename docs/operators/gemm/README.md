@@ -20,7 +20,7 @@
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| 共享参数边界 | Implemented | BLAS 形 `GemmArgs`（layout/trans/lda/ldb/ldc + 派生 stride，由 `MakeGemmArgsFromStrides` 从已校验视图构造）；明确的 `RunGemm*` entry 决定存储解释与数值合同，packed-B 参数及 F16/BF16 合同独立保留。`alpha`/`beta` 仅实现 (1,0) 且 driver 不读取，见[台账](execution-path-matrix.md) |
+| 共享参数边界 | Implemented | 显式 stride 执行视图 `GemmArgs`（指针 + m/n/k + 六个元素 stride，无 layout/trans 与 alpha/beta）；`IsSupportedGemmStridePair` 在绑定期拒绝两个 stride 都非单位的被访问操作数；packed-B 参数及 F16/BF16 合同独立保留。见[台账](execution-path-matrix.md) |
 | portable scalar K-contiguous Prefill | Implemented / 本机 prepared 验证 | `M>=3,K>=32,N>=32` 的完整列块使用 16 KiB 临时权重 panel（`M=2` 只有一次 B 遍历，保留 4 列路径）；plain/identity 及 streaming 结果见[单机记录](benchmarks/54h5mmi-gemm.md#scalar-k-连续-prefill-的行块与临时权重块对照)。 |
 | portable scalar N-contiguous | Implemented / 本机 prepared 验证 | 单行使用专用入口，多行按 4/2/1 行分解。NC/KC、升序 K 与零分配合同沿用原实现。N 连续 plain Linear 的同形状对照见[单机记录](benchmarks/54h5mmi-gemm.md#scalar-n-连续路径的四行分块)。 |
 | exact recipe 生产链 | Implemented | descriptor → backend query → inference request → pack artifact → exact-key store / plan |

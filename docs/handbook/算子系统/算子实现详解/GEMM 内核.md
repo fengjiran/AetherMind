@@ -160,48 +160,39 @@ graph TB
 
 ### GemmArgs
 
-`GemmArgs` 是 backend-private、已由调用方验证的借用参数，字段顺序与 `cblas_sgemm` 一致。元素 stride 不是字段，而是 `(layout, trans, ld)` 的 `constexpr` 成员函数。
+`GemmArgs` 是 backend-private、已由调用方验证的借用执行视图：指针、逻辑形状和六个元素 stride。没有 layout/transpose 标志，也不携带 `alpha`/`beta`——契约固定为覆盖写 `C = A × B`。
 
 | 字段 | 含义 |
 |---|---|
-| `layout` | 三个操作数共用的存储顺序：`kRowMajor`(101) → `x[p*ld+q]`；`kColMajor`(102) → `x[p+q*ld]`。数值与 CBLAS 对齐，类型名独立以避免 ODR 冲突 |
-| `trans_a`、`trans_b` | 存储形状与逻辑形状的关系：`kNoTrans` 同形，`kTrans` 存转置。只改寻址，不搬数据 |
-| `m`、`n`、`k` | **逻辑**形状：`op(A)=[M,K]`、`op(B)=[K,N]`、`C=[M,N]` |
-| `alpha`、`beta` | BLAS 契约字段；当前仅实现 `(1, 0)`，driver 假定该组合且从不读取字段，目前没有运行时校验（合同债务） |
+| `m`、`n`、`k` | **逻辑**形状：`A=[M,K]`、`B=[K,N]`、`C=[M,N]` |
 | `a`、`b`、`c` | `std::byte*` 借用指针；不隐含 dtype、对齐或对象生命周期 |
-| `lda`、`ldb`、`ldc` | 存储 leading 轴的元素跨距；非 leading 方向隐含单位 stride |
+| `a_m_stride`、`a_k_stride` | A 沿 M / K 轴的元素跨距 |
+| `b_k_stride`、`b_n_stride` | B 沿 K / N 轴的元素跨距 |
+| `c_m_stride`、`c_n_stride` | C 沿 M / N 轴的元素跨距 |
 
-| 派生 stride（`constexpr` 成员函数） | 公式 |
-|---|---|
-| `a_m_stride()` / `a_k_stride()` | `IsLogicalRowMajor(layout, trans_a)` 时 `(lda, 1)`，否则 `(1, lda)` |
-| `b_k_stride()` / `b_n_stride()` | `IsLogicalRowMajor(layout, trans_b)` 时 `(ldb, 1)`，否则 `(1, ldb)` |
-| `c_m_stride()` / `c_n_stride()` | `kRowMajor` 时 `(ldc, 1)`，否则 `(1, ldc)`；C 没有转置标志 |
-
-**词汇分层**：契约层（本结构、`MinLda`/`MinLdb`/`MinLdc`、`MakeGemmArgsFromStrides`）一律用 BLAS 的 A/B/C；执行层（driver 内部局部变量与索引公式）一律用 `lhs`/`rhs`/`output`，因为那里关心的是"两个输入 + 一个输出"的角色而不是 BLAS 的字母。两层唯一的交汇点是每个 driver 入口的 6 行 hoist，它同时充当翻译表：
+**词汇一致**：契约字段与 driver 入口处 hoist 的局部变量同名，6 行 hoist 只是把字段读成局部整数：
 
 ```cpp
-const auto* const lhs = reinterpret_cast<const float*>(args.a);   // 契约 A → 执行 lhs
-const int64_t lhs_m_stride = args.a_m_stride();
-// rhs ← args.b / args.b_k_stride()，output ← args.c / args.c_m_stride()
+const auto* const lhs = reinterpret_cast<const float*>(args.a);
+const int64_t lhs_m_stride = args.a_m_stride;
+// rhs ← args.b / args.b_k_stride，output ← args.c / args.c_m_stride
 ```
 
-`MatMulArgs` 保持 `lhs`/`rhs`/`output`：它是 batch 描述而非 BLAS 契约，每个 batch 再转换成 `GemmArgs`。
-
-`IsLogicalRowMajor(layout, trans) = (layout == kRowMajor) == (trans == kNoTrans)`。因为 `(layout, trans)` 有 2:1 退化（`Row+NoTrans` ≡ `Col+Trans`），A/B 的四种组合只产生两种 stride 组合；C 没有 trans 标志，所以**整调用的 Row↔Col 切换不是 stride 等价变换**。这些映射、`ldx` 下界与"可被单个 leading dimension 描述"的判定，连同 5 条 CBLAS 枚举值对齐，共 53 条 `static_assert` 在 `gemm_internal.h` 里于编译期钉住。
+`MatMulArgs` 保持 `lhs`/`rhs`/`output`：它是 batch 描述，每个 batch 再构造 `GemmArgs`。
 
 合同要点：
 
-- 对外语义是覆盖写 `C = A × B`。K 面板之间的累加是 driver 内部状态，不扩展成公共 `alpha/beta` API。
+- 对外语义是覆盖写 `C = A × B`，没有缩放或累加语义。
 - `m == 0` 或 `n == 0` 是 no-op。
 - `k == 0` 时向每个输出元素写正零（F32 为 `+0.0F`，A16 为同宽位零），不读取 `a` 或 `b`。
-- `lda`/`ldb`/`ldc` 下界按**存储形状**计算（`trans` 会改变存储形状），由 `MinLda`/`MinLdb`/`MinLdc` 单一来源给出，并由编译期断言钉住；绑定期由调用方按同一公式校验。
+- 被访问的每个操作数必须至少含一个单位 stride（双单位是退化情形）；绑定期用 `IsSupportedGemmStridePair` 拒绝两个 stride 都非单位的组合，未被访问的操作数（空输出、零 K）不受此约束。
 - 每个入口自行解释存储格式。F32 入口把被访问的地址视为自然对齐的 `float`；`std::byte*` 不构成放宽 F16/BF16 或非对齐标量访问的许可。B16/A16 入口明确按 byte 读取 16-bit 元素。
 - 调用方负责 dtype、shape、stride、alias、地址范围与整数溢出校验；微内核不做高层合法性检查。
 - 输出必须 injective，且与输入/权重可证明不重叠。fallback 可能重算并覆盖已经写出的部分结果，因此这条约束是安全前提。
-- 契约给每个操作数只有一个 leading dimension，因此一对 stride 必须含单位 stride（双单位是 `lda=1` 的退化情形）。同一操作数两个 stride 都非单位时没有可命名的 `ld`，绑定期用 `IsLeadingDimensionExpressible` 拒绝，`MakeGemmArgsFromStrides` 假设调用方已完成该判定。
+- packed-B 路径的 `gemm.b` 与两个 B stride 必须为空/零，B 字节由 `packed_b` 描述。
 
 **章节来源**
-- [gemm_internal.h:24-350](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L350)
+- [gemm_internal.h:24-90](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L90)
 
 ### PackedGemmF32Args
 
@@ -317,7 +308,7 @@ Linear 参数到 GEMM 参数的字段映射由 `MakeLinearGemmArgs` 完成，不
 | `output_row_stride` | `ldc` |
 | `output_col_stride` | `c_n_stride()` |
 
-`MakeLinearGemmArgs` 在 `input_col_stride == 1`、`output_col_stride == 1` 时把 Linear 映射为 `layout=kRowMajor, trans_a=kNoTrans, trans_b=kTrans`；两个列 stride 任一非 1 时无法用 BLAS 契约表达，由绑定层改选 reference driver 而不是猜一个转置标志。
+`MakeLinearGemmArgs` 把 Linear 的输入/权重/输出行列 stride 直接映射为六个 `GemmArgs` stride（权重 `[N,K]` 时 B 的 K 轴为单位 stride）；输入或输出列 stride 任一非 1 时，绑定层按既有规则改选 reference driver。
 
 `BuildLinearF32OptimizedArgs<Packed, Native>` 通过共享的 `SelectLinearF32Driver` 选择：
 

@@ -185,6 +185,20 @@ Status MatMulF32ReferenceEntry(const KernelContext& context) noexcept {
     return RunMatMulF32Reference(*args);
 }
 
+Status MatMulF32ScalarEntry(const KernelContext& context) noexcept {
+    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
+    AM_DCHECK(args != nullptr);
+    return RunMatMulA32B32Scalar(*args);
+}
+
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+Status MatMulF32Avx2FmaEntry(const KernelContext& context) noexcept {
+    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
+    AM_DCHECK(args != nullptr);
+    return RunMatMulA32B32Avx2Fma(*args);
+}
+#endif
+
 template<typename T>
 Status MatMulA16B16ReferenceEntry(const KernelContext& context) noexcept {
     const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
@@ -214,6 +228,29 @@ KernelDef MakeMatMulReferenceDef(KernelFunc entry, std::string_view name) {
     };
 }
 
+KernelDef MakeMatMulF32OptimizedDef(KernelFunc entry, int priority,
+                                    CpuFeatureSet requirements,
+                                    std::string_view name) {
+    return KernelDef{
+            .op_type = OpType::kMatMul,
+            .selector = KernelSelector{
+                    .device_type = DeviceType::kCPU,
+                    .act_dtype = DataType::Float32(),
+                    .output_dtype = DataType::Float32(),
+                    .weight_dtype = DataType::Float32(),
+                    .weight_format = WeightFormat::kPlain,
+                    .phase = ExecPhase::kBoth,
+            },
+            .cpu_requirements = requirements,
+            .kernel_func = entry,
+            .priority = priority,
+            .params_size = sizeof(MatMulArgs),
+            .params_builder = &BuildMatMulReferenceArgs<float>,
+            .metadata_builder = &BuildMatMulMetadata,
+            .name = name,
+    };
+}
+
 } // namespace
 
 static_assert(std::is_trivially_destructible_v<MatMulArgs>);
@@ -221,13 +258,26 @@ static_assert(sizeof(MatMulArgs) <= kMaxKernelParamsSize);
 static_assert(alignof(MatMulArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(
-        CpuMatMulF32Reference,
-        MakeMatMulReferenceDef<float>(&MatMulF32ReferenceEntry, "cpu::matmul_f32_reference"));
-AM_REGISTER_KERNEL(
         CpuMatMulF16Reference,
         MakeMatMulReferenceDef<Half>(&MatMulA16B16ReferenceEntry<Half>, "cpu::matmul_f16_reference"));
 AM_REGISTER_KERNEL(
         CpuMatMulBf16Reference,
         MakeMatMulReferenceDef<BFloat16>(&MatMulA16B16ReferenceEntry<BFloat16>, "cpu::matmul_bf16_reference"));
+
+// Scalar keeps FP32 accumulation for every reference-legal layout and falls
+// back to the double-accumulation reference itself; it covers hosts without
+// AVX2/FMA. AVX2/FMA wins on vector hosts and uses the layout selector once
+// per batch.
+AM_REGISTER_KERNEL(
+        CpuMatMulF32Scalar,
+        MakeMatMulF32OptimizedDef(&MatMulF32ScalarEntry, 10, CpuFeatureSet{},
+                                  "cpu::matmul_f32_scalar"));
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+AM_REGISTER_KERNEL(
+        CpuMatMulF32Avx2Fma,
+        MakeMatMulF32OptimizedDef(&MatMulF32Avx2FmaEntry, 20,
+                                  CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                                  "cpu::matmul_f32_avx2_fma"));
+#endif
 
 } // namespace aethermind::cpu::detail

@@ -64,6 +64,22 @@ TEST_P(CpuIsaFallbackPolicy, PackedLinearKeepsIdentityRecipeWhenRequiredFeatureI
     EXPECT_NE(resolved->fn, nullptr);
 }
 
+TEST_P(CpuIsaFallbackPolicy, MatMulResolvesScalarWhenVectorFeaturesAreDisabled) {
+    const auto [disabled, phase] = GetParam();
+    CpuBackend backend(CpuFeaturePolicy{
+            .disabled_features = CpuFeatureSet::From({disabled}),
+    });
+
+    const auto resolved = backend.PrepareKernel(
+            OpType::kMatMul, CpuFloat32Selector(WeightFormat::kPlain, phase),
+            OpParams{MatMulParams{}});
+
+    ASSERT_TRUE(resolved.ok()) << resolved.status().ToString();
+    EXPECT_FALSE(backend.cpu_capabilities().effective_features.Contains(disabled));
+    EXPECT_EQ(resolved->name, "cpu::matmul_f32_scalar");
+    EXPECT_NE(resolved->fn, nullptr);
+}
+
 INSTANTIATE_TEST_SUITE_P(
         FeaturePolicies, CpuIsaFallbackPolicy,
         ::testing::Combine(::testing::Values(CpuFeature::kAvx2, CpuFeature::kFma),

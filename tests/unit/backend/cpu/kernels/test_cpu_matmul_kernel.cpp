@@ -86,11 +86,18 @@ SymbolicShape StaticShape(std::initializer_list<int64_t> dims) {
     return SymbolicShape(IntArrayView{shape});
 }
 
-TEST(CPUKernelMatMul, CpuBackendPreparesPlainF32ReferenceKernel) {
+TEST(CPUKernelMatMul, CpuBackendPreparesPlainF32Kernel) {
     const auto kernel = PrepareMatMulKernel(true);
     ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
+    CpuBackend backend;
+    bool vector = false;
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+    vector = backend.cpu_capabilities().effective_features.ContainsAll(
+            CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}));
+#endif
     EXPECT_EQ(kernel->op_type, OpType::kMatMul);
-    EXPECT_EQ(std::string_view{kernel->name}, "cpu::matmul_f32_reference");
+    EXPECT_EQ(std::string_view{kernel->name},
+              vector ? "cpu::matmul_f32_avx2_fma" : "cpu::matmul_f32_scalar");
     EXPECT_NE(kernel->fn, nullptr);
     EXPECT_NE(kernel->params_builder, nullptr);
     EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::MatMulArgs));

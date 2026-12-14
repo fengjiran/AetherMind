@@ -90,7 +90,7 @@ pad-0 满 tile **不等于**"kernel 永不做 tail 分支"。三类 tail 分别�
 - **N 尾（输出列）**：`AccumulateF32Tile6x16Avx2` 无条件写 16 列，`output_m_stride == n` 时写满会污染下一行（末行越界写出）。处理三选一（driver 内部实现选择）：masked/partial column store 写末块；NR<16 列变体（窄块）；N 尾交由 compatible packed driver（见 §3.6）。
 - **M 尾（输出行）**：`m % 2 != 0` 的底部行不能用满 6/4/2 行 microkernel，复用 §3.4 scan driver 的 MR∈{1..8} 广播变体（MR=余数行数）或交 compatible driver。
 
-今天 blocked 路径的 M/N 尾复用 row-pair 消费 plain B（`args.rhs + n_full*rhs_n_stride`），packed-only artifact 下该回退路径不存在——**这是 packed-B 相对 plain 路径的合同收窄，必须在 §3.6 逐条列出**，不能依赖"顺手复用"。
+今天 blocked 路径的 M/N 尾复用不打包直连小 M 微核（3×4/2×4/1×4）消费 plain B（`args.rhs + n_full*rhs_n_stride`），packed-only artifact 下该回退路径不存在——**这是 packed-B 相对 plain 路径的合同收窄，必须在 §3.6 逐条列出**，不能依赖"顺手复用"。
 
 ### 3.4 打包与消费 primitive（缺口 3、4）
 
@@ -148,7 +148,7 @@ Execute ── packed driver，零分配
 3. `m % mr != 0` 的 M 尾（同上）；
 4. `k == 0` → 直接写 `+0.0`（与 plain 一致），不读 artifact；
 5. `m == 0 || n == 0` → no-op；
-6. rhs 不再以裸指针出现：任何需要 plain B 的回退（如 row-pair 尾路径）在 packed 路径下都必须以 packed reference 完成，**不得**把 packed 字节流当作 plain B 解释。
+6. rhs 不再以裸指针出现：任何需要 plain B 的回退（如不打包直连尾路径）在 packed 路径下都必须以 packed reference 完成，**不得**把 packed 字节流当作 plain B 解释。
 
 ### 3.7 端到端时序
 

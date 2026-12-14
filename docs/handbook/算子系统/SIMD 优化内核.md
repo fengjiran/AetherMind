@@ -190,12 +190,12 @@ AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素�
 GEMM 是 CPU 后端最复杂的 SIMD 内核之一，覆盖：
 - Reference：双精度累加的数值基线。
 - Scalar optimized：纯标量优化 driver，支持 N 连续和 K 连续的 RHS。
-- AVX2/FMA：`M=1` 的单行内核、`M=2` 的 full-N 2×4 行对、`M=3..9,K>=128,N>16` 的 16 列权重复用、受限 M=9 或 `M>=10` 的 6×16 blocked。N 连续 RHS 在 `M>=4,K>=128,N>=64` 时走 KC=128 direct。另有 B panel 打包与 6/4/2 行分解。
+- AVX2/FMA：`M=1` 的单行 4 列余数内核、`M<=8` / `N<16` 的 full-N 3×4 直连微核（2/1 行余数）、`M=3..9,K>=128,N>16` 的 16 列分组直连微核、受限 M=9 或 `M>=10` 的 6×16 blocked。N 连续 RHS 在 `M>=4,K>=128,N>=64` 时走 KC=128 direct。另有 B panel 打包与 6/4/2 行分解。
 - packed-B：消费 `[K-panel][N-block][K-row][N-lane]` artifact 的 scan 与 blocked driver。
 - A32/B16 与 A16/B16：F16/BF16 widening、幅值安全域与同型 FP32 累加。
 - AVX-512 BF16/FP16：同型半精度或混合精度的原生点积扩展路径。
 
-K 连续路径的 `ComputeF32RowAvx2` 处理单行输出和行对分块后剩余的行。每组同时计算 4 列，共享 LHS 向量加载。最后不足 4 列时，逐列调用单目标点积。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+K 连续路径的 `ComputeF32UnpackedTile3x4Avx2` 按 3 行 × 4 列 × K8 处理并覆盖输出；M 按 3 行分块，余数 2/1 行分别使用 `ComputeF32UnpackedTile2x4Avx2` / `ComputeF32UnpackedTile1x4Avx2`；N 余数 2/1 列使用 `ComputeF32UnpackedResidualTileAvx2`，不再逐列调用单目标点积。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 
 逐文件调用链、参数合同、性能数据与 trade-off 见 [GEMM 内核](算子实现详解/GEMM%20内核.md)。
 
@@ -232,7 +232,7 @@ classDiagram
     class RunGemmA32B32RhsNContiguousAvx2
     class RunGemmA32B32PackedB
     class PackGemmBPanelAvx2
-    class ComputeF32RowPairAvx2
+    class ComputeF32UnpackedTile3x4Avx2
     class RunBlockedTile6DriverAvx2
 
     RunGemmA32B32Reference --> GemmArgs : "消费"
@@ -242,13 +242,13 @@ classDiagram
     RunGemmA32B32PackedB --> PackedGemmF32Args : "消费"
     RunBlockedTile6DriverAvx2 --> GemmArgs : "消费"
     PackGemmBPanelAvx2 --> GemmArgs : "生成 B panel"
-    ComputeF32RowPairAvx2 --> GemmArgs : "小 M 快速路径"
+    ComputeF32UnpackedTile3x4Avx2 --> GemmArgs : "小 M 直连路径"
 ```
 
 **图示来源**
 - [gemm_internal.h:20-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L194)
 - [gemm_avx2_internal.h:1-221](../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L1-L221)
-- [gemm_a32_b32_avx2.cpp:1-468](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L468)
+- [gemm_a32_b32_avx2.cpp:1-676](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L676)
 
 #### 数据对齐与输入合同
 - `GemmArgs` 使用字节指针，不放宽 dtype、对齐或对象访问规则。
@@ -259,21 +259,21 @@ classDiagram
 - 所有形状、步长、别名和越界访问由上层或 driver 校验；SIMD 内核本身不做完整高层合法性检查。
 
 #### 寄存器使用与循环展开
-- 小 M 行对路径每 8 宽 K 步复用两个 LHS 向量，四个列权重流式读取，峰值约 10 个 YMM 寄存器。
+- 小 M 直连 3×4 主微核每 8 宽 K 步加载 3 个 A 向量、逐列复用 1 个 B 临时向量，12 个累加器占满 16 个 YMM；2×4 余数 kernel 使用 8 个累加器，1×4 余数 kernel 使用双累加链。
 - Blocked GEMM 使用 6×16 micro-kernel，12 个独立累加器链覆盖 96 个输出 lane，饱和两个 FMA 端口；F32 6 行 direct K1，B16/A16/packed-B 及 F32 4/2/1 尾共享 K4；4×16/2×16 变体按 6/4/2 行分解复用同一 B panel。
 - F32 blocked 直接读 A（`broadcast_ss`）；B16 长 Prefill 直接读 A，短 K 打包 A；packed-B 与 A16 按 48 行块打包 A。
 - 主循环按 KC=512、NR=16、M block 分块：F32 direct-A 优先让 B panel 跨全部 M 复用；packed-B 优先让 A panel 跨全部 N 复用。
-- 尾部通过行对、多目标 dot product 或标量回退处理未对齐边界。
+- 尾部通过 3/2/1 行块、4/2/1 列余数 kernel 或标量 K 尾处理未对齐边界。
 
 #### 缓存友好性设计
 - B panel 预打包成 k-major 布局，使同一 K 面板内的多个 N 列共享一次内存加载；8 行一组的打包降低 L1 set 冲突。
-- 行对路径的 K-panel cache blocking 曾经测量并移除，因为面板级归约/累加器重建成本超过缓存复用收益；这不是 blocked 路径的 KC=512。
+- 小 M 直连路径的 K-panel cache blocking 曾经测量并移除，因为面板级归约/累加器重建成本超过缓存复用收益；这不是 blocked 路径的 KC=512。
 - 32 KiB B panel（512×16×4B）是当前 F32 blocked 的固定预算；B16 packed-A 为 128 KiB，A16 为 152 KiB。
 - KC=256、更宽 N 分块或更大 M block 尚未完成对照，不能宣称当前常量是跨平台最优值。
 
 **章节来源**
 - [gemm_internal.h:20-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L194)
-- [gemm_a32_b32_avx2.cpp:1-468](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L468)
+- [gemm_a32_b32_avx2.cpp:1-676](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L676)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### RMSNorm 内核
@@ -354,7 +354,7 @@ graph LR
 | 内核 | 主要策略 | 关键约束 |
 |---|---|---|
 | 点积 | 8 条独立累加链，主循环 64 元素，尾部 32/16/8 分段 | 调用方编译期 ISA 门控，AVX2 core 仅限 AVX2/FMA 构建 |
-| GEMM 小 M / K 连续 | 2 行 × 4 列 × K8 行对复用 LHS；`M=3..9,K>=128,N>16` 复用 16 列权重 | LHS K=1、RHS K=1、输出 N=1 |
+| GEMM 小 M / K 连续 | 3 行 × 4 列 × K8 直连主微核、2/1 行余数 kernel、2/1 列余数 kernel；`M=3..9,K>=128,N>16` 复用 16 列权重 | LHS K=1、RHS K=1、输出 N=1 |
 | GEMM N 连续 | KC=128、4/2/1 行、16 列 direct | M>=4、K>=128、N>=64、RHS N=1 |
 | GEMM blocked | 6/4/2 × 16 micro-kernel，B panel 预打包；F32 用 direct A | KC=512、NR=16、MR=6；M>=10，或受限 M=9 |
 | GEMM scalar | 4 列 K-contiguous、32×128 panel、NC/KC=128 | LHS K=1、输出 N=1，RHS K 或 N 连续 |
@@ -375,7 +375,7 @@ graph LR
 
 ### 缓存友好性
 - 使用 MC/NC/KC 分块降低 L1/L2 压力；F32 blocked 固定 KC=512、NR=16，N 连续 direct 使用独立 KC=128，B16/A16 另用 48 行 M block。
-- 避免过大的 panel 导致容量不足；行对路径的 K-panel 分块已移除，blocked 路径的 KC=512 不在同一结论内。
+- 避免过大的 panel 导致容量不足；小 M 直连路径的 K-panel 分块已移除，blocked 路径的 KC=512 不在同一结论内。
 - 对 small-M 路径保持短路径和低分支成本；M=1 主要受权重流带宽限制。
 
 ### 回退策略
@@ -498,10 +498,10 @@ AetherMind 的 CPU SIMD 内核采用“构建期工具链检测 + 运行期 CPU 
 - 对大矩阵乘法使用 MC/NC/KC 分块。
 - 预打包 B panel 提升空间局部性。
 - 谨慎评估 panel 大小，避免容量不足或打包开销过大。
-- 行对路径的 K-panel 分块因面板级归约开销大于复用收益被移除；blocked 路径保留 KC=512，但 KC=256 尚未完成对照。
+- 小 M 直连路径的 K-panel 分块因面板级归约开销大于复用收益被移除；blocked 路径保留 KC=512，但 KC=256 尚未完成对照。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:1-468](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L468)
+- [gemm_a32_b32_avx2.cpp:1-676](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L676)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### 安全回退与数值稳健性

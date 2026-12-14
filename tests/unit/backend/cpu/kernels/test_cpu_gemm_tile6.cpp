@@ -160,7 +160,7 @@ INSTANTIATE_TEST_SUITE_P(
         Tile6Boundaries,
         CPUKernelGemmTile6BoundaryTest,
         testing::Values(
-                // Production entry: narrow-N row pairs, 6/4/2-row blocked
+                // Production entry: narrow-N unpacked tiles, 6/4/2-row blocked
                 // decomposition and the odd-row tail.
                 Tile6Shape{Tile6Entry::kProduction, 9, 33, 9},
                 Tile6Shape{Tile6Entry::kProduction, 10, 17, 17},
@@ -276,7 +276,7 @@ TEST(CPUKernelGemmTile6, HandlesSmallMAndNContiguousWeights) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
 
-    // The production entry uses row pairs here. DupA falls back to scalar.
+    // The production entry uses the unpacked small-M tiles here. DupA falls back to scalar.
     constexpr int64_t small_m = 3;
     constexpr int64_t k = 257;
     constexpr int64_t n = 129;

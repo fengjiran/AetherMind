@@ -125,7 +125,7 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
 // accumulator chains per row span the 16 output columns, and the K loop is
 // unrolled by 4 to amortize loop overhead. With N=6 the twelve chains keep
 // both FMA ports busy; the smaller tiles cover M-tail rows with the same
-// panel flow instead of falling back to the row-pair kernel. The B panel is
+// panel flow instead of falling back to the unpacked small-M kernel. The B panel is
 // k-major with an NR=16 row stride; `load_a(r, kk)` supplies the A operand
 // for row r at K index kk and differs between the direct-broadcast and
 // broadcast-packed variants. `accumulate=false` overwrites the output tile and

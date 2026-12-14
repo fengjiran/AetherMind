@@ -52,7 +52,20 @@ Status RunMatMulBatches(const MatMulArgs& args, RunGemm run_gemm) noexcept {
             output_offset += coordinate * static_cast<std::uintptr_t>(args.output_batch_strides[axis]);
         }
 
-        const GemmArgs matrix = GemmArgs{.a = args.k == 0 ? nullptr : args.lhs + lhs_offset * ElementBytes, .b = args.k == 0 ? nullptr : args.rhs + rhs_offset * ElementBytes, .c = args.output + output_offset * ElementBytes, .m = args.m, .n = args.n, .k = args.k, .a_m_stride = args.lhs_m_stride, .a_k_stride = args.lhs_k_stride, .b_k_stride = args.rhs_k_stride, .b_n_stride = args.rhs_n_stride, .c_m_stride = args.output_m_stride, .c_n_stride = args.output_n_stride};
+        const GemmArgs matrix = GemmArgs{
+                .a = args.k == 0 ? nullptr : args.lhs + lhs_offset * ElementBytes,
+                .b = args.k == 0 ? nullptr : args.rhs + rhs_offset * ElementBytes,
+                .c = args.output + output_offset * ElementBytes,
+                .m = args.m,
+                .n = args.n,
+                .k = args.k,
+                .a_m_stride = args.lhs_m_stride,
+                .a_k_stride = args.lhs_k_stride,
+                .b_k_stride = args.rhs_k_stride,
+                .b_n_stride = args.rhs_n_stride,
+                .c_m_stride = args.output_m_stride,
+                .c_n_stride = args.output_n_stride,
+        };
         if constexpr (std::is_void_v<std::invoke_result_t<RunGemm, const GemmArgs&>>) {
             run_gemm(matrix);
         } else {

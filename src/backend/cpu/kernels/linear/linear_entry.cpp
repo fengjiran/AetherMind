@@ -547,7 +547,20 @@ Status BuildLinearA16Args(const KernelParamsBuildContext& context,
                                    output_analysis.row_stride(), output_analysis.column_stride())) {
         return Status::InvalidArgument("A16 Linear requires one unit stride per accessed operand");
     }
-    gemm = GemmArgs{.a = static_cast<const std::byte*>(input.data()), .b = static_cast<const std::byte*>(weight.data()), .c = static_cast<std::byte*>(output.data()), .m = input_analysis.row_count(), .n = out_features, .k = in_features, .a_m_stride = input_analysis.row_stride(), .a_k_stride = input_analysis.column_stride(), .b_k_stride = weight_analysis.column_stride(), .b_n_stride = weight_analysis.row_stride(), .c_m_stride = output_analysis.row_stride(), .c_n_stride = output_analysis.column_stride()};
+    gemm = GemmArgs{
+            .a = static_cast<const std::byte*>(input.data()),
+            .b = static_cast<const std::byte*>(weight.data()),
+            .c = static_cast<std::byte*>(output.data()),
+            .m = input_analysis.row_count(),
+            .n = out_features,
+            .k = in_features,
+            .a_m_stride = input_analysis.row_stride(),
+            .a_k_stride = input_analysis.column_stride(),
+            .b_k_stride = weight_analysis.column_stride(),
+            .b_n_stride = weight_analysis.row_stride(),
+            .c_m_stride = output_analysis.row_stride(),
+            .c_n_stride = output_analysis.column_stride(),
+    };
     ::new (params_buffer) GemmA16B16Args(args);
     return Status::Ok();
 }
@@ -680,7 +693,20 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
                                    output_analysis.row_stride(), output_analysis.column_stride())) {
         return Status::InvalidArgument("Packed A16 Linear requires one unit stride per accessed operand");
     }
-    gemm = GemmArgs{.a = static_cast<const std::byte*>(input.data()), .b = static_cast<const std::byte*>(packed.data), .c = static_cast<std::byte*>(output.data()), .m = input_analysis.row_count(), .n = out_features, .k = in_features, .a_m_stride = input_analysis.row_stride(), .a_k_stride = input_analysis.column_stride(), .b_k_stride = 1, .b_n_stride = in_features, .c_m_stride = output_analysis.row_stride(), .c_n_stride = output_analysis.column_stride()};
+    gemm = GemmArgs{
+            .a = static_cast<const std::byte*>(input.data()),
+            .b = static_cast<const std::byte*>(packed.data),
+            .c = static_cast<std::byte*>(output.data()),
+            .m = input_analysis.row_count(),
+            .n = out_features,
+            .k = in_features,
+            .a_m_stride = input_analysis.row_stride(),
+            .a_k_stride = input_analysis.column_stride(),
+            .b_k_stride = 1,
+            .b_n_stride = in_features,
+            .c_m_stride = output_analysis.row_stride(),
+            .c_n_stride = output_analysis.column_stride(),
+    };
     ::new (params_buffer) GemmA16B16Args(args);
     return Status::Ok();
 }

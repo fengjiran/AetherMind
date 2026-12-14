@@ -140,7 +140,20 @@ Status ValidateLinearAgainstGemmReference(const ResolvedKernel& kernel,
     const auto output_elements = static_cast<size_t>(m * n);
     std::vector<float> expected(output_elements,
                                 std::numeric_limits<float>::quiet_NaN());
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(input), .b = reinterpret_cast<const std::byte*>(weight), .c = reinterpret_cast<std::byte*>(expected.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = n, .c_n_stride = 1});
+    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(input),
+            .b = reinterpret_cast<const std::byte*>(weight),
+            .c = reinterpret_cast<std::byte*>(expected.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    });
 
     std::fill_n(output, output_elements, std::numeric_limits<float>::quiet_NaN());
     AM_RETURN_IF_ERROR(InvokePreparedLinear(kernel, prepared));

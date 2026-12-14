@@ -132,7 +132,20 @@ TEST_P(CPUKernelGemmTile6BoundaryTest, MatchesDoubleReference) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(candidate_output.data()), .m = test_case.m, .n = test_case.n, .k = test_case.k, .a_m_stride = lhs_m_stride, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = rhs_n_stride, .c_m_stride = output_m_stride, .c_n_stride = 1};
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+            .m = test_case.m,
+            .n = test_case.n,
+            .k = test_case.k,
+            .a_m_stride = lhs_m_stride,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = rhs_n_stride,
+            .c_m_stride = output_m_stride,
+            .c_n_stride = 1,
+    };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectTile6NearReference(test_case.entry, candidate_args, reference_args);
@@ -186,7 +199,20 @@ TEST(CPUKernelGemmTile6, OverwritesNanPrefilledOutput) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(candidate_output.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = n, .c_n_stride = 1};
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
@@ -223,7 +249,20 @@ TEST(CPUKernelGemmTile6, CancelsAcrossKPanelsInAscendingOrder) {
 
     for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
         std::vector<float> output(static_cast<size_t>(m * n), -7.0F);
-        const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(output.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = n, .c_n_stride = 1};
+        const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+                .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                .b = reinterpret_cast<const std::byte*>(rhs.data()),
+                .c = reinterpret_cast<std::byte*>(output.data()),
+                .m = m,
+                .n = n,
+                .k = k,
+                .a_m_stride = k,
+                .a_k_stride = 1,
+                .b_k_stride = 1,
+                .b_n_stride = k,
+                .c_m_stride = n,
+                .c_n_stride = 1,
+        };
         RunTile6(entry, candidate_args);
         for (const float value: output) {
             EXPECT_EQ(value, 0.0F) << Tile6EntryName(entry);
@@ -248,7 +287,20 @@ TEST(CPUKernelGemmTile6, HandlesSmallMAndNContiguousWeights) {
     FillValues(lhs);
     FillValues(rhs);
 
-    const cpu::detail::GemmArgs small_m_args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(candidate_output.data()), .m = small_m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = n, .c_n_stride = 1};
+    const cpu::detail::GemmArgs small_m_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+            .m = small_m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
     auto small_m_reference_args = small_m_args;
     small_m_reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
@@ -266,7 +318,20 @@ TEST(CPUKernelGemmTile6, HandlesSmallMAndNContiguousWeights) {
     FillValues(strided_lhs);
     FillValues(strided_rhs);
 
-    const cpu::detail::GemmArgs strided_args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(strided_lhs.data()), .b = reinterpret_cast<const std::byte*>(strided_rhs.data()), .c = reinterpret_cast<std::byte*>(strided_candidate.data()), .m = m, .n = n, .k = k, .a_m_stride = k + 3, .a_k_stride = 1, .b_k_stride = rhs_k_stride, .b_n_stride = 1, .c_m_stride = n + 4, .c_n_stride = 1};
+    const cpu::detail::GemmArgs strided_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(strided_lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(strided_rhs.data()),
+            .c = reinterpret_cast<std::byte*>(strided_candidate.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k + 3,
+            .a_k_stride = 1,
+            .b_k_stride = rhs_k_stride,
+            .b_n_stride = 1,
+            .c_m_stride = n + 4,
+            .c_n_stride = 1,
+    };
     auto strided_reference_args = strided_args;
     strided_reference_args.c = reinterpret_cast<std::byte*>(strided_reference.data());
     for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
@@ -282,16 +347,55 @@ TEST(CPUKernelGemmTile6, PreservesZeroDimensionAndOverwriteSemantics) {
     for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
         std::array<float, 8> zero_output{};
         zero_output.fill(-7.0F);
-        RunTile6(entry, cpu::detail::GemmArgs{.a = nullptr, .b = nullptr, .c = reinterpret_cast<std::byte*>(zero_output.data()), .m = 1, .n = 3, .k = 0, .a_m_stride = 0, .a_k_stride = 0, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = 5, .c_n_stride = 1});
+        RunTile6(entry, cpu::detail::GemmArgs{
+                                .a = nullptr,
+                                .b = nullptr,
+                                .c = reinterpret_cast<std::byte*>(zero_output.data()),
+                                .m = 1,
+                                .n = 3,
+                                .k = 0,
+                                .a_m_stride = 0,
+                                .a_k_stride = 0,
+                                .b_k_stride = 0,
+                                .b_n_stride = 0,
+                                .c_m_stride = 5,
+                                .c_n_stride = 1,
+                        });
         for (int64_t col = 0; col < 3; ++col) {
             EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F) << Tile6EntryName(entry);
             EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)])) << Tile6EntryName(entry);
         }
 
-        RunTile6(entry, cpu::detail::GemmArgs{.a = nullptr, .b = nullptr, .c = nullptr, .m = 0, .n = 3, .k = 7, .a_m_stride = 0, .a_k_stride = 0, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = 0, .c_n_stride = 0});
+        RunTile6(entry, cpu::detail::GemmArgs{
+                                .a = nullptr,
+                                .b = nullptr,
+                                .c = nullptr,
+                                .m = 0,
+                                .n = 3,
+                                .k = 7,
+                                .a_m_stride = 0,
+                                .a_k_stride = 0,
+                                .b_k_stride = 0,
+                                .b_n_stride = 0,
+                                .c_m_stride = 0,
+                                .c_n_stride = 0,
+                        });
         constexpr int64_t k = 16;
         const std::array<float, 9 * k> lhs{};
-        const cpu::detail::GemmArgs empty_output = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = nullptr, .c = nullptr, .m = 9, .n = 0, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = 3, .c_n_stride = 1};
+        const cpu::detail::GemmArgs empty_output = cpu::detail::GemmArgs{
+                .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                .b = nullptr,
+                .c = nullptr,
+                .m = 9,
+                .n = 0,
+                .k = k,
+                .a_m_stride = k,
+                .a_k_stride = 1,
+                .b_k_stride = 1,
+                .b_n_stride = k,
+                .c_m_stride = 3,
+                .c_n_stride = 1,
+        };
         RunTile6(entry, empty_output);
     }
 }

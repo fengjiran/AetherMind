@@ -122,7 +122,20 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
     FillDeterministic(lhs);
     FillDeterministic(rhs);
 
-    const cpu::detail::GemmArgs args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(output.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1, .b_n_stride = rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding, .c_m_stride = n, .c_n_stride = 1};
+    const cpu::detail::GemmArgs args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(output.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1,
+            .b_n_stride = rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
 
     runner(args);
 

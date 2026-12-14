@@ -102,7 +102,20 @@ TEST(CPUKernelGemmReference, OverwritesExistingOutputInsteadOfAccumulating) {
     };
     std::array<float, 2> output = {100.0F, -100.0F};
 
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(output.data()), .m = 1, .n = 2, .k = 2, .a_m_stride = 2, .a_k_stride = 1, .b_k_stride = 2, .b_n_stride = 1, .c_m_stride = 2, .c_n_stride = 1});
+    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(output.data()),
+            .m = 1,
+            .n = 2,
+            .k = 2,
+            .a_m_stride = 2,
+            .a_k_stride = 1,
+            .b_k_stride = 2,
+            .b_n_stride = 1,
+            .c_m_stride = 2,
+            .c_n_stride = 1,
+    });
 
     EXPECT_FLOAT_EQ(output[0], 11.0F);
     EXPECT_FLOAT_EQ(output[1], 4.0F);
@@ -112,7 +125,20 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
     std::array<float, 10> output{};
     output.fill(3.0F);
 
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{.a = nullptr, .b = nullptr, .c = reinterpret_cast<std::byte*>(output.data()), .m = 2, .n = 3, .k = 0, .a_m_stride = 0, .a_k_stride = 0, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = 5, .c_n_stride = 1});
+    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = reinterpret_cast<std::byte*>(output.data()),
+            .m = 2,
+            .n = 3,
+            .k = 0,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 5,
+            .c_n_stride = 1,
+    });
 
     EXPECT_FLOAT_EQ(output[0], 0.0F);
     EXPECT_FLOAT_EQ(output[1], 0.0F);
@@ -123,7 +149,20 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
 }
 
 TEST(CPUKernelGemmReference, EmptyOutputIsNoOp) {
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{.a = nullptr, .b = nullptr, .c = nullptr, .m = 0, .n = 3, .k = 2, .a_m_stride = 0, .a_k_stride = 0, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = 0, .c_n_stride = 0});
+    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = nullptr,
+            .m = 0,
+            .n = 3,
+            .k = 2,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 0,
+            .c_n_stride = 0,
+    });
 }
 
 } // namespace

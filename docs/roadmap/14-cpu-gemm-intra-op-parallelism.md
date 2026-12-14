@@ -20,7 +20,7 @@
 
 例如 `M=1, N=4096, K=4096`，若选择四个参与线程，各线程负责连续 1024 列，每列完成 4096 项归约。一般形状按 microkernel 的列宽确定边界，结合输出首地址、元素宽度和行 stride 检查相邻线程是否反复写同一缓存行。可用线程数上限取线程预算与独立 tile 数的较小值。
 
-**先按完整形状与 stride 选 driver，再划分其外层 tile 循环。** FP32 AVX2 的 K 连续权重路径在 `N<16` 时沿用行对策略，`3≤M≤9、K≥128、N>16` 时使用按 N 分块的行对策略。其余形状中，`M≤8` 使用全列行对策略，`M≥9` 使用 6×16 panel driver。提前切小 M 或 N 可能改变选路、累加方式和 panel 复用。分片沿用完整问题的 tile 分解、数值安全检查与尾块处理。[AVX2 选路策略](../../src/backend/cpu/kernels/gemm/gemm_a32_w32_policy.h)
+**先按完整形状与 stride 选 driver，再划分其外层 tile 循环。** FP32 AVX2 的 K 连续权重路径在 `N<16` 时沿用行对策略，`3≤M≤9、K≥128、N>16` 时使用按 N 分块的行对策略。其余形状中，`M≤8` 使用全列行对策略，`M≥9` 使用 6×16 panel driver。提前切小 M 或 N 可能改变选路、累加方式和 panel 复用。分片沿用完整问题的 tile 分解、数值安全检查与尾块处理。[AVX2 选路策略](../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)
 
 首轮 `M=1` 的 K 连续 AVX2 路径沿完整问题的四列点积组划分，最后一片接手原 driver 的 0–3 个单列尾部。缓存行检查可合并相邻完整组作为分片粒度。后续接入 packed-B 和融合投影时保留原权重的逻辑维度、分段列偏移及输出 stride，并覆盖起点落在 panel 内部的切片。[单行点积实现](../../src/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp) · [GEMM 参数、布局与 driver 契约](../../src/backend/cpu/kernels/gemm/gemm_internal.h)
 

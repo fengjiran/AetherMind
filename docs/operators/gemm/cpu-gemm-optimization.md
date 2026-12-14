@@ -43,8 +43,8 @@ CPU-02/03 已建立生产基线。下一轮优先在 **plain / identity-packed**
 
 | 能力 | 当前实现 | 对优化的影响 |
 |---|---|---|
-| GEMM primitive | `RunGemmA32W32Reference`，三重循环，double accumulator，支持二维 stride | correctness baseline，不是性能基线 |
-| scalar optimized | `RunGemmA32W32Scalar` 覆盖 `M=1`、small-M（`M<=8`）与 generic-M；K-contiguous 在 `M>=3,K>=32,N>=32` 时将完整 32 列的临时权重块跨 M 行复用（`M=2` 只有一次 B 遍历，保留 4 列路径），其余形状与尾列使用原有直接点积或 4 列块。N-contiguous 保留单行入口，多行优先取 4 行，再取 2 行和 1 行，在 K panel 内遍历相邻 N 块。前提仍是 lhs K 与 output N 单位 stride 且 RHS K 或 N 连续，`k==0` 与其他布局委托 reference。CPU-03 已接入 plain/identity Linear 与 QKV/GateUp 生产入口，并继续供 AVX2 fallback 消费；MatMul 仍为 reference | N-contiguous 专项仍按其独立机器记录解释；本批主要验收实际 row-major 权重的 K-contiguous 路径；`kScalarSmallMMax=8` 仅用于 K-contiguous 的直接行块分派；仅 `M=1` 与 `M=2` 的 K-contiguous 仍受转置式 4 列上限约束；不能取代 double-accumulation reference oracle |
+| GEMM primitive | `RunGemmA32B32Reference`，三重循环，double accumulator，支持二维 stride | correctness baseline，不是性能基线 |
+| scalar optimized | `RunGemmA32B32Scalar` 覆盖 `M=1`、small-M（`M<=8`）与 generic-M；K-contiguous 在 `M>=3,K>=32,N>=32` 时将完整 32 列的临时权重块跨 M 行复用（`M=2` 只有一次 B 遍历，保留 4 列路径），其余形状与尾列使用原有直接点积或 4 列块。N-contiguous 保留单行入口，多行优先取 4 行，再取 2 行和 1 行，在 K panel 内遍历相邻 N 块。前提仍是 lhs K 与 output N 单位 stride 且 RHS K 或 N 连续，`k==0` 与其他布局委托 reference。CPU-03 已接入 plain/identity Linear 与 QKV/GateUp 生产入口，并继续供 AVX2 fallback 消费；MatMul 仍为 reference | N-contiguous 专项仍按其独立机器记录解释；本批主要验收实际 row-major 权重的 K-contiguous 路径；`kScalarSmallMMax=8` 仅用于 K-contiguous 的直接行块分派；仅 `M=1` 与 `M=2` 的 K-contiguous 仍受转置式 4 列上限约束；不能取代 double-accumulation reference oracle |
 | MatMul | FP32 reference；支持 batch broadcast、`transpose_rhs` 和任意已验证 stride | 通用性高，首轮优化不应受其最宽 layout 合同约束 |
 | Linear | plain/identity 按 ISA 选择 scalar/AVX2；binding 冻结具体 Linear driver，小形状与不适合 optimized 的布局保留原 reference；另有 B-panel candidate | identity optimized priority 20，B-panel candidate 10；exact recipe 纳入注册身份，不因 ISA 相同产生去重冲突；candidate 由显式实验入口验证 |
 | A32 × F16/BF16 | Linear、LM head、QKV、GateUp 已使用 AVX2/FMA widening 路径，F16 额外需要 F16C。大 M 复用 F32 6×16 microkernel | Prefill 先验证 panel 重排、重复 widening 与数值检查成本。保留完整 W16 model 权重和 F32 activation/output。见 [Linear 优化方案](../linear/linear-optimization.md) |
@@ -118,11 +118,11 @@ GEMM driver
 
 ### 4.1 Backend-internal contracts
 
-当前调用参数为非模板 `GemmArgs`：A/B 使用 `const std::byte*`，output 使用 `std::byte*`，M/N/K 与六个元素 stride 保持原合同。`RunGemmA32W32Reference` / `RunGemmA32W32Scalar` / `RunGemmA32W32Avx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
+当前调用参数为非模板 `GemmArgs`：A/B 与 output 使用 `std::byte` 指针，M/N/K 与元素 stride 保持原合同。`RunGemmA32B32Reference`、`RunGemmA32B32Scalar`、`RunGemmA32B32RhsKContiguousAvx2` 和 `RunGemmA32B32RhsNContiguousAvx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
 
 CPU-03 的 F32 Linear 已使用 `LinearA32W32PreparedArgs { linear, driver }`：params builder 复用原有 layout/alias 验证，在 cold path 冻结 scalar、AVX2 或原 reference；小 K/无 SIMD 主体、空输出与不适合 optimized 的合法布局直接保留 reference 短路径。原始 Linear 参数继续表达端口语义，非 reference driver 在内部映射到同一 `GemmArgs`。不新增与 `GemmArgs` 同义的 `GemmProblemF32`，也不引入全局 planner/autotuner。W16 的明确 F16/BF16 entry 与数值 fallback 见 [Linear 方案](../linear/linear-optimization.md)。
 
-同型 FP16/BF16 由 `GemmA16W16Args` 复用 `GemmArgs` 的矩阵与 stride 表示，并记录公共 operand dtype 和独立 output dtype。Linear 的 plain 与 identity-packed params builder 校验后直接构造该参数。reference、AVX2 widening、AVX-512 FP16/BF16、数值回退以及最终写回均由 GEMM driver 实现。Linear 持有算子注册、布局和 alias 校验、权重绑定。见 [A16/W16 内部合同](../../../src/backend/cpu/kernels/gemm/gemm_internal.h)。
+同型 FP16/BF16 由 `GemmA16B16Args` 复用 `GemmArgs` 的矩阵与 stride 表示，并记录公共 operand dtype 和独立 output dtype。Linear 的 plain 与 identity-packed params builder 校验后直接构造该参数。reference、AVX2 widening、AVX-512 FP16/BF16、数值回退以及最终写回均由 GEMM driver 实现。Linear 持有算子注册、布局和 alias 校验、权重绑定。见 [A16/B16 内部合同](../../../src/backend/cpu/kernels/gemm/gemm_internal.h)。
 
 这里的核心不是具体字段，而是把两层选择分开：
 
@@ -145,7 +145,7 @@ FP32 AVX2 的 K 连续路径以 16 列为一组复用原始权重。适用范围
 
 ### 4.3 Scalar optimized 路径
 
-scalar optimized 必须是独立实现，不能修改或覆盖 `RunGemmA32W32Reference`。建议使用 backend-private 的 `RunGemmA32W32ScalarOptimized` 或等价 driver。
+scalar optimized 必须是独立实现，不能修改或覆盖 `RunGemmA32B32Reference`。建议使用 backend-private 的 `RunGemmA32B32ScalarOptimized` 或等价 driver。
 
 优先验证以下机制：
 
@@ -307,7 +307,7 @@ Resolved ISA kernel
 
 ### 6.4 Baseline 与对照
 
-- correctness oracle：`RunGemmA32W32Reference` 或算子 reference kernel；
+- correctness oracle：`RunGemmA32B32Reference` 或算子 reference kernel；
 - performance baseline 为同精度、同 preset、同权重格式下的当前 production driver。reference 对照用于诊断原始差距；
 - scalar candidate：scalar optimized（允许 auto-vectorization；不建设 strict 归因变体）；
 - ISA candidate：AVX2/AVX-512/量化 descriptor；
@@ -413,7 +413,7 @@ runtime thread-pool contract + 单线程证据 ──> 多线程与 NUMA
 
 目标是先建立可重复、可解释的 correctness 与性能事实，不修改 production 优先级。
 
-- 保留 `RunGemmA32W32Reference` 的 double accumulation，作为 correctness oracle；
+- 保留 `RunGemmA32B32Reference` 的 double accumulation，作为 correctness oracle；
 - 明确外部语义为 `C = A × B`；K blocking 所需的 accumulate 仅为 microkernel 内部状态，不扩张成公共 `alpha/beta` API；
 - 新增 prepared Linear/GEMM、packing 和 cache-mode benchmark；
 - 覆盖 Decode/Prefill canonical shapes、tile boundary、zero-size、合法 stride、unaligned pointer、alias/injectivity 和 overflow；
@@ -425,7 +425,7 @@ runtime thread-pool contract + 单线程证据 ──> 多线程与 NUMA
 
 目标是在不依赖显式 SIMD 的前提下，独立验证 loop/layout、address generation、unroll、multi-accumulator 和 scalar register blocking 的收益，同时建立可移植的 optimized fallback。
 
-- 新增独立 `RunGemmA32W32ScalarOptimized` 或等价 backend-private driver，不修改 `RunGemmA32W32Reference`；
+- 新增独立 `RunGemmA32B32ScalarOptimized` 或等价 backend-private driver，不修改 `RunGemmA32B32Reference`；
 - 分别覆盖 N-contiguous 与 K-contiguous RHS，优先优化 `M=1`/small-M；
 - 测试 pointer bumping、K unroll、multi-accumulator 与小型 scalar register block，所有参数由 benchmark 决定；
 - binding time 根据 concrete `M/N/K/stride` 选择 scalar fast driver 或 reference-compatible fallback；
@@ -536,7 +536,7 @@ CPU 单线程为本轮主线，后续 CUDA 工程按 §7.4 接续。算子性能
 
 以 `A[M,K] × W[N,K]^T → C[M,N]` 为例，权重读取主导的 `M=1` 理想强度约为 `2 / sizeof(weight)`，即 FP32 为 0.5 FLOP/B，F16/BF16 为 1 FLOP/B。完整的最低逻辑流量还含 A 与 C，理想强度为 `2MNK / (sizeof(A_element)·MK + sizeof(W_element)·NK + sizeof(C_element)·MN)`。实测层级流量还受重复读、cache 容量和 K-panel partial output 写回影响。用流式带宽和指令吞吐测量区分带宽饱和、widening、归约与前端开销，避免把权重字节减半直接换算为延迟减半。[Goto 与 van de Geijn 的 GEMM 分块分析](https://www.cs.utexas.edu/~flame/pubs/GotoTOMS.pdf)
 
-- **临时 panel 使用 SIMD 转置。** W16/A32 在 `K panel → M block → N tile` 调度内按 8×8 小块加载并 widening，再转置到连续 N lanes。FP16 复用 F16C，BF16 复用整数 widening。标量尾块按有效 K 元素数读取，幅值检查在写入 panel 时执行。FP32 同样复用转置，然后用 direct A 保留原 row stride，每个 B panel 供全部完整 M tiles 消费。[W16 blocked driver](../../../src/backend/cpu/kernels/gemm/gemm_a32_w16_avx2_internal.h)
+- **临时 panel 使用 SIMD 转置。** W16/A32 在 `K panel → M block → N tile` 调度内按 8×8 小块加载并 widening，再转置到连续 N lanes。FP16 复用 F16C，BF16 复用整数 widening。标量尾块按有效 K 元素数读取，幅值检查在写入 panel 时执行。FP32 同样复用转置，然后用 direct A 保留原 row stride，每个 B panel 供全部完整 M tiles 消费。[A32/B16 blocked driver](../../../src/backend/cpu/kernels/gemm/gemm_a32_b16_avx2_internal.h)
 - **W16/A32 长 Prefill 复用 B panel。** 完整 M 行数超过 48 且 `K>=512` 时直接读 A，每个临时 B panel 服务最多 256 行。按 `KC=512` 计，每块 A 的逻辑读取范围最多 512 KiB，限制 A 重读和页面跨度。短 M 或短 K 的 blocked shape 保留 packed A。首个 K panel 直接写 C 的独立对照落在本机波动范围内，保留原有清零和累加。KC、M block 与更宽的 N 分块仍需按目标机评估。若将 W 的幅值扫描前移到 prepare，只能使用由 immutable owner 保证有效的元数据。overflow 和非有限 fallback 继续适用。
 - **小形状保持低固定开销。** `M=1` 走 direct GEMV。W16/A32 单行 tile 为不同输出使用独立的 max-magnitude chain，最后合并幅值以复用原有安全域判断。两行 tile 优先保留 FMA accumulator 寄存器。`M<=8` 仍作为保守分界。本机 W16 streaming GEMV 与同核连续读取在相近量级，继续使用现有 Decode 内核。后续按目标机的流式带宽与 `M/N/K` 分布决定是否调整。
 - **权重重排单独决策。** FP32 继续默认 `cpu_identity`。若后续需要 Prefill 专用布局，采用 `ΔT_prepare + n_prefill·Δt_prefill + n_decode·Δt_decode` 评估实际请求混合，并同时检查常驻内存与峰值预算。当前全局 recipe 在 concrete shape 之前选择，模型可共享 Prefill/Decode 权重。若实验表明双布局必要，先定义 phase consumer、共享与 tied 权重、资源计费和 exact recipe 生命周期。W16 新布局须保留 16-bit 字节表示，F32 B-panel 的证据与布局 ID 不能用于 FP16/BF16。
@@ -567,7 +567,7 @@ CPU 单线程为本轮主线，后续 CUDA 工程按 §7.4 接续。算子性能
 CUDA 复用算子语义、dtype tuple、独立 reference、测试向量和 registry/prepare 入口。CPU `GemmArgs`、AVX tiles 与 CPU packed bytes 保持 backend 私有。CUDA adapter 在 concrete binding 校验设备、leading dimensions、alignment、alias、size overflow，冻结设备 kernel 参数。Runtime 所有的 stream/库 handle 在执行期间稳定，weights 在准备期驻留 GPU，workspace 受请求预算约束。完整 plan 的设备完成由 Executor 确认，再发布 KV watermark 和 token；单 GEMM 只在所属 stream 提交。[CUDA 后端方案](../../roadmap/12-cuda-backend-execution-support.md)
 
 1. **FP32 基线。** 先完成可选 CUDA build、device allocator、transfer、stream 与完成屏障，再用 cuBLAS 接通 O1/plain `Linear` 与 `LM head`。对于常规 row-major 和可表达的 padded leading dimensions，column-major `cublasGemmEx` 计算 `C^T = W × A^T`。传 `transa=T, transb=N, m=N, n=M, k=K`，第一个 operand 是 W，第二个是 A，各自 leading dimension 取 row stride。`alpha=1, beta=0`，空输出直接完成，`K=0` 由设备路径写 `+0`。初始使用 `CUBLAS_COMPUTE_32F_PEDANTIC`，TF32 属于独立精度策略。用不对称 M/N/K、padded stride 与独立 oracle 验证映射，再验收完整 FP32 Generate。[cuBLAS GEMM Ex](https://docs.nvidia.com/cuda/cublas/index.html#cublasgemmex)
-2. **FP16 和 BF16 分别接入。** 首批 Tensor Core 候选使用同型 A16/W16、`CUBLAS_COMPUTE_32F` 与显式 output dtype。窄输出的 GEMM Ex 使用 `CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION`，cuBLASLt 排除按窄输出类型归约的 split-K 算法。也可选择 FP32 输出加一次显式 Cast，并计入 scratch 和 launch 成本。通过同精度 oracle 验证 subnormal、overflow、长上下文与真实 FP32 logits。设备路径遇到不符合数值合同的候选时，改用同合同 widening 实现或在准入时拒绝该组合。[cuBLAS GEMM 数值行为](https://docs.nvidia.com/cuda/cublas/index.html#gemm-algorithms-numerical-behavior)、[cuBLASLt reduction scheme](https://docs.nvidia.com/cuda/cublas/index.html#cublasltreductionscheme-t)
+2. **FP16 和 BF16 分别接入。** 首批 Tensor Core 候选使用同型 A16/B16、`CUBLAS_COMPUTE_32F` 与显式 output dtype。窄输出的 GEMM Ex 使用 `CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION`，cuBLASLt 排除按窄输出类型归约的 split-K 算法。也可选择 FP32 输出加一次显式 Cast，并计入 scratch 和 launch 成本。通过同精度 oracle 验证 subnormal、overflow、长上下文与真实 FP32 logits。设备路径遇到不符合数值合同的候选时，改用同合同 widening 实现或在准入时拒绝该组合。[cuBLAS GEMM 数值行为](https://docs.nvidia.com/cuda/cublas/index.html#gemm-algorithms-numerical-behavior)、[cuBLASLt reduction scheme](https://docs.nvidia.com/cuda/cublas/index.html#cublasltreductionscheme-t)
 3. **W16/A32 保留独立路径。** cuBLAS GEMM Ex 与 cuBLASLt regular layout 的常规 F16/BF16 支持表要求成对同型 A/B。若产品要保留 W16 且 A 为 F32，做 GPU widening-tile + F32 compute，并可用准备期显式拓宽 W 的 FP32 路径作对照。后者属于单独兼容策略，按实际 F32 footprint 计费。缺少同合同设备实现时在准入或准备期拒绝该组合。[cuBLASLt Matmul dtype 表](https://docs.nvidia.com/cuda/cublas/index.html#cublasltmatmul)
 4. **按瓶颈引入 cuBLASLt 和专用 kernel。** 在 binding 冷路径按 GPU/工具链、dtype tuple、layout/transpose/leading dimensions、M/N/K、对齐和预算选择并检查算法。CUDA RAII specialization 持有 descriptors，prepared POD params 仅借用，workspace offset 权威沿用现有 plan 或其后继 prepared 合同。Prefill 优先提升 Tensor Core 利用率，Decode 先测 launch overhead 与显存带宽，再比较 GEMV 或更小 tile。CUTLASS 或自定义 epilogue 只用于能够重复证明 cuBLAS/Lt 路径存在差距的 workload，并验证 fusion 端口和舍入边界。[cuBLASLt Heuristic](https://docs.nvidia.com/cuda/cublas/index.html#cublasltmatmulalgogetheuristic)、[NVIDIA CUTLASS 3.x](https://developer.nvidia.com/blog/cutlass-3-x-orthogonal-reusable-and-composable-abstractions-for-gemm-kernel-design/)
 
@@ -632,7 +632,7 @@ CUDA 证据使用目标 GPU 上的 registered/prepared 路径、CUDA Events 与 
 
 | 日期 | 版本 | 变更 | 原因 | 证据/PR |
 |---|---|---|---|---|
-| 2026-11-19 | 2.10 | 将同型 A16/W16 的 reference 和 ISA drivers 归入 GEMM | 复用矩阵参数并分离 Linear 绑定与矩阵计算 | [GEMM 机器记录](benchmarks/54h5mmi-gemm.md) |
+| 2026-11-19 | 2.10 | 将同型 A16/B16 的 reference 和 ISA drivers 归入 GEMM | 复用矩阵参数并分离 Linear 绑定与矩阵计算 | [GEMM 机器记录](benchmarks/54h5mmi-gemm.md) |
 | 2026-11-18 | 2.9 | W16/A32 长 Prefill 用 direct A 跨更大 M block 复用 B panel，补充 Decode 单核带宽对照 | 减少重复 widening 和转置，限制每块 A 的读取范围 | [GEMM 机器记录](benchmarks/54h5mmi-gemm.md) |
 | 2026-11-18 | 2.8 | 落实 CPU AVX2 SIMD panel、FP32 direct A、W16 单行幅值分链与同型 A16 blocking | 降低 panel 搬运与 Decode 依赖链成本，同时复用 FP32 microkernel | [GEMM 机器记录](benchmarks/54h5mmi-gemm.md) |
 | 2026-11-18 | 2.7 | 补充 CPU-02/03 之后的 FP32、W16/A32、A16 路线和 CUDA 接入顺序 | 以当前 optimized production 为性能基线，优先减少 W16 panel 重排和转换开销 | 方案更新，基于 `33de2046` 的源码与既有机器记录 |

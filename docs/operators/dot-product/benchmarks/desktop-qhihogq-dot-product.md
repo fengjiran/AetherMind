@@ -13,7 +13,7 @@
 - 基线源自 `d9d82add03f9b19bb909732b512f1419620791f0`，包含工作树原有的浮点字面量后缀改动。两个版本的源码快照、补丁和反汇编随原始记录保存。
 - 复现时在 `d9d82add` 的工作树应用相应的 `candidate.patch`，再从仓库根目录运行 `bash <raw>/compile.sh` 和 `python3 <raw>/collect.py`。每组 6 对独立进程，交替 A→B 和 B→A，每进程重复 5 次，最短计时 0.02 s。先取进程内 CPU 时间中位数，再计算配对差。另跑 6 对 A/A 估计本机波动。
 - 首轮按元素索引结束主循环。长度 1024 的 A/B 配对中位耗时下降 77.4%，长度 4 增加 0.125 ns（8.3%）。改用完整块计数与显式余数边界后复测。首轮 raw 为 `benchmark-results/operators/dot-product/20261202T155134Z_d9d82add_qhihogq_scalar-four-accumulators/`。
-- `aethermind_unit_tests` 的 `CPUKernelDotProduct.*` 通过 13 项，独立标量分发构建通过 11 项。`*CPUKernelGemmAvx2*:*CpuLinearOptimized*` 通过 429 项，覆盖生产 GEMM 消费端及 prepared Linear。[点积测试](../../../../tests/unit/backend/cpu/kernels/test_cpu_dot_product.cpp) · [GEMM 消费端](../../../../src/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp)
+- `aethermind_unit_tests` 的 `CPUKernelDotProduct.*` 通过 13 项，独立标量分发构建通过 11 项。`*CPUKernelGemmAvx2*:*CpuLinearOptimized*` 通过 429 项，覆盖生产 GEMM 消费端及 prepared Linear。[点积测试](../../../../tests/unit/backend/cpu/kernels/test_cpu_dot_product.cpp) · [GEMM 消费端](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 - 复测 raw 为 `benchmark-results/operators/dot-product/20261202T155428Z_d9d82add_qhihogq_scalar-bounded-tail/`，含每次运行的 JSON、测试日志、环境、校验和及复现命令。
 
 | 长度 | 基线中位数（ns） | 候选中位数（ns） | A/B 耗时变化（最小 / 中位 / 最大） | A/A 绝对波动（中位 / 最大） |

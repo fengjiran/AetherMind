@@ -1,4 +1,4 @@
-#include "backend/cpu/kernels/gemm/gemm_a32_w32_policy.h"
+#include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "matmul_gemm_internal.h"
 
 namespace aethermind::cpu::detail {
@@ -17,13 +17,13 @@ MatMulGemmEntry SelectF32Avx2Entry(const MatMulArgs& args) noexcept {
             args.output_m_stride, args.output_n_stride);
     switch (SelectF32Avx2RhsContiguity(probe)) {
         case F32RhsContiguity::kKContiguous:
-            return &RunGemmA32W32KContiguousAvx2;
+            return &RunGemmA32B32RhsKContiguousAvx2;
         case F32RhsContiguity::kNContiguous:
-            return &RunGemmA32W32NContiguousAvx2;
+            return &RunGemmA32B32RhsNContiguousAvx2;
         case F32RhsContiguity::kUnsupported:
             break;
     }
-    return &RunGemmA32W32Scalar;
+    return &RunGemmA32B32Scalar;
 }
 
 } // namespace

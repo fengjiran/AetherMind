@@ -4,7 +4,9 @@
 #include "aethermind/base/status.h"
 #include "aethermind/dtypes/data_type.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
+#include "backend/cpu/kernels/linear/linear_internal.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -42,6 +44,12 @@ struct QkvLinearA32W32KernelArgs {
     int64_t key_col_stride{1};
     int64_t value_row_stride{};
     int64_t value_col_stride{1};
+};
+
+/// @brief Prepared FP32 QKV args with one binding-time Linear driver per projection.
+struct QkvLinearA32W32BoundArgs {
+    QkvLinearA32W32KernelArgs linear{};
+    std::array<LinearA32W32Driver, 3> drivers{};
 };
 
 /// @brief Executes the compute-ready scalar FP32 QKV projection.
@@ -95,8 +103,8 @@ Status RunQkvLinearF32PackedB(
 /// @brief Uses the shared Linear optimized driver and its compatible fallback.
 Status RunQkvLinearF32Scalar(const QkvLinearA32W32KernelArgs& args) noexcept;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief Uses the shared Linear optimized driver and its compatible fallback.
-Status RunQkvLinearF32Avx2Fma(const QkvLinearA32W32KernelArgs& args) noexcept;
+/// @brief Runs the Q, K and V projections through their bound Linear drivers.
+Status RunQkvLinearF32Bound(const QkvLinearA32W32BoundArgs& args) noexcept;
 #endif
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 /// @brief Uses the shared Linear optimized driver and its compatible fallback.

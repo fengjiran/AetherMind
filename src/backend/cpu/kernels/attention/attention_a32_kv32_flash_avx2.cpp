@@ -241,7 +241,7 @@ void ComputeBlockScores(const FAQueryTile& query,
     for (size_t batch = 0, i = 0; i < query.entry_num; ++batch, i += query.entries_per_batch) {
         args.a = reinterpret_cast<const std::byte*>(query.data + batch * query.batch_stride);
         args.c = reinterpret_cast<std::byte*>(scores + i * kFlashKVBlockTokens);
-        RunGemmA32W32KContiguousAvx2(args);
+        RunGemmA32B32RhsKContiguousAvx2(args);
     }
 
     const __m256 scale_lanes = _mm256_set1_ps(query.scale);

@@ -1,13 +1,17 @@
-/// @file gemm_a32_w32_avx2.cpp
-/// @brief F32 (A32W32) AVX2 GEMM entry, blocking drivers and tile primitives.
+/// @file gemm_a32_b32_avx2.cpp
+/// @brief F32 A32B32 AVX2 GEMM entries, blocking drivers and tile primitives.
 ///
 /// Layer map (dependencies point downward only):
-///   L4 entry/orchestration: RunGemmA32W32Avx2; owns the dispatch plan,
-///      tail coverage and scalar delegation.
+///   L4 entries/orchestration: RunGemmA32B32RhsKContiguousAvx2 and
+///      RunGemmA32B32RhsNContiguousAvx2 cover the complete output for their RHS
+///      layout. Callers choose an entry from validated layout information; the
+///      plan helpers select shape strategies and own tail coverage.
 ///   L3 drivers: panel/rectangle loops over pre-described extents; never call
 ///      scalar or reference fallbacks.
 ///   L2 primitives: single-tile intrinsics; no Status, allocation or fallback.
-///   L1 policy: F32Avx2Plan / SelectF32Avx2RhsContiguity in gemm_a32_w32_policy.h.
+///   L1 policy: SelectF32Avx2RhsContiguity, PlanF32KContiguousAvx2 and
+///      AlignedF32NContiguousColumnsAvx2 in gemm_a32_b32_policy.h; F32Avx2Plan
+///      carries the selected K-contiguous strategy and extents.
 ///   L0 contract: GemmArgs in gemm_internal.h.
 /// The DupA measurement candidate lives in
 /// tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp.
@@ -15,7 +19,7 @@
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "aethermind/base/macros.h"
 #include "backend/cpu/kernels/dot_product/dot_product_internal.h"
-#include "gemm_a32_w32_policy.h"
+#include "gemm_a32_b32_policy.h"
 #include "gemm_avx2_internal.h"
 #include "gemm_internal.h"
 
@@ -145,7 +149,7 @@ void ComputeF32RowAvx2(const float* lhs, const float* rhs, std::size_t k,
 }
 
 // Computes a 2-row x N K-contiguous GEMM tile and overwrites the output.
-// Two rows share each of four weight vectors across eight independent sums.
+// Two rows share each of four rhs vectors across eight independent sums.
 void ComputeF32RowPairAvx2(const float* lhs0, const float* lhs1, const float* rhs,
                            int64_t k, int64_t n, int64_t rhs_n_stride,
                            float* out0, float* out1) noexcept {
@@ -233,9 +237,9 @@ void AccumulateF32NContiguousTileAvx2(const float* lhs, const float* rhs, float*
     }
 
     for (int64_t k = 0; k < depth; ++k) {
-        const float* weights = rhs + k * rhs_k_stride;
-        const __m256 low = _mm256_loadu_ps(weights);
-        const __m256 high = _mm256_loadu_ps(weights + 8);
+        const float* rhss = rhs + k * rhs_k_stride;
+        const __m256 low = _mm256_loadu_ps(rhss);
+        const __m256 high = _mm256_loadu_ps(rhss + 8);
         for (int row = 0; row < Rows; ++row) {
             const __m256 input = _mm256_broadcast_ss(lhs + row * lhs_m_stride + k);
             acc[row][0] = _mm256_fmadd_ps(input, low, acc[row][0]);
@@ -275,7 +279,7 @@ void RunBlockedTile6DriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_f
         const bool accumulate = kb != 0;
         for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
-            PackGemmBPanelAvx2<F32GemmWeightOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
+            PackGemmBPanelAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
             for (int64_t row = 0; row < paired_rows;) {
                 const int64_t remaining = paired_rows - row;
                 AM_DCHECK(remaining % 2 == 0);
@@ -317,7 +321,7 @@ void RunBlockedTile6DriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_f
     }
 }
 
-// Overwrites a nonempty rectangle directly from K-contiguous weight rows.
+// Overwrites a nonempty rectangle directly from K-contiguous rhs rows.
 void RunKContiguousRowPairAvx2(const GemmArgs& args, int64_t row_begin, int64_t row_end,
                                int64_t col_begin, int64_t col_end) noexcept {
     AM_DCHECK(row_begin < row_end);
@@ -356,16 +360,16 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const int64_t lhs_m_stride = args.a_m_stride();
     const int64_t rhs_k_stride = args.b_k_stride();
     const int64_t output_m_stride = args.c_m_stride();
-    // Limit the number of strided weight rows touched before advancing N.
+    // Limit the number of strided rhs rows touched before advancing N.
     for (int64_t kb = 0; kb < args.k;) {
         constexpr int64_t kKPanel = 128;
         const int64_t depth = std::min(kKPanel, args.k - kb);
         for (int64_t col = 0; col < n_full; col += kGemmAvx2NR) {
-            const float* weights = rhs + kb * rhs_k_stride + col;
+            const float* rhss = rhs + kb * rhs_k_stride + col;
             int64_t row = 0;
             while (row + 4 <= args.m) {
                 AccumulateF32NContiguousTileAvx2<4>(
-                        lhs + row * lhs_m_stride + kb, weights,
+                        lhs + row * lhs_m_stride + kb, rhss,
                         output + row * output_m_stride + col,
                         lhs_m_stride, rhs_k_stride,
                         output_m_stride, depth, kb == 0);
@@ -374,7 +378,7 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 
             if (row + 2 <= args.m) {
                 AccumulateF32NContiguousTileAvx2<2>(
-                        lhs + row * lhs_m_stride + kb, weights,
+                        lhs + row * lhs_m_stride + kb, rhss,
                         output + row * output_m_stride + col,
                         lhs_m_stride, rhs_k_stride,
                         output_m_stride, depth, kb == 0);
@@ -383,7 +387,7 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 
             if (row < args.m) {
                 AccumulateF32NContiguousTileAvx2<1>(
-                        lhs + row * lhs_m_stride + kb, weights,
+                        lhs + row * lhs_m_stride + kb, rhss,
                         output + row * output_m_stride + col,
                         lhs_m_stride, rhs_k_stride,
                         output_m_stride, depth, kb == 0);
@@ -447,7 +451,7 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     tail.n -= n_full;
     tail.b = reinterpret_cast<const std::byte*>(reinterpret_cast<const float*>(args.b) + n_full);
     tail.c = reinterpret_cast<std::byte*>(reinterpret_cast<float*>(args.c) + n_full);
-    RunGemmA32W32Scalar(tail);
+    RunGemmA32B32Scalar(tail);
 }
 
 // NOLINTEND(portability-simd-intrinsics)
@@ -463,32 +467,17 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 #endif
 
 AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
-void RunGemmA32W32KContiguousAvx2(const GemmArgs& args) noexcept {
+void RunGemmA32B32RhsKContiguousAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
     AM_DCHECK(args.a_k_stride() == 1 && args.b_k_stride() == 1 && args.c_n_stride() == 1);
     RunKContiguousPlanAvx2(args, PlanF32KContiguousAvx2(args));
 }
 
 AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
-void RunGemmA32W32NContiguousAvx2(const GemmArgs& args) noexcept {
+void RunGemmA32B32RhsNContiguousAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
     AM_DCHECK(args.a_k_stride() == 1 && args.b_n_stride() == 1 && args.c_n_stride() == 1);
     RunNContiguousPlanAvx2(args, AlignedF32NContiguousColumnsAvx2(args));
-}
-
-AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
-void RunGemmA32W32Avx2(const GemmArgs& args) noexcept {
-    switch (SelectF32Avx2RhsContiguity(args)) {
-        case F32RhsContiguity::kKContiguous:
-            RunGemmA32W32KContiguousAvx2(args);
-            return;
-        case F32RhsContiguity::kNContiguous:
-            RunGemmA32W32NContiguousAvx2(args);
-            return;
-        case F32RhsContiguity::kUnsupported:
-            break;
-    }
-    RunGemmA32W32Scalar(args);
 }
 
 #undef AM_GEMM_AVX2_KEEP_CALL_BOUNDARY

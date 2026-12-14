@@ -5,33 +5,33 @@
 
 namespace aethermind::cpu::detail {
 
-bool IsBf16NativeDotProductSafe(const std::byte* input,
-                                const std::byte* weight,
+bool IsBf16NativeDotProductSafe(const std::byte* lhs,
+                                const std::byte* rhs,
                                 int64_t element_count) noexcept {
     for (int64_t index = 0; index < element_count; ++index) {
-        uint16_t input_bits = 0;
-        uint16_t weight_bits = 0;
-        std::memcpy(&input_bits, input + index * sizeof(uint16_t), sizeof(input_bits));
-        std::memcpy(&weight_bits, weight + index * sizeof(uint16_t), sizeof(weight_bits));
-        const unsigned input_exponent = (input_bits >> 7U) & 0xFFU;
-        const unsigned weight_exponent = (weight_bits >> 7U) & 0xFFU;
-        if (input_exponent == 0xFFU || weight_exponent == 0xFFU) {
+        uint16_t lhs_bits = 0;
+        uint16_t rhs_bits = 0;
+        std::memcpy(&lhs_bits, lhs + index * sizeof(uint16_t), sizeof(lhs_bits));
+        std::memcpy(&rhs_bits, rhs + index * sizeof(uint16_t), sizeof(rhs_bits));
+        const unsigned lhs_exponent = (lhs_bits >> 7U) & 0xFFU;
+        const unsigned rhs_exponent = (rhs_bits >> 7U) & 0xFFU;
+        if (lhs_exponent == 0xFFU || rhs_exponent == 0xFFU) {
             return false;
         }
-        if ((input_bits & 0x7FFFU) == 0 || (weight_bits & 0x7FFFU) == 0) {
+        if ((lhs_bits & 0x7FFFU) == 0 || (rhs_bits & 0x7FFFU) == 0) {
             continue;
         }
-        if (input_exponent == 0 || weight_exponent == 0) {
+        if (lhs_exponent == 0 || rhs_exponent == 0) {
             return false;
         }
 
         // A normal BF16 product is an integer multiple of
-        // 2^(e_input + e_weight - 14). Requiring e_input + e_weight >= -112
+        // 2^(e_lhs + e_rhs - 14). Requiring e_lhs + e_rhs >= -112
         // makes every product, and every rounded partial sum, a multiple of
         // FLT_MIN. Even cancellation then cannot create a nonzero subnormal.
         // Biased exponents add 254. The upper bound also excludes products
         // near F32 overflow; unusual magnitudes use the reference unchanged.
-        const unsigned exponent_sum = input_exponent + weight_exponent;
+        const unsigned exponent_sum = lhs_exponent + rhs_exponent;
         if (exponent_sum < 142U || exponent_sum > 379U) {
             return false;
         }
@@ -39,14 +39,14 @@ bool IsBf16NativeDotProductSafe(const std::byte* input,
     return true;
 }
 
-Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
+Status RunGemmA16B16Reference(const GemmA16B16Args& params) noexcept {
     const GemmArgs& args = params.gemm;
     if (args.m == 0 || args.n == 0) {
         return Status::Ok();
     }
 
     const size_t input_bytes = A16ElementBytes(params.operand_dtype);
-    const size_t weight_bytes = A16ElementBytes(params.operand_dtype);
+    const size_t rhs_bytes = A16ElementBytes(params.operand_dtype);
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
 
     const int64_t lhs_m_stride = args.a_m_stride();
@@ -77,18 +77,18 @@ Status RunGemmA16W16Reference(const GemmA16W16Args& params) noexcept {
 
     for (int64_t row = 0; row < args.m; ++row) {
         for (int64_t col = 0; col < args.n; ++col) {
-            const std::byte* const weight_row =
-                    args.b + (col * rhs_n_stride) * weight_bytes;
+            const std::byte* const rhs_row =
+                    args.b + (col * rhs_n_stride) * rhs_bytes;
             float sum = 0.0f;
             for (int64_t k = 0; k < args.k; ++k) {
                 const std::byte* const input_element =
                         args.a +
                         (row * lhs_m_stride + k * lhs_k_stride) *
                                 input_bytes;
-                const std::byte* const weight_element =
-                        weight_row + (k * rhs_k_stride) * weight_bytes;
+                const std::byte* const rhs_element =
+                        rhs_row + (k * rhs_k_stride) * rhs_bytes;
                 sum += LoadA16Element(input_element, params.operand_dtype) *
-                       LoadA16Element(weight_element, params.operand_dtype);
+                       LoadA16Element(rhs_element, params.operand_dtype);
             }
             std::byte* const destination =
                     args.c +

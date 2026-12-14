@@ -1,5 +1,5 @@
 /// @file gemm_avx2_candidates.cpp
-/// @brief Test/benchmark-only A32W32 AVX2 measurement candidates.
+/// @brief Test/benchmark-only A32B32 AVX2 measurement candidates.
 ///
 /// Not part of AetherMind: this translation unit is compiled only into the
 /// unit-test and benchmark executables. DupA packs A in broadcast layout (each
@@ -86,7 +86,7 @@ void RunBlockedTile6DupADriverAvx2(const GemmArgs& args, int64_t m_full,
                             rhs_data +
                             static_cast<size_t>((nb + sub) * args.b_n_stride() + kb) *
                                     sizeof(float);
-                    PackGemmBPanelAvx2<F32GemmWeightOps, false>(
+                    PackGemmBPanelAvx2<F32GemmBOperandOps, false>(
                             b_source, rhs_row_bytes, kc_len,
                             buf_b + sub * kCandidateKC);
                 }
@@ -112,14 +112,14 @@ void RunBlockedTile6DupADriverAvx2(const GemmArgs& args, int64_t m_full,
 } // namespace
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
+void RunGemmA32B32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
 #if !defined(__AVX2__) || !defined(__FMA__)
-    RunGemmA32W32Scalar(args);
+    RunGemmA32B32Scalar(args);
 #else
     if (args.m < 9 || args.k <= 0 || args.n <= 0 ||
         args.a_k_stride() != 1 || args.b_k_stride() != 1 ||
         args.c_n_stride() != 1) {
-        RunGemmA32W32Scalar(args);
+        RunGemmA32B32Scalar(args);
         return;
     }
 
@@ -141,7 +141,7 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
         tail.b = reinterpret_cast<const std::byte*>(
                 reinterpret_cast<const float*>(args.b) + n_full * args.b_n_stride());
         tail.c = reinterpret_cast<std::byte*>(output + n_full);
-        RunGemmA32W32KContiguousAvx2(tail);
+        RunGemmA32B32RhsKContiguousAvx2(tail);
     }
 
     if (m_full < args.m) {
@@ -151,7 +151,7 @@ void RunGemmA32W32Avx2FmaTile6DupA(const GemmArgs& args) noexcept {
                 reinterpret_cast<const float*>(args.a) + m_full * args.a_m_stride());
         tail.c = reinterpret_cast<std::byte*>(
                 output + m_full * args.c_m_stride());
-        RunGemmA32W32KContiguousAvx2(tail);
+        RunGemmA32B32RhsKContiguousAvx2(tail);
     }
 #endif
 }

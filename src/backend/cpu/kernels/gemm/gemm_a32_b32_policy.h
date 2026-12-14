@@ -1,8 +1,8 @@
-#ifndef AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_A32_W32_POLICY_H
-#define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_A32_W32_POLICY_H
+#ifndef AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_A32_B32_POLICY_H
+#define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_A32_B32_POLICY_H
 
-/// @file gemm_a32_w32_policy.h
-/// @brief ISA-neutral RHS contiguity and blocking policy for the A32W32 AVX2
+/// @file gemm_a32_b32_policy.h
+/// @brief ISA-neutral RHS contiguity and blocking policy for the A32B32 AVX2
 ///        GEMM drivers.
 ///
 /// Pure decisions only: no intrinsics, allocation, Status or host capability

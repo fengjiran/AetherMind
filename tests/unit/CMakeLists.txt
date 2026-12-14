@@ -22,7 +22,7 @@ elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_property(SOURCE ${_attention_flash_prefill_test} APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
 endif ()
 
-# Compile the test-only A32W32 GEMM measurement candidates into this executable
+# Compile the test-only A32B32 GEMM measurement candidates into this executable
 # rather than the library, matching the benchmark target.
 if (AETHERMIND_HAS_AVX2_FMA)
     set(AETHERMIND_GEMM_CANDIDATE_SOURCE

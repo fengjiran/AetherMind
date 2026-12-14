@@ -2,7 +2,7 @@
 
 namespace aethermind::cpu::detail {
 
-void RunGemmA32W32Reference(const GemmArgs& args) noexcept {
+void RunGemmA32B32Reference(const GemmArgs& args) noexcept {
     const auto* const lhs = reinterpret_cast<const float*>(args.a);
     const auto* const rhs = reinterpret_cast<const float*>(args.b);
     auto* const output = reinterpret_cast<float*>(args.c);

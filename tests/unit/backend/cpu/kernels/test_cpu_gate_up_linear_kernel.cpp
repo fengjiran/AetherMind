@@ -109,10 +109,15 @@ TEST(CPUKernelGateUpLinear, CpuBackendPreparesConfiguredPackedF32Kernel) {
     const auto kernel = PrepareGateUpKernel(4, 7);
     ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
     EXPECT_EQ(kernel->op_type, OpType::kGateUpLinear);
-    EXPECT_EQ(std::string_view{kernel->name}, test::ExpectedA32ProjectionKernelName(OpType::kGateUpLinear, DataType::Float32()));
+    const std::string expected_name =
+            test::ExpectedA32ProjectionKernelName(OpType::kGateUpLinear, DataType::Float32());
+    EXPECT_EQ(std::string_view{kernel->name}, expected_name);
     EXPECT_NE(kernel->fn, nullptr);
     EXPECT_NE(kernel->params_builder, nullptr);
-    EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::GateUpLinearA32W32KernelArgs));
+    EXPECT_EQ(kernel->params_size,
+              expected_name == "cpu::gate_up_linear_f32_w32_avx2_fma"
+                      ? sizeof(cpu::detail::GateUpLinearA32W32BoundArgs)
+                      : sizeof(cpu::detail::GateUpLinearA32W32KernelArgs));
 
     CpuBackend backend;
     KernelSelector plain = MakeGateUpSelector();

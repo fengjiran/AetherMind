@@ -159,7 +159,7 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
         if (uses_optimized && backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
             // Non-strided plain and packed identity weights both keep a unit
             // weight column stride, so binding selects the K-contiguous entry.
-            expected_driver = &RunLinearF32Avx2KContiguous;
+            expected_driver = &RunLinearF32Avx2RhsKContiguous;
         }
 #endif
         EXPECT_EQ(prepared->driver, expected_driver);

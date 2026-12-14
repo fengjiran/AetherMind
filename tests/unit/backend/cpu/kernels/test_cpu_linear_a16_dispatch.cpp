@@ -342,7 +342,7 @@ TEST(LinearA16Avx2Fma, BlockedProjectionPreservesBf16ProductOverflow) {
     // evaluation would be finite, so the blocked path must use the reference.
     WriteA16(weight.data(), 1.0F, dtype, (n - 1) * k);
     WriteA16(weight.data(), 2.0F, dtype, (n - 1) * k + 8);
-    const cpu::detail::GemmA16W16Args args{
+    const cpu::detail::GemmA16B16Args args{
             .gemm = cpu::detail::MakeGemmArgsFromStrides(
                     input.data(), weight.data(),
                     reinterpret_cast<std::byte*>(output.data()),
@@ -353,7 +353,7 @@ TEST(LinearA16Avx2Fma, BlockedProjectionPreservesBf16ProductOverflow) {
             .operand_dtype = dtype,
             .output_dtype = DataType::Float32(),
     };
-    ASSERT_TRUE(cpu::detail::RunGemmA16W16Avx2Fma(args).ok());
+    ASSERT_TRUE(cpu::detail::RunGemmA16B16Avx2Fma(args).ok());
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n - 1; ++col) {
             EXPECT_EQ(output[row * n + col], 0.0F);

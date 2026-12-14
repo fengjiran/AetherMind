@@ -30,12 +30,25 @@ struct LinearA32W32KernelArgs {
     int64_t output_col_stride{1};
 };
 
+/// @brief Binding-time driver for one FP32 Linear invocation.
+using LinearA32W32Driver = Status (*)(const LinearA32W32KernelArgs&) noexcept;
+
 /// @brief Binding-specialized F32 Linear invocation. The code pointer borrows the
 ///        same backend/library lifetime as the descriptor that prepared it.
 struct LinearA32W32PreparedArgs {
     LinearA32W32KernelArgs linear{};
-    Status (*driver)(const LinearA32W32KernelArgs&) noexcept = nullptr;
+    LinearA32W32Driver driver = nullptr;
 };
+
+/// @brief Selects the binding-time driver for validated FP32 Linear args.
+///
+/// The frozen reference conditions (empty extents, short K, non-unit
+/// activation/output column strides, generic weight layouts) are applied
+/// first. When `allow_avx2` is set in an AVX2/FMA build, the GEMM layout
+/// selector binds the K- or N-contiguous entry; every other supported layout
+/// keeps the scalar driver.
+LinearA32W32Driver SelectLinearF32Driver(const LinearA32W32KernelArgs& args,
+                                         bool allow_avx2) noexcept;
 
 /// @brief Runs the scalar FP32 Linear reference kernel.
 ///
@@ -50,23 +63,17 @@ Status RunLinearF32Reference(const LinearA32W32KernelArgs& args) noexcept;
 /// double-accumulation reference for zero K and other legal strides.
 Status RunLinearF32Scalar(const LinearA32W32KernelArgs& args) noexcept;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief Runs FP32 Linear through the AVX2/FMA GEMM driver.
-///
-/// The caller must ensure AVX2 and FMA are usable. GEMM chooses the blocked
-/// driver or fallback for the bound shape and strides.
-Status RunLinearF32Avx2Fma(const LinearA32W32KernelArgs& args) noexcept;
-
 /// @brief Runs FP32 Linear through the K-contiguous RHS AVX2/FMA GEMM entry.
 ///
 /// Binding selects this driver only when the bound strides satisfy the entry's
 /// K-contiguous contract.
-Status RunLinearF32Avx2KContiguous(const LinearA32W32KernelArgs& args) noexcept;
+Status RunLinearF32Avx2RhsKContiguous(const LinearA32W32KernelArgs& args) noexcept;
 
 /// @brief Runs FP32 Linear through the N-contiguous RHS AVX2/FMA GEMM entry.
 ///
 /// Binding selects this driver only when the bound strides satisfy the entry's
 /// N-contiguous contract.
-Status RunLinearF32Avx2NContiguous(const LinearA32W32KernelArgs& args) noexcept;
+Status RunLinearF32Avx2RhsNContiguous(const LinearA32W32KernelArgs& args) noexcept;
 #endif
 
 /// @brief Pre-validated FP32-activation, reduced-precision-weight arguments.

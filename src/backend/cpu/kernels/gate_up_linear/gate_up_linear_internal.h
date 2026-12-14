@@ -4,7 +4,9 @@
 #include "aethermind/base/status.h"
 #include "aethermind/dtypes/data_type.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
+#include "backend/cpu/kernels/linear/linear_internal.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -37,6 +39,12 @@ struct GateUpLinearA32W32KernelArgs {
     int64_t gate_col_stride{1};
     int64_t up_row_stride{};
     int64_t up_col_stride{1};
+};
+
+/// @brief Prepared FP32 Gate-Up args with one binding-time Linear driver per projection.
+struct GateUpLinearA32W32BoundArgs {
+    GateUpLinearA32W32KernelArgs linear{};
+    std::array<LinearA32W32Driver, 2> drivers{};
 };
 
 /// @brief Executes the compute-ready scalar FP32 Gate-Up projection.
@@ -83,8 +91,8 @@ Status RunGateUpLinearF32PackedB(const GateUpLinearA32W32PackedBKernelArgs& args
 /// @brief Uses the shared Linear optimized driver and its compatible fallback.
 Status RunGateUpLinearF32Scalar(const GateUpLinearA32W32KernelArgs& args) noexcept;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief Uses the shared Linear optimized driver and its compatible fallback.
-Status RunGateUpLinearF32Avx2Fma(const GateUpLinearA32W32KernelArgs& args) noexcept;
+/// @brief Runs the Gate and Up projections through their bound Linear drivers.
+Status RunGateUpLinearF32Bound(const GateUpLinearA32W32BoundArgs& args) noexcept;
 #endif
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 /// @brief Uses the shared Linear optimized driver and its compatible fallback.

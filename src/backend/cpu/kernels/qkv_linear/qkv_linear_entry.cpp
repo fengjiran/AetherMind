@@ -232,6 +232,51 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
     return Status::Ok();
 }
 
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+LinearA32W32Driver SelectProjectionDriver(const QkvLinearA32W32KernelArgs& args,
+                                          const float* weight, float* output, int64_t n,
+                                          int64_t output_row_stride,
+                                          int64_t output_col_stride) noexcept {
+    return SelectLinearF32Driver(LinearA32W32KernelArgs{
+                                         .input = args.input,
+                                         .weight = weight,
+                                         .output = output,
+                                         .row_count = args.row_count,
+                                         .in_features = args.in_features,
+                                         .out_features = n,
+                                         .input_row_stride = args.input_row_stride,
+                                         .input_col_stride = args.input_col_stride,
+                                         .weight_row_stride = args.in_features,
+                                         .weight_col_stride = 1,
+                                         .output_row_stride = output_row_stride,
+                                         .output_col_stride = output_col_stride,
+                                 },
+                                 true);
+}
+
+Status BuildQkvLinearF32BoundArgs(const KernelParamsBuildContext& context,
+                                  void* params_buffer) noexcept {
+    QkvLinearA32W32KernelArgs linear;
+    AM_RETURN_IF_ERROR(BuildQkvLinearF32IdentityArgs(context, &linear));
+    const QkvLinearA32W32BoundArgs bound{
+            .linear = linear,
+            .drivers = {
+                    SelectProjectionDriver(linear, linear.q_weight, linear.query,
+                                           linear.q_out_features, linear.query_row_stride,
+                                           linear.query_col_stride),
+                    SelectProjectionDriver(linear, linear.k_weight, linear.key,
+                                           linear.k_out_features, linear.key_row_stride,
+                                           linear.key_col_stride),
+                    SelectProjectionDriver(linear, linear.v_weight, linear.value,
+                                           linear.v_out_features, linear.value_row_stride,
+                                           linear.value_col_stride),
+            },
+    };
+    ::new (params_buffer) QkvLinearA32W32BoundArgs(bound);
+    return Status::Ok();
+}
+#endif
+
 template<bool Bfloat>
 Status BuildQkvLinearF32W16ReferenceArgs(const KernelParamsBuildContext& context,
                                          void* params_buffer) noexcept {
@@ -655,9 +700,9 @@ Status QkvLinearF32W16ReferenceEntry(const KernelContext& ctx) noexcept {
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status RunQkvLinearF32PackedB(const QkvLinearA32W32PackedBKernelArgs& args) noexcept {
-    AM_RETURN_IF_ERROR(RunGemmA32W32PackedB(args.query));
-    AM_RETURN_IF_ERROR(RunGemmA32W32PackedB(args.key));
-    return RunGemmA32W32PackedB(args.value);
+    AM_RETURN_IF_ERROR(RunGemmA32B32PackedB(args.query));
+    AM_RETURN_IF_ERROR(RunGemmA32B32PackedB(args.key));
+    return RunGemmA32B32PackedB(args.value);
 }
 #endif
 
@@ -665,6 +710,9 @@ static_assert(std::is_trivially_copyable_v<QkvLinearF32KernelMetadata>);
 static_assert(std::is_trivially_destructible_v<QkvLinearA32W32KernelArgs>);
 static_assert(sizeof(QkvLinearA32W32KernelArgs) <= kMaxKernelParamsSize);
 static_assert(alignof(QkvLinearA32W32KernelArgs) <= alignof(std::max_align_t));
+static_assert(std::is_trivially_copyable_v<QkvLinearA32W32BoundArgs>);
+static_assert(sizeof(QkvLinearA32W32BoundArgs) <= kMaxKernelParamsSize);
+static_assert(alignof(QkvLinearA32W32BoundArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(
         CpuQkvLinearF32Scalar,
@@ -762,10 +810,10 @@ AM_REGISTER_KERNEL(
 namespace {
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status QkvLinearF32Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const QkvLinearA32W32KernelArgs*>(ctx.kernel_params);
+Status QkvLinearF32BoundEntry(const KernelContext& ctx) noexcept {
+    const auto* args = static_cast<const QkvLinearA32W32BoundArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunQkvLinearF32Avx2Fma(*args);
+    return RunQkvLinearF32Bound(*args);
 }
 #endif
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
@@ -783,9 +831,9 @@ Status QkvLinearF32F16Avx2FmaEntry(const KernelContext& ctx) noexcept {
 }
 #endif
 
-template<bool Reduced>
 KernelDef QkvLinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
-                                KernelParamsBuilder builder, CpuFeatureSet requirements,
+                                KernelParamsBuilder builder, size_t params_size,
+                                CpuFeatureSet requirements,
                                 std::string_view name) {
     return KernelDef{
             .op_type = OpType::kQkvLinear,
@@ -801,7 +849,7 @@ KernelDef QkvLinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
             .cpu_requirements = requirements,
             .kernel_func = entry,
             .priority = 20,
-            .params_size = Reduced ? sizeof(QkvLinearA32W16KernelArgs) : sizeof(QkvLinearA32W32KernelArgs),
+            .params_size = params_size,
             .params_builder = builder,
             .metadata_builder = &BuildQkvLinearF32Metadata,
             .name = name,
@@ -813,25 +861,30 @@ KernelDef QkvLinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuQkvLinearF32Avx2Optimized,
-        (QkvLinearOptimizedDef<false>(DataType::Float32(), &QkvLinearF32Avx2FmaEntry,
-                                      &BuildQkvLinearF32IdentityArgs, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
-                                      "cpu::qkv_linear_f32_w32_avx2_fma")))
+        (QkvLinearOptimizedDef(DataType::Float32(), &QkvLinearF32BoundEntry,
+                               &BuildQkvLinearF32BoundArgs, sizeof(QkvLinearA32W32BoundArgs),
+                               CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                               "cpu::qkv_linear_f32_w32_avx2_fma")))
 #endif
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuQkvLinearBf16Avx2Optimized,
-        (QkvLinearOptimizedDef<true>(DataType::BFloat(16), &QkvLinearF32Bf16Avx2FmaEntry,
-                                     &BuildQkvLinearF32W16ReferenceArgs<true>, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
-                                     "cpu::qkv_linear_f32_wbf16_avx2_fma")))
+        (QkvLinearOptimizedDef(DataType::BFloat(16), &QkvLinearF32Bf16Avx2FmaEntry,
+                               &BuildQkvLinearF32W16ReferenceArgs<true>,
+                               sizeof(QkvLinearA32W16KernelArgs),
+                               CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                               "cpu::qkv_linear_f32_wbf16_avx2_fma")))
 #endif
 
 #if defined(GEMM_HAS_A32_F16_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuQkvLinearF16Avx2Optimized,
-        (QkvLinearOptimizedDef<true>(DataType::Float(16), &QkvLinearF32F16Avx2FmaEntry,
-                                     &BuildQkvLinearF32W16ReferenceArgs<false>, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma, CpuFeature::kF16c}),
-                                     "cpu::qkv_linear_f32_wf16_avx2_fma")))
+        (QkvLinearOptimizedDef(DataType::Float(16), &QkvLinearF32F16Avx2FmaEntry,
+                               &BuildQkvLinearF32W16ReferenceArgs<false>,
+                               sizeof(QkvLinearA32W16KernelArgs),
+                               CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma, CpuFeature::kF16c}),
+                               "cpu::qkv_linear_f32_wf16_avx2_fma")))
 #endif
 
 } // namespace aethermind::cpu::detail

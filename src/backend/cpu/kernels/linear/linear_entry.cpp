@@ -7,7 +7,7 @@
 #include "aethermind/backend/kernel_static_registration.h"
 #include "aethermind/backend/kernel_types.h"
 #include "aethermind/base/check.h"
-#include "backend/cpu/kernels/gemm/gemm_a32_w32_policy.h"
+#include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "linear_gemm_internal.h"
 #include "linear_internal.h"
@@ -20,6 +20,37 @@
 #include <utility>
 
 namespace aethermind::cpu::detail {
+
+LinearA32W32Driver SelectLinearF32Driver(const LinearA32W32KernelArgs& args,
+                                         bool allow_avx2) noexcept {
+    // No K-vector body exists here; prepared A/B evidence showed a material
+    // small-M regression. Freeze the compatible oracle rather than dispatching
+    // through the SIMD driver on every execution. Empty outputs also avoid all
+    // input pointer arithmetic, including the native driver's row setup.
+    if (args.row_count == 0 || args.out_features == 0 || args.in_features == 0 ||
+        (args.in_features < 8 && (args.row_count <= 8 || args.out_features < 16)) ||
+        args.input_col_stride != 1 || args.output_col_stride != 1 ||
+        (args.weight_col_stride != 1 && args.weight_row_stride != 1)) {
+        return &RunLinearF32Reference;
+    }
+
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+    if (allow_avx2) {
+        switch (SelectF32Avx2RhsContiguity(MakeLinearGemmArgs(args))) {
+            case F32RhsContiguity::kKContiguous:
+                return &RunLinearF32Avx2RhsKContiguous;
+            case F32RhsContiguity::kNContiguous:
+                return &RunLinearF32Avx2RhsNContiguous;
+            case F32RhsContiguity::kUnsupported:
+                break;
+        }
+    }
+#else
+    static_cast<void>(allow_avx2);
+#endif
+    return &RunLinearF32Scalar;
+}
+
 namespace {
 
 Status BuildLinearF32Args(const KernelParamsBuildContext& context,
@@ -467,14 +498,14 @@ Status BuildLinearA16Args(const KernelParamsBuildContext& context,
 
     AM_ASSIGN_OR_RETURN(const int64_t row_count,
                         ComputeFlattenedRowCount(input, "A16 Linear input"));
-    GemmA16W16Args args{
+    GemmA16B16Args args{
             .gemm = {.m = row_count, .n = out_features, .k = in_features},
             .operand_dtype = act_dtype,
             .output_dtype = output_dtype,
     };
     GemmArgs& gemm = args.gemm;
     if (row_count == 0 || out_features == 0) {
-        ::new (params_buffer) GemmA16W16Args(args);
+        ::new (params_buffer) GemmA16B16Args(args);
         return Status::Ok();
     }
 
@@ -495,7 +526,7 @@ Status BuildLinearA16Args(const KernelParamsBuildContext& context,
                 .ldc = row_major ? output_analysis.row_stride()
                                  : output_analysis.column_stride(),
         };
-        ::new (params_buffer) GemmA16W16Args(args);
+        ::new (params_buffer) GemmA16B16Args(args);
         return Status::Ok();
     }
 
@@ -528,7 +559,7 @@ Status BuildLinearA16Args(const KernelParamsBuildContext& context,
             input_analysis.row_stride(), input_analysis.column_stride(),
             weight_analysis.column_stride(), weight_analysis.row_stride(),
             output_analysis.row_stride(), output_analysis.column_stride());
-    ::new (params_buffer) GemmA16W16Args(args);
+    ::new (params_buffer) GemmA16B16Args(args);
     return Status::Ok();
 }
 
@@ -597,14 +628,14 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
 
     AM_ASSIGN_OR_RETURN(const int64_t row_count,
                         ComputeFlattenedRowCount(input, "LinearA16KernelEntry"));
-    GemmA16W16Args args{
+    GemmA16B16Args args{
             .gemm = {.m = row_count, .n = out_features, .k = in_features},
             .operand_dtype = act_dtype,
             .output_dtype = output_dtype,
     };
     GemmArgs& gemm = args.gemm;
     if (row_count == 0 || out_features == 0) {
-        ::new (params_buffer) GemmA16W16Args(args);
+        ::new (params_buffer) GemmA16B16Args(args);
         return Status::Ok();
     }
 
@@ -632,7 +663,7 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
                 .ldc = row_major ? output_analysis.row_stride()
                                  : output_analysis.column_stride(),
         };
-        ::new (params_buffer) GemmA16W16Args(args);
+        ::new (params_buffer) GemmA16B16Args(args);
         return Status::Ok();
     }
 
@@ -672,7 +703,7 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
             input_analysis.row_stride(), input_analysis.column_stride(),
             1, in_features,
             output_analysis.row_stride(), output_analysis.column_stride());
-    ::new (params_buffer) GemmA16W16Args(args);
+    ::new (params_buffer) GemmA16B16Args(args);
     return Status::Ok();
 }
 
@@ -849,7 +880,7 @@ Status BuildLinearF32BpanelArgs(const KernelParamsBuildContext& context,
 Status LinearF32PackedBEntry(const KernelContext& ctx) noexcept {
     const auto* args = static_cast<const PackedGemmF32Args*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunGemmA32W32PackedB(*args);
+    return RunGemmA32B32PackedB(*args);
 }
 #endif
 
@@ -861,31 +892,7 @@ Status BuildLinearF32OptimizedArgs(const KernelParamsBuildContext& context, void
     } else {
         AM_RETURN_IF_ERROR(BuildLinearF32Args(context, &bound));
     }
-    auto driver = &RunLinearF32Scalar;
-    // No K-vector body exists here; prepared A/B evidence showed a material
-    // small-M regression. Freeze the compatible oracle rather than dispatching
-    // through the SIMD driver on every execution. Empty outputs also avoid all
-    // input pointer arithmetic, including the native driver's row setup.
-    if (bound.row_count == 0 || bound.out_features == 0 || bound.in_features == 0 ||
-        (bound.in_features < 8 && (bound.row_count <= 8 || bound.out_features < 16)) ||
-        bound.input_col_stride != 1 || bound.output_col_stride != 1 ||
-        (bound.weight_col_stride != 1 && bound.weight_row_stride != 1)) {
-        driver = &RunLinearF32Reference;
-    }
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-    else if constexpr (Native) {
-        switch (SelectF32Avx2RhsContiguity(MakeLinearGemmArgs(bound))) {
-            case F32RhsContiguity::kKContiguous:
-                driver = &RunLinearF32Avx2KContiguous;
-                break;
-            case F32RhsContiguity::kNContiguous:
-                driver = &RunLinearF32Avx2NContiguous;
-                break;
-            case F32RhsContiguity::kUnsupported:
-                break;
-        }
-    }
-#endif
+    const LinearA32W32Driver driver = SelectLinearF32Driver(bound, Native);
     ::new (params_buffer) LinearA32W32PreparedArgs{bound, driver};
     return Status::Ok();
 }
@@ -903,32 +910,32 @@ Status LinearF32W16ReferenceEntry(const KernelContext& ctx) noexcept {
 }
 
 Status LinearA16ReferenceEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const GemmA16W16Args*>(ctx.kernel_params);
+    const auto* args = static_cast<const GemmA16B16Args*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunGemmA16W16Reference(*args);
+    return RunGemmA16B16Reference(*args);
 }
 
 #if defined(A16_HAS_AVX2_FMA_KERNEL)
 Status LinearA16Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const GemmA16W16Args*>(ctx.kernel_params);
+    const auto* args = static_cast<const GemmA16B16Args*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunGemmA16W16Avx2Fma(*args);
+    return RunGemmA16B16Avx2Fma(*args);
 }
 #endif
 
 #if defined(A16_HAS_AVX512BF16_KERNEL)
 Status LinearA16Bf16Avx512Bf16Entry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const GemmA16W16Args*>(ctx.kernel_params);
+    const auto* args = static_cast<const GemmA16B16Args*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunGemmABf16WBf16Avx512Bf16(*args);
+    return RunGemmA16B16Avx512Bf16(*args);
 }
 #endif
 
 #if defined(A16_HAS_AVX512FP16_KERNEL)
 Status LinearA16F16Avx512Fp16Entry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const GemmA16W16Args*>(ctx.kernel_params);
+    const auto* args = static_cast<const GemmA16B16Args*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunGemmAF16WF16Avx512Fp16(*args);
+    return RunGemmA16B16Avx512Fp16(*args);
 }
 #endif
 
@@ -1081,9 +1088,9 @@ AM_REGISTER_KERNEL(
                 .name = "cpu::linear_f32_w32_packed_bpanel_candidate"})
 #endif
 
-static_assert(std::is_trivially_destructible_v<GemmA16W16Args>);
-static_assert(alignof(GemmA16W16Args) <= alignof(std::max_align_t));
-static_assert(sizeof(GemmA16W16Args) <= kMaxKernelParamsSize);
+static_assert(std::is_trivially_destructible_v<GemmA16B16Args>);
+static_assert(alignof(GemmA16B16Args) <= alignof(std::max_align_t));
+static_assert(sizeof(GemmA16B16Args) <= kMaxKernelParamsSize);
 
 AM_REGISTER_KERNEL(
         CpuLinearA16F16Reference,
@@ -1099,7 +1106,7 @@ AM_REGISTER_KERNEL(
                 },
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16Args<false>,
                 .name = "cpu::linear_f16_wf16_reference"})
 
@@ -1117,7 +1124,7 @@ AM_REGISTER_KERNEL(
                 },
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16Args<true>,
                 .name = "cpu::linear_bf16_wbf16_reference"})
 
@@ -1135,7 +1142,7 @@ AM_REGISTER_KERNEL(
                 },
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16Args<false>,
                 .name = "cpu::linear_f16_wf16_out32_reference"})
 
@@ -1153,7 +1160,7 @@ AM_REGISTER_KERNEL(
                 },
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16Args<true>,
                 .name = "cpu::linear_bf16_wbf16_out32_reference"})
 
@@ -1172,7 +1179,7 @@ AM_REGISTER_KERNEL(
                 .packing_recipe = CpuIdentityPackingRecipe(),
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16PackedIdentityArgs<false>,
                 .name = "cpu::linear_f16_wf16_packed_identity_reference"})
 
@@ -1191,7 +1198,7 @@ AM_REGISTER_KERNEL(
                 .packing_recipe = CpuIdentityPackingRecipe(),
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16PackedIdentityArgs<true>,
                 .name = "cpu::linear_bf16_wbf16_packed_identity_reference"})
 
@@ -1210,7 +1217,7 @@ AM_REGISTER_KERNEL(
                 .packing_recipe = CpuIdentityPackingRecipe(),
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16PackedIdentityArgs<false>,
                 .name = "cpu::linear_f16_wf16_out32_packed_identity_reference"})
 
@@ -1229,7 +1236,7 @@ AM_REGISTER_KERNEL(
                 .packing_recipe = CpuIdentityPackingRecipe(),
                 .kernel_func = &LinearA16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(GemmA16W16Args),
+                .params_size = sizeof(GemmA16B16Args),
                 .params_builder = &BuildLinearA16PackedIdentityArgs<true>,
                 .name = "cpu::linear_bf16_wbf16_out32_packed_identity_reference"})
 
@@ -1261,7 +1268,7 @@ KernelDef A16LinearDef(Status (*entry)(const KernelContext&) noexcept,
             .cpu_requirements = requirements,
             .kernel_func = entry,
             .priority = priority,
-            .params_size = sizeof(GemmA16W16Args),
+            .params_size = sizeof(GemmA16B16Args),
             .params_builder = Packed ? &BuildLinearA16PackedIdentityArgs<Bfloat> : &BuildLinearA16Args<Bfloat>,
             .name = name,
     };

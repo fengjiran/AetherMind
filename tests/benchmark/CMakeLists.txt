@@ -6,7 +6,7 @@ file(GLOB_RECURSE TEST_SRC_FILES CONFIGURE_DEPENDS
 # Keep that main out of the Google Benchmark executable.
 list(FILTER TEST_SRC_FILES EXCLUDE REGEX "/models/")
 
-# A32W32 AVX2 measurement candidates are test-only: compile them into this
+# A32B32 AVX2 measurement candidates are test-only: compile them into this
 # executable (not into the library) and only where AVX2/FMA is available.
 set(AETHERMIND_GEMM_CANDIDATE_SOURCE
         ${PROJECT_SOURCE_DIR}/tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp)

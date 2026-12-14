@@ -8,7 +8,7 @@ namespace aethermind::cpu::detail {
 namespace {
 
 constexpr int64_t kScalarKContiguousOutputBlock = 4;
-// Transposed B panel for K-contiguous weights. 32 columns keep the per-row
+// Transposed B panel for K-contiguous RHS rows. 32 columns keep the per-row
 // accumulator set in registers/stack with broadcast multiply-adds; a 16-column
 // panel was measured to pick a much slower shuffle-heavy lowering.
 constexpr int64_t kScalarKContiguousPanelColumns = 32;
@@ -42,25 +42,25 @@ void RunNContiguousSmallRowBlock(const GemmArgs& args, int64_t first_row) noexce
         std::array<std::array<float, 4>, Rows> sums{};
         int64_t inner = 0;
         for (; inner + 1 < args.k; inner += 2) {
-            const float* const weight0 = rhs_data + inner * rhs_k_stride + col;
-            const float* const weight1 = weight0 + rhs_k_stride;
+            const float* const rhs0 = rhs_data + inner * rhs_k_stride + col;
+            const float* const rhs1 = rhs0 + rhs_k_stride;
             for (int r = 0; r < Rows; ++r) {
                 const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
                 const float lhs0 = lhs[inner];
                 const float lhs1 = lhs[inner + 1];
                 for (int c = 0; c < 4; ++c) {
-                    sums[r][c] += lhs0 * weight0[c];
-                    sums[r][c] += lhs1 * weight1[c];
+                    sums[r][c] += lhs0 * rhs0[c];
+                    sums[r][c] += lhs1 * rhs1[c];
                 }
             }
         }
 
         if (inner < args.k) {
-            const float* const weight = rhs_data + inner * rhs_k_stride + col;
+            const float* const rhs = rhs_data + inner * rhs_k_stride + col;
             for (int r = 0; r < Rows; ++r) {
                 const float lhs = lhs_data[(first_row + r) * lhs_m_stride + inner];
                 for (int c = 0; c < 4; ++c) {
-                    sums[r][c] += lhs * weight[c];
+                    sums[r][c] += lhs * rhs[c];
                 }
             }
         }
@@ -125,26 +125,26 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
 
             int64_t inner = kb;
             for (; inner + 1 < k_end; inner += 2) {
-                const float* const weight0 = rhs_data + inner * rhs_k_stride + col;
-                const float* const weight1 = weight0 + rhs_k_stride;
+                const float* const rhs0 = rhs_data + inner * rhs_k_stride + col;
+                const float* const rhs1 = rhs0 + rhs_k_stride;
                 for (int r = 0; r < Rows; ++r) {
                     const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
                     const float lhs0 = lhs[inner];
                     const float lhs1 = lhs[inner + 1];
                     for (int64_t c = 0; c < width; ++c) {
                         // Keep each output's ascending-K FP32 accumulation order.
-                        sums[r][c] += lhs0 * weight0[c];
-                        sums[r][c] += lhs1 * weight1[c];
+                        sums[r][c] += lhs0 * rhs0[c];
+                        sums[r][c] += lhs1 * rhs1[c];
                     }
                 }
             }
 
             if (inner < k_end) {
-                const float* const weight = rhs_data + inner * rhs_k_stride + col;
+                const float* const rhs = rhs_data + inner * rhs_k_stride + col;
                 for (int r = 0; r < Rows; ++r) {
                     const float lhs = lhs_data[(first_row + r) * lhs_m_stride + inner];
                     for (int64_t c = 0; c < width; ++c) {
-                        sums[r][c] += lhs * weight[c];
+                        sums[r][c] += lhs * rhs[c];
                     }
                 }
             }
@@ -178,9 +178,9 @@ void RunRhsKContiguousOutputBlock(const GemmArgs& args, int64_t first_row,
         output_rows[i] = output_data + (first_row + i) * output_m_stride + first_col;
     }
 
-    std::array<const float*, kScalarKContiguousOutputBlock> weights{};
+    std::array<const float*, kScalarKContiguousOutputBlock> rhss{};
     for (int64_t c = 0; c < kScalarKContiguousOutputBlock; ++c) {
-        weights[c] = rhs_data + (first_col + c) * rhs_n_stride;
+        rhss[c] = rhs_data + (first_col + c) * rhs_n_stride;
     }
 
     // Release builds compile with -O3: the constant-bound column loops below
@@ -193,8 +193,8 @@ void RunRhsKContiguousOutputBlock(const GemmArgs& args, int64_t first_row,
             const float lhs0 = lhs_rows[r][inner];
             const float lhs1 = lhs_rows[r][inner + 1];
             for (int c = 0; c < kScalarKContiguousOutputBlock; ++c) {
-                sums[r][c] += lhs0 * weights[c][inner];
-                sums[r][c] += lhs1 * weights[c][inner + 1];
+                sums[r][c] += lhs0 * rhss[c][inner];
+                sums[r][c] += lhs1 * rhss[c][inner + 1];
             }
         }
     }
@@ -203,7 +203,7 @@ void RunRhsKContiguousOutputBlock(const GemmArgs& args, int64_t first_row,
         for (int r = 0; r < Rows; ++r) {
             const float lhs0 = lhs_rows[r][inner];
             for (int c = 0; c < kScalarKContiguousOutputBlock; ++c) {
-                sums[r][c] += lhs0 * weights[c][inner];
+                sums[r][c] += lhs0 * rhss[c][inner];
             }
         }
     }
@@ -230,9 +230,9 @@ void RunRhsKContiguousOutputTail(const GemmArgs& args, int64_t first_row,
         float* const output = output_data + (first_row + r) * output_m_stride;
         for (int64_t c = first_col; c < args.n; ++c) {
             float sum = 0.0f;
-            const float* weight = rhs_data + c * rhs_n_stride;
+            const float* rhs = rhs_data + c * rhs_n_stride;
             for (int64_t inner = 0; inner < args.k; ++inner) {
-                sum += lhs[inner] * weight[inner];
+                sum += lhs[inner] * rhs[inner];
             }
             output[c] = sum;
         }
@@ -350,7 +350,7 @@ void RunRhsKContiguousPanelRows(const GemmArgs& args) noexcept {
 
 } // namespace
 
-void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
+void RunGemmA32B32Scalar(const GemmArgs& args) noexcept {
     if (args.m == 0 || args.n == 0) {
         return;
     }
@@ -358,7 +358,7 @@ void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
     // Preserve the reference's exact zero-inner semantics and retain it for
     // every layout that this candidate does not explicitly optimize.
     if (args.k == 0 || args.a_k_stride() != 1 || args.c_n_stride() != 1) {
-        RunGemmA32W32Reference(args);
+        RunGemmA32B32Reference(args);
         return;
     }
 
@@ -386,7 +386,7 @@ void RunGemmA32W32Scalar(const GemmArgs& args) noexcept {
         }
         return;
     }
-    RunGemmA32W32Reference(args);
+    RunGemmA32B32Reference(args);
 }
 
 } // namespace aethermind::cpu::detail

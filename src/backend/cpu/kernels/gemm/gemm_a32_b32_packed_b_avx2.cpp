@@ -1,4 +1,4 @@
-/// @file gemm_a32_w32_packed_b_avx2.cpp
+/// @file gemm_a32_b32_packed_b_avx2.cpp
 /// @brief F32 GEMM consuming the exact KC=512, NR=16 packed-B artifact.
 ///
 /// Checked entries validate the borrowed artifact and select a driver.
@@ -6,8 +6,8 @@
 
 #include "aethermind/backend/cpu/cpu_packed_weight_layout.h"
 #include "aethermind/base/macros.h"
-#include "gemm_a32_w32_packed_b_internal.h"
-#include "gemm_a32_w32_policy.h"
+#include "gemm_a32_b32_packed_b_internal.h"
+#include "gemm_a32_b32_policy.h"
 #include "gemm_internal.h"
 
 #include <algorithm>
@@ -233,15 +233,15 @@ Status RunPackedBChecked(const PackedGemmF32Args& packed,
 
 } // namespace
 
-Status RunGemmA32W32PackedBScan(const PackedGemmF32Args& packed) noexcept {
+Status RunGemmA32B32PackedBScan(const PackedGemmF32Args& packed) noexcept {
     return RunPackedBChecked(packed, false);
 }
 
-Status RunGemmA32W32PackedBBlocked(const PackedGemmF32Args& packed) noexcept {
+Status RunGemmA32B32PackedBBlocked(const PackedGemmF32Args& packed) noexcept {
     return RunPackedBChecked(packed, true);
 }
 
-Status RunGemmA32W32PackedB(const PackedGemmF32Args& packed) noexcept {
+Status RunGemmA32B32PackedB(const PackedGemmF32Args& packed) noexcept {
     return RunPackedBChecked(packed, true);
 }
 

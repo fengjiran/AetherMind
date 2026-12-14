@@ -100,7 +100,7 @@ void ExpectPackedDriverMatchesReference(int64_t m,
 
     const Status packed_status = driver(packed_args);
     ASSERT_TRUE(packed_status.ok()) << packed_status.ToString();
-    cpu::detail::RunGemmA32W32Reference(reference_args);
+    cpu::detail::RunGemmA32B32Reference(reference_args);
     const float absolute_tolerance =
             2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(k));
     for (int64_t row = 0; row < m; ++row) {
@@ -127,25 +127,25 @@ TEST(CpuGemmPackedB, ScanSupportsUnalignedOutputSliceKPanelsAndNtail) {
     if (!CanExecutePackedAvx2()) {
         GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
     }
-    ExpectPackedDriverMatchesReference(1, 30, 513, 37, 3, &cpu::detail::RunGemmA32W32PackedBScan);
+    ExpectPackedDriverMatchesReference(1, 30, 513, 37, 3, &cpu::detail::RunGemmA32B32PackedBScan);
 }
 
 TEST(CpuGemmPackedB, ReferenceEntryMatchesUnpackedReference) {
-    ExpectPackedDriverMatchesReference(9, 16, 513, 32, 16, &cpu::detail::RunGemmA32W32PackedBReference);
+    ExpectPackedDriverMatchesReference(9, 16, 513, 32, 16, &cpu::detail::RunGemmA32B32PackedBReference);
 }
 
 TEST(CpuGemmPackedB, BlockedHandlesMAndNTailsWithoutOverwritingEdges) {
     if (!CanExecutePackedAvx2()) {
         GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
     }
-    ExpectPackedDriverMatchesReference(11, 19, 33, 35, 16, &cpu::detail::RunGemmA32W32PackedB);
+    ExpectPackedDriverMatchesReference(11, 19, 33, 35, 16, &cpu::detail::RunGemmA32B32PackedB);
 }
 
 TEST(CpuGemmPackedB, SelectsScanWhenLargeMHasNoFullColumnTile) {
     if (!CanExecutePackedAvx2()) {
         GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
     }
-    ExpectPackedDriverMatchesReference(9, 15, 513, 31, 16, &cpu::detail::RunGemmA32W32PackedB);
+    ExpectPackedDriverMatchesReference(9, 15, 513, 31, 16, &cpu::detail::RunGemmA32B32PackedB);
 }
 
 TEST(CpuGemmPackedB, ZeroKWritesPositiveZeroToStridedOutput) {
@@ -164,7 +164,7 @@ TEST(CpuGemmPackedB, ZeroKWritesPositiveZeroToStridedOutput) {
             .logical_n = n,
             .n_blocks = 1,
     };
-    const Status status = cpu::detail::RunGemmA32W32PackedB(packed);
+    const Status status = cpu::detail::RunGemmA32B32PackedB(packed);
     ASSERT_TRUE(status.ok()) << status.ToString();
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < output_stride; ++col) {
@@ -188,11 +188,11 @@ TEST(CpuGemmPackedB, ValidatesMetadataEvenWithEmptyOutput) {
             .logical_n = 16,
             .n_blocks = 1,
     };
-    EXPECT_TRUE(cpu::detail::RunGemmA32W32PackedB(packed).ok());
-    EXPECT_TRUE(cpu::detail::RunGemmA32W32PackedBReference(packed).ok());
+    EXPECT_TRUE(cpu::detail::RunGemmA32B32PackedB(packed).ok());
+    EXPECT_TRUE(cpu::detail::RunGemmA32B32PackedBReference(packed).ok());
     packed.n_blocks = 0;
-    EXPECT_EQ(cpu::detail::RunGemmA32W32PackedB(packed), StatusCode::kInvalidArgument);
-    EXPECT_EQ(cpu::detail::RunGemmA32W32PackedBReference(packed), StatusCode::kInvalidArgument);
+    EXPECT_EQ(cpu::detail::RunGemmA32B32PackedB(packed), StatusCode::kInvalidArgument);
+    EXPECT_EQ(cpu::detail::RunGemmA32B32PackedBReference(packed), StatusCode::kInvalidArgument);
 }
 
 TEST(CpuGemmPackedB, RejectsInconsistentArtifactMetadata) {
@@ -231,27 +231,27 @@ TEST(CpuGemmPackedB, RejectsInconsistentArtifactMetadata) {
             .weight_n_offset = 0,
             .n_blocks = n_blocks,
     };
-    ASSERT_TRUE(cpu::detail::RunGemmA32W32PackedB(base).ok());
+    ASSERT_TRUE(cpu::detail::RunGemmA32B32PackedB(base).ok());
 
     auto wrong_blocks = base;
     wrong_blocks.n_blocks += 1;
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedB(wrong_blocks).ok());
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedBReference(wrong_blocks).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(wrong_blocks).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(wrong_blocks).ok());
 
     auto wrong_bytes = base;
     wrong_bytes.packed_nbytes += sizeof(float);
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedB(wrong_bytes).ok());
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedBReference(wrong_bytes).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(wrong_bytes).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(wrong_bytes).ok());
 
     auto wrong_logical_k = base;
     wrong_logical_k.logical_k += 1;
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedB(wrong_logical_k).ok());
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedBReference(wrong_logical_k).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(wrong_logical_k).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(wrong_logical_k).ok());
 
     auto misaligned = base;
     misaligned.packed_b = reinterpret_cast<const std::byte*>(packed_data + 1);
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedB(misaligned).ok());
-    EXPECT_FALSE(cpu::detail::RunGemmA32W32PackedBReference(misaligned).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(misaligned).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(misaligned).ok());
 }
 
 struct PackedBlockedShape {
@@ -276,7 +276,7 @@ TEST_P(CpuGemmPackedBBlockedBoundaries, MatchesReferenceAcrossTileAndBlockEdges)
     const PackedBlockedShape test_case = GetParam();
     ExpectPackedDriverMatchesReference(test_case.m, test_case.n, test_case.k,
                                        test_case.n + 16, 16,
-                                       &cpu::detail::RunGemmA32W32PackedBBlocked);
+                                       &cpu::detail::RunGemmA32B32PackedBBlocked);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -387,7 +387,7 @@ TEST(CpuGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
                         .ok());
 
     const cpu::detail::GemmArgs reference = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(input.data()), reinterpret_cast<const std::byte*>(weights.data()), reinterpret_cast<std::byte*>(expected.data()), m, n, k, k, 1, 1, k, output_stride, 1);
-    cpu::detail::RunGemmA32W32Reference(reference);
+    cpu::detail::RunGemmA32B32Reference(reference);
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {
             const size_t index = static_cast<size_t>(row * output_stride + col);

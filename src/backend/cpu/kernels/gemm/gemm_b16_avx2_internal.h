@@ -1,12 +1,12 @@
-#ifndef AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_W16_AVX2_INTERNAL_H
-#define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_W16_AVX2_INTERNAL_H
+#ifndef AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_B16_AVX2_INTERNAL_H
+#define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_B16_AVX2_INTERNAL_H
 
-/// @file gemm_w16_avx2_internal.h
-/// @brief Shared AVX2 F16/BF16 weight-load policies and W16 B-panel packing
-///        used by the A16W16 and A32W16 families.
+/// @file gemm_b16_avx2_internal.h
+/// @brief Shared AVX2 F16/BF16 B-operand load policies and B16 panel packing
+///        used by the A16B16 and A32B16 families.
 ///
 /// Only translation units compiled with AVX2 and FMA enabled (`-mavx2 -mfma`)
-/// may include this header; F16GemmWeightOps additionally requires F16C.
+/// may include this header; F16GemmBOperandOps additionally requires F16C.
 
 #include "aethermind/dtypes/half.h"
 #include "gemm_avx2_internal.h"
@@ -17,7 +17,7 @@
 
 namespace aethermind::cpu::detail {
 
-struct Bf16GemmWeightOps {
+struct Bf16GemmBOperandOps {
     static constexpr size_t kElementBytes = sizeof(uint16_t);
 
     static __m256 LoadEight(const std::byte* data) noexcept {
@@ -33,7 +33,7 @@ struct Bf16GemmWeightOps {
 };
 
 #if defined(__F16C__)
-struct F16GemmWeightOps {
+struct F16GemmBOperandOps {
     static constexpr size_t kElementBytes = sizeof(uint16_t);
 
     static __m256 LoadEight(const std::byte* data) noexcept {
@@ -48,10 +48,10 @@ struct F16GemmWeightOps {
 };
 #endif
 
-template<class WeightOps>
-float PackGemmW16BPanelAvx2(const std::byte* weight, size_t row_bytes,
-                            int64_t kc, float* panel) noexcept {
-    return PackGemmBPanelAvx2<WeightOps, true>(weight, row_bytes, kc, panel);
+template<class BOperandOps>
+float PackGemmB16PanelAvx2(const std::byte* rhs, size_t row_bytes,
+                           int64_t kc, float* panel) noexcept {
+    return PackGemmBPanelAvx2<BOperandOps, true>(rhs, row_bytes, kc, panel);
 }
 
 } // namespace aethermind::cpu::detail

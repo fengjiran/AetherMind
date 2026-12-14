@@ -351,7 +351,7 @@ struct PackedGemmF32Args {
 /// FP32. Drivers accumulate in FP32 and convert the complete sum at writeback.
 /// The operands are byte-addressed and may be unaligned. As with GemmArgs,
 /// callers validate shape, strides, ranges, and disjoint output storage.
-struct GemmA16W16Args {
+struct GemmA16B16Args {
     GemmArgs gemm{};
     DataType operand_dtype{};
     DataType output_dtype{};
@@ -376,32 +376,34 @@ inline float GemmInputMagnitude(const float* input, int64_t k) noexcept {
 ///
 /// Bounding the sum of absolute products also bounds every scalar/SIMD partial
 /// sum. Extreme inputs retain the reference's overflow semantics.
-inline bool GemmReductionMagnitudeIsSafe(float input, float weight, int64_t k) noexcept {
-    return std::isfinite(input) && std::isfinite(weight) &&
-           static_cast<double>(input) * static_cast<double>(weight) * static_cast<double>(k) <=
+inline bool GemmReductionMagnitudeIsSafe(float lhs_magnitude, float rhs_magnitude,
+                                         int64_t k) noexcept {
+    return std::isfinite(lhs_magnitude) && std::isfinite(rhs_magnitude) &&
+           static_cast<double>(lhs_magnitude) * static_cast<double>(rhs_magnitude) *
+                           static_cast<double>(k) <=
                    static_cast<double>(std::numeric_limits<float>::max()) * 0.5;
 }
 
 /// @brief Tests a contiguous BF16 segment for safe VDPBF16PS execution.
 /// Rejected segments require the reference path to preserve gradual underflow
 /// and the FP32 product and accumulation semantics.
-bool IsBf16NativeDotProductSafe(const std::byte* input,
-                                const std::byte* weight,
+bool IsBf16NativeDotProductSafe(const std::byte* lhs,
+                                const std::byte* rhs,
                                 int64_t element_count) noexcept;
 
 // Validation responsibilities:
 // - plain FP32 entries consume caller-validated GemmArgs and write the result
-//   directly; SelectF32Avx2RhsContiguity (gemm_a32_w32_policy.h) picks the layout entry;
+//   directly; SelectF32Avx2RhsContiguity (gemm_a32_b32_policy.h) picks the layout entry;
 // - packed-B checked entries: validate PackedGemmF32Args (dimensions, n_blocks,
 //   byte size, artifact alignment) once before choosing a driver.
 
 /// @brief Runs the scalar FP32 reference GEMM.
 ///
-/// The direct RunGemmA32W32* entries interpret accessed operands as naturally aligned
+/// The direct RunGemmA32B32* entries interpret accessed operands as naturally aligned
 /// float storage; byte pointers do not admit F16/BF16 or unaligned scalar
 /// accesses. A zero `m` or `n` is a no-op. A zero `k` writes `+0.0F` to every
 /// output element without reading `lhs` or `rhs`.
-void RunGemmA32W32Reference(const GemmArgs& args) noexcept;
+void RunGemmA32B32Reference(const GemmArgs& args) noexcept;
 
 /// @brief Runs the scalar-optimized FP32 GEMM candidate.
 ///
@@ -409,45 +411,11 @@ void RunGemmA32W32Reference(const GemmArgs& args) noexcept;
 /// reference oracle. It specializes pre-validated M=1, small-M, and generic-M
 /// cases with unit-stride lhs K, unit-stride output N, and either contiguous
 /// RHS K or N. Every other reference-legal layout falls back to
-/// RunGemmA32W32Reference. The N-contiguous driver interleaves N tiles within K
+/// RunGemmA32B32Reference. The N-contiguous driver interleaves N tiles within K
 /// panels, carrying ascending-K FP32 sums through bounded stack storage and
 /// partial output; the first panel overwrites output without reading it.
 /// It uses no intrinsics or heap allocation.
-void RunGemmA32W32Scalar(const GemmArgs& args) noexcept;
-
-/// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.
-Status RunGemmA32W32PackedBReference(const PackedGemmF32Args& args) noexcept;
-
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief Attempts F32 x BF16 computation without allocating or narrowing A.
-/// @return False requests full reference recomputation, including any output
-///         already written; callers must guarantee disjoint input/weight/output.
-bool TryRunGemmA32WBf16Avx2Fma(const GemmArgs& args) noexcept;
-
-#if defined(GEMM_HAS_A32_F16_AVX2_FMA_KERNEL)
-/// @brief Same attempt contract for F32 x F16; requires AVX2/FMA/F16C.
-bool TryRunGemmA32WF16Avx2Fma(const GemmArgs& args) noexcept;
-#endif
-
-/// @brief Runs the AVX2 scan or blocked consumer for packed-B, with fallback.
-Status RunGemmA32W32PackedB(const PackedGemmF32Args& args) noexcept;
-
-/// @brief AVX2 packed-B scan driver, including partial N and arbitrary M.
-Status RunGemmA32W32PackedBScan(const PackedGemmF32Args& args) noexcept;
-
-/// @brief AVX2 packed-B blocked prefill driver with scan fallback.
-Status RunGemmA32W32PackedBBlocked(const PackedGemmF32Args& args) noexcept;
-
-/// @brief Runs the AVX2/FMA FP32 GEMM candidate with compatible fallback.
-///
-/// The caller must ensure the host supports AVX2 and FMA before invoking this
-/// entry point (this primitive performs no capability detection itself). The
-/// SIMD paths require nonzero K and unit-stride lhs K and output N.
-/// For K-contiguous RHS, small M uses row pairs and a multi-target dot
-/// product for an odd row. Larger shapes use transient B packing and a
-/// blocked 6x16 microkernel. Eligible N-contiguous RHS shapes use direct
-/// vector loads along N. Other layouts delegate to the scalar driver.
-void RunGemmA32W32Avx2(const GemmArgs& args) noexcept;
+void RunGemmA32B32Scalar(const GemmArgs& args) noexcept;
 
 /// @brief Runs the K-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
 ///
@@ -455,35 +423,59 @@ void RunGemmA32W32Avx2(const GemmArgs& args) noexcept;
 /// the caller guarantees validated storage and AVX2/FMA availability. The
 /// entry selects the K-contiguous strategy from the actual extents and covers
 /// every M and N tail itself.
-void RunGemmA32W32KContiguousAvx2(const GemmArgs& args) noexcept;
+void RunGemmA32B32RhsKContiguousAvx2(const GemmArgs& args) noexcept;
 
 /// @brief Runs the N-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
 ///
 /// Requires positive M, N and K and unit lhs K, rhs N and output N strides.
 /// The 16-column aligned core runs in the N-contiguous driver and the
 /// remaining N columns are completed by the scalar driver.
-void RunGemmA32W32NContiguousAvx2(const GemmArgs& args) noexcept;
+void RunGemmA32B32RhsNContiguousAvx2(const GemmArgs& args) noexcept;
+
+/// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.
+Status RunGemmA32B32PackedBReference(const PackedGemmF32Args& args) noexcept;
+
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+/// @brief Attempts F32 x BF16 computation without allocating or narrowing A.
+/// @return False requests full reference recomputation, including any output
+///         already written; callers must guarantee disjoint input/weight/output.
+bool TryRunGemmA32Bf16Avx2Fma(const GemmArgs& args) noexcept;
+
+#if defined(GEMM_HAS_A32_F16_AVX2_FMA_KERNEL)
+/// @brief Same attempt contract for F32 x F16; requires AVX2/FMA/F16C.
+bool TryRunGemmA32F16Avx2Fma(const GemmArgs& args) noexcept;
+#endif
+
+/// @brief Runs the AVX2 scan or blocked consumer for packed-B, with fallback.
+Status RunGemmA32B32PackedB(const PackedGemmF32Args& args) noexcept;
+
+/// @brief AVX2 packed-B scan driver, including partial N and arbitrary M.
+Status RunGemmA32B32PackedBScan(const PackedGemmF32Args& args) noexcept;
+
+/// @brief AVX2 packed-B blocked prefill driver with scan fallback.
+Status RunGemmA32B32PackedBBlocked(const PackedGemmF32Args& args) noexcept;
+
 #endif
 
 /// @brief Ascending-K reference with separate FP32 multiplication and addition.
 /// Empty output is a no-op. Zero K writes positive zero without reading A or B.
-Status RunGemmA16W16Reference(const GemmA16W16Args& args) noexcept;
+Status RunGemmA16B16Reference(const GemmA16B16Args& args) noexcept;
 
 #if defined(A16_HAS_AVX2_FMA_KERNEL)
 /// @brief AVX2 widening driver for both operand types.
 /// Blocked shapes retain FP32 partial sums across K panels. Incompatible input
 /// strides and exceptional blocked inputs fall back to the reference.
-Status RunGemmA16W16Avx2Fma(const GemmA16W16Args& args) noexcept;
+Status RunGemmA16B16Avx2Fma(const GemmA16B16Args& args) noexcept;
 #endif
 
 #if defined(A16_HAS_AVX512BF16_KERNEL)
 /// @brief Native BF16 dot product with FP32 accumulation and safety fallback.
-Status RunGemmABf16WBf16Avx512Bf16(const GemmA16W16Args& args) noexcept;
+Status RunGemmA16B16Avx512Bf16(const GemmA16B16Args& args) noexcept;
 #endif
 
 #if defined(A16_HAS_AVX512FP16_KERNEL)
 /// @brief FP16 widening and FP32 FMA on the AVX-512 FP16 path.
-Status RunGemmAF16WF16Avx512Fp16(const GemmA16W16Args& args) noexcept;
+Status RunGemmA16B16Avx512Fp16(const GemmA16B16Args& args) noexcept;
 #endif
 
 } // namespace aethermind::cpu::detail

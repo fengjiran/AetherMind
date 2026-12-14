@@ -21,9 +21,9 @@ set(AETHERMIND_AVX2_SOURCES
         ${AETHERMIND_SILU_MUL_AVX2_SOURCE}
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/dot_product/dot_product_f32_avx2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/rmsnorm/rmsnorm_a32_w32_avx2.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_w32_avx2.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_wbf16_avx2.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_w32_packed_b_avx2.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_bf16_avx2.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_b32_packed_b_avx2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/matmul/matmul_a32_b32_avx2.cpp
 )
@@ -33,7 +33,7 @@ if (NOT AETHERMIND_HAS_AVX2_FMA)
 endif ()
 
 set(AETHERMIND_GEMM_A32_F16_SOURCE
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_wf16_avx2.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_f16_avx2.cpp)
 if (NOT AETHERMIND_HAS_AVX2_FMA OR NOT AETHERMIND_HAS_F16C)
     list(REMOVE_ITEM SRC_FILES ${AETHERMIND_GEMM_A32_F16_SOURCE} ${AETHERMIND_ATTENTION_A32_KVF16_AVX2_SOURCE})
 endif ()
@@ -51,15 +51,15 @@ if (NOT AETHERMIND_HAS_AVX2)
 endif ()
 
 set(AETHERMIND_A16_AVX2_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a16_w16_avx2.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a16_b16_avx2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/rmsnorm/rmsnorm_a16_w32_avx2.cpp
 )
 set(AETHERMIND_A16_AVX512BF16_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_abf16_wbf16_avx512bf16.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a16_b16_avx512bf16.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/rmsnorm/rmsnorm_a16_w32_avx512bf16.cpp
 )
 set(AETHERMIND_A16_AVX512FP16_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_af16_wf16_avx512fp16.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a16_b16_avx512fp16.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/rmsnorm/rmsnorm_a16_w32_avx512fp16.cpp
 )
 
@@ -84,7 +84,7 @@ target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 # a16_kv16) reference families.
 set(AETHERMIND_STRICT_FP_REFERENCE_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/linear/linear_a32_w16_reference.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a16_w16_reference.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a16_b16_reference.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/embedding/embedding_a16_w16_reference.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/rmsnorm/rmsnorm_a16_w32_reference.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/rope/rope_a16_reference.cpp

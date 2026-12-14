@@ -1,5 +1,5 @@
 #include "aethermind/backend/cpu/cpu_info.h"
-#include "backend/cpu/kernels/gemm/gemm_a32_w32_policy.h"
+#include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "gemm_avx2_candidate_entries.h"
 
@@ -55,7 +55,7 @@ const char* Tile6EntryName(Tile6Entry entry) {
 
 void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
     if (entry == Tile6Entry::kDupA) {
-        cpu::detail::RunGemmA32W32Avx2FmaTile6DupA(args);
+        cpu::detail::RunGemmA32B32Avx2FmaTile6DupA(args);
         return;
     }
 
@@ -63,22 +63,22 @@ void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
     // from the shared selector so the comparison stays like for like.
     switch (cpu::detail::SelectF32Avx2RhsContiguity(args)) {
         case cpu::detail::F32RhsContiguity::kKContiguous:
-            cpu::detail::RunGemmA32W32KContiguousAvx2(args);
+            cpu::detail::RunGemmA32B32RhsKContiguousAvx2(args);
             return;
         case cpu::detail::F32RhsContiguity::kNContiguous:
-            cpu::detail::RunGemmA32W32NContiguousAvx2(args);
+            cpu::detail::RunGemmA32B32RhsNContiguousAvx2(args);
             return;
         case cpu::detail::F32RhsContiguity::kUnsupported:
             break;
     }
-    cpu::detail::RunGemmA32W32Scalar(args);
+    cpu::detail::RunGemmA32B32Scalar(args);
 }
 
 void ExpectTile6NearReference(Tile6Entry entry,
                               const cpu::detail::GemmArgs& candidate_args,
                               const cpu::detail::GemmArgs& reference_args) {
     RunTile6(entry, candidate_args);
-    cpu::detail::RunGemmA32W32Reference(reference_args);
+    cpu::detail::RunGemmA32B32Reference(reference_args);
 
     const float scale_adjusted_absolute_tolerance =
             2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(candidate_args.k));

@@ -2,7 +2,7 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_AVX2_INTERNAL_H
 
 /// @file gemm_avx2_internal.h
-/// @brief Shared dtype-agnostic AVX2 GEMM constants, weight adapters, B-panel
+/// @brief Shared dtype-agnostic AVX2 GEMM constants, B-operand adapters, B-panel
 ///        packing and F32 tile kernels.
 ///
 /// Only translation units compiled with AVX2 and FMA enabled (`-mavx2 -mfma`)
@@ -23,8 +23,8 @@ inline constexpr int64_t kGemmAvx2NR = 16;
 inline constexpr int64_t kGemmAvx2MR6 = 6;
 inline constexpr int64_t kGemmAvx2MB = 48;
 
-/// @brief Weight adapter for plain F32 rows consumed by PackGemmBPanelAvx2.
-struct F32GemmWeightOps {
+/// @brief B-operand adapter for plain F32 rows consumed by PackGemmBPanelAvx2.
+struct F32GemmBOperandOps {
     static constexpr size_t kElementBytes = sizeof(float);
 
     static __m256 LoadEight(const std::byte* data) noexcept {
@@ -41,7 +41,7 @@ struct F32GemmWeightOps {
 // NOLINTBEGIN(portability-simd-intrinsics)
 // This microkernel is intentionally AVX2-specific; per-ISA kernels are the
 // backend's design, so the portability check does not apply.
-// A source row holds eight consecutive K values from one weight row. Write
+// A source row holds eight consecutive K values from one B row. Write
 // each transposed row to eight adjacent N lanes of the F32 compute panel.
 inline void TransposeGemmBBlock8x8Avx2(const __m256 (&rows)[8], float* out) noexcept {
     const __m256 pair01_lo = _mm256_unpacklo_ps(rows[0], rows[1]);
@@ -72,26 +72,26 @@ inline void TransposeGemmBBlock8x8Avx2(const __m256 (&rows)[8], float* out) noex
 // Packs NR full B rows (row stride in bytes) into the k-major panel layout
 // used by the F32 tile kernels: full 8x8 K blocks are transposed with
 // TransposeGemmBBlock8x8Avx2, the K remainder is scalar. With TrackMagnitude the
-// largest finite |weight| is returned; otherwise the return value is 0.
-template<class WeightOps, bool TrackMagnitude>
-float PackGemmBPanelAvx2(const std::byte* weight, size_t row_bytes,
+// largest finite |B element| is returned; otherwise the return value is 0.
+template<class BOperandOps, bool TrackMagnitude>
+float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
                          int64_t kc, float* panel) noexcept {
     static_assert(kGemmAvx2NR % 8 == 0);
     __m256 max_vector = _mm256_setzero_ps();
     float max_tail = 0.0f;
-    // Pack eight weight rows at a time to limit active source lines when
+    // Pack eight B rows at a time to limit active source lines when
     // power-of-two row strides map the rows to the same L1 cache sets.
     for (int64_t col = 0; col < kGemmAvx2NR; col += 8) {
-        const auto* stripe = weight + col * row_bytes;
+        const auto* stripe = rhs + col * row_bytes;
         int64_t k = 0;
         for (; k + 8 <= kc; k += 8) {
-            const auto* src = stripe + k * WeightOps::kElementBytes;
+            const auto* src = stripe + k * BOperandOps::kElementBytes;
             __m256 rows[8];
             for (size_t lane = 0; lane < 8; ++lane) {
-                rows[lane] = WeightOps::LoadEight(src + lane * row_bytes);
+                rows[lane] = BOperandOps::LoadEight(src + lane * row_bytes);
                 if constexpr (TrackMagnitude) {
                     const __m256 magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), rows[lane]);
-                    // Keep the finite maximum even when a weight is NaN. The
+                    // Keep the finite maximum even when a B element is NaN. The
                     // caller detects non-finite results and recomputes the output.
                     max_vector = _mm256_max_ps(magnitude, max_vector);
                 }
@@ -100,9 +100,9 @@ float PackGemmBPanelAvx2(const std::byte* weight, size_t row_bytes,
         }
 
         for (; k < kc; ++k) {
-            const auto* src = stripe + k * WeightOps::kElementBytes;
+            const auto* src = stripe + k * BOperandOps::kElementBytes;
             for (size_t lane = 0; lane < 8; ++lane) {
-                const float value = WeightOps::LoadOne(src + lane * row_bytes);
+                const float value = BOperandOps::LoadOne(src + lane * row_bytes);
                 panel[k * kGemmAvx2NR + col + lane] = value;
                 if constexpr (TrackMagnitude) {
                     max_tail = std::max(max_tail, std::fabs(value));

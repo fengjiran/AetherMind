@@ -206,6 +206,48 @@ Status BuildGateUpLinearF32IdentityArgs(const KernelParamsBuildContext& context,
     return Status::Ok();
 }
 
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+LinearA32W32Driver SelectProjectionDriver(const GateUpLinearA32W32KernelArgs& args,
+                                          const float* weight, float* output, int64_t n,
+                                          int64_t output_row_stride,
+                                          int64_t output_col_stride) noexcept {
+    return SelectLinearF32Driver(LinearA32W32KernelArgs{
+                                         .input = args.input,
+                                         .weight = weight,
+                                         .output = output,
+                                         .row_count = args.row_count,
+                                         .in_features = args.in_features,
+                                         .out_features = n,
+                                         .input_row_stride = args.input_row_stride,
+                                         .input_col_stride = args.input_col_stride,
+                                         .weight_row_stride = args.in_features,
+                                         .weight_col_stride = 1,
+                                         .output_row_stride = output_row_stride,
+                                         .output_col_stride = output_col_stride,
+                                 },
+                                 true);
+}
+
+Status BuildGateUpLinearF32BoundArgs(const KernelParamsBuildContext& context,
+                                     void* params_buffer) noexcept {
+    GateUpLinearA32W32KernelArgs linear;
+    AM_RETURN_IF_ERROR(BuildGateUpLinearF32IdentityArgs(context, &linear));
+    const GateUpLinearA32W32BoundArgs bound{
+            .linear = linear,
+            .drivers = {
+                    SelectProjectionDriver(linear, linear.gate_weight, linear.gate,
+                                           linear.gate_out_features, linear.gate_row_stride,
+                                           linear.gate_col_stride),
+                    SelectProjectionDriver(linear, linear.up_weight, linear.up,
+                                           linear.up_out_features, linear.up_row_stride,
+                                           linear.up_col_stride),
+            },
+    };
+    ::new (params_buffer) GateUpLinearA32W32BoundArgs(bound);
+    return Status::Ok();
+}
+#endif
+
 template<bool Bfloat>
 Status BuildGateUpLinearF32W16ReferenceArgs(const KernelParamsBuildContext& context,
                                             void* params_buffer) noexcept {
@@ -577,8 +619,8 @@ Status GateUpLinearF32W16ReferenceEntry(const KernelContext& ctx) noexcept {
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status RunGateUpLinearF32PackedB(
         const GateUpLinearA32W32PackedBKernelArgs& args) noexcept {
-    AM_RETURN_IF_ERROR(RunGemmA32W32PackedB(args.gate));
-    return RunGemmA32W32PackedB(args.up);
+    AM_RETURN_IF_ERROR(RunGemmA32B32PackedB(args.gate));
+    return RunGemmA32B32PackedB(args.up);
 }
 #endif
 
@@ -586,6 +628,9 @@ static_assert(std::is_trivially_copyable_v<GateUpLinearF32KernelMetadata>);
 static_assert(std::is_trivially_destructible_v<GateUpLinearA32W32KernelArgs>);
 static_assert(sizeof(GateUpLinearA32W32KernelArgs) <= kMaxKernelParamsSize);
 static_assert(alignof(GateUpLinearA32W32KernelArgs) <= alignof(std::max_align_t));
+static_assert(std::is_trivially_copyable_v<GateUpLinearA32W32BoundArgs>);
+static_assert(sizeof(GateUpLinearA32W32BoundArgs) <= kMaxKernelParamsSize);
+static_assert(alignof(GateUpLinearA32W32BoundArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(
         CpuGateUpLinearF32Scalar,
@@ -683,10 +728,10 @@ AM_REGISTER_KERNEL(
 namespace {
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status GateUpLinearF32Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const GateUpLinearA32W32KernelArgs*>(ctx.kernel_params);
+Status GateUpLinearF32BoundEntry(const KernelContext& ctx) noexcept {
+    const auto* args = static_cast<const GateUpLinearA32W32BoundArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunGateUpLinearF32Avx2Fma(*args);
+    return RunGateUpLinearF32Bound(*args);
 }
 #endif
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
@@ -704,10 +749,9 @@ Status GateUpLinearF32F16Avx2FmaEntry(const KernelContext& ctx) noexcept {
 }
 #endif
 
-template<bool Reduced>
 KernelDef GateUpLinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
-                                   KernelParamsBuilder builder, CpuFeatureSet requirements,
-                                   std::string_view name) {
+                                   KernelParamsBuilder builder, size_t params_size,
+                                   CpuFeatureSet requirements, std::string_view name) {
     return KernelDef{
             .op_type = OpType::kGateUpLinear,
             .selector = KernelSelector{
@@ -722,7 +766,7 @@ KernelDef GateUpLinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
             .cpu_requirements = requirements,
             .kernel_func = entry,
             .priority = 20,
-            .params_size = Reduced ? sizeof(GateUpLinearA32W16KernelArgs) : sizeof(GateUpLinearA32W32KernelArgs),
+            .params_size = params_size,
             .params_builder = builder,
             .metadata_builder = &BuildGateUpLinearF32Metadata,
             .name = name,
@@ -734,25 +778,31 @@ KernelDef GateUpLinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuGateUpLinearF32Avx2Optimized,
-        (GateUpLinearOptimizedDef<false>(DataType::Float32(), &GateUpLinearF32Avx2FmaEntry,
-                                         &BuildGateUpLinearF32IdentityArgs, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
-                                         "cpu::gate_up_linear_f32_w32_avx2_fma")))
+        (GateUpLinearOptimizedDef(DataType::Float32(), &GateUpLinearF32BoundEntry,
+                                  &BuildGateUpLinearF32BoundArgs,
+                                  sizeof(GateUpLinearA32W32BoundArgs),
+                                  CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                                  "cpu::gate_up_linear_f32_w32_avx2_fma")))
 #endif
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuGateUpLinearBf16Avx2Optimized,
-        (GateUpLinearOptimizedDef<true>(DataType::BFloat(16), &GateUpLinearF32Bf16Avx2FmaEntry,
-                                        &BuildGateUpLinearF32W16ReferenceArgs<true>, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
-                                        "cpu::gate_up_linear_f32_wbf16_avx2_fma")))
+        (GateUpLinearOptimizedDef(DataType::BFloat(16), &GateUpLinearF32Bf16Avx2FmaEntry,
+                                  &BuildGateUpLinearF32W16ReferenceArgs<true>,
+                                  sizeof(GateUpLinearA32W16KernelArgs),
+                                  CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                                  "cpu::gate_up_linear_f32_wbf16_avx2_fma")))
 #endif
 
 #if defined(GEMM_HAS_A32_F16_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuGateUpLinearF16Avx2Optimized,
-        (GateUpLinearOptimizedDef<true>(DataType::Float(16), &GateUpLinearF32F16Avx2FmaEntry,
-                                        &BuildGateUpLinearF32W16ReferenceArgs<false>, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma, CpuFeature::kF16c}),
-                                        "cpu::gate_up_linear_f32_wf16_avx2_fma")))
+        (GateUpLinearOptimizedDef(DataType::Float(16), &GateUpLinearF32F16Avx2FmaEntry,
+                                  &BuildGateUpLinearF32W16ReferenceArgs<false>,
+                                  sizeof(GateUpLinearA32W16KernelArgs),
+                                  CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma, CpuFeature::kF16c}),
+                                  "cpu::gate_up_linear_f32_wf16_avx2_fma")))
 #endif
 
 } // namespace aethermind::cpu::detail

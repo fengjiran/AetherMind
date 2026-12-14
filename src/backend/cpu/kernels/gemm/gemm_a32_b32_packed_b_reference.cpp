@@ -1,6 +1,6 @@
 #include "aethermind/backend/cpu/cpu_packed_weight_layout.h"
 #include "aethermind/base/macros.h"
-#include "gemm_a32_w32_packed_b_internal.h"
+#include "gemm_a32_b32_packed_b_internal.h"
 #include "gemm_internal.h"
 
 #include <cstddef>
@@ -44,7 +44,7 @@ Status ValidatePackedBArgs(const PackedGemmF32Args& packed) noexcept {
     return Status::Ok();
 }
 
-Status RunGemmA32W32PackedBReference(const PackedGemmF32Args& packed) noexcept {
+Status RunGemmA32B32PackedBReference(const PackedGemmF32Args& packed) noexcept {
     AM_RETURN_IF_ERROR(ValidatePackedBArgs(packed));
     const GemmArgs& args = packed.gemm;
     if (args.m == 0 || args.n == 0) {

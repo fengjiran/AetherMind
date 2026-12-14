@@ -10,9 +10,9 @@ namespace aethermind::cpu::detail {
 
 Status ValidatePackedBArgs(const PackedGemmF32Args& packed) noexcept {
     const GemmArgs& args = packed.gemm;
-    if (args.b != nullptr || args.ldb != 0) {
+    if (args.b != nullptr || args.b_k_stride != 0 || args.b_n_stride != 0) {
         return Status::InvalidArgument(
-                "Packed GEMM carries its B operand in packed_b, not in a strided b/ldb pair");
+                "Packed GEMM carries its B operand in packed_b, not in a strided B operand");
     }
     if (args.m < 0 || args.n < 0 || args.k < 0 || packed.logical_n < 0 ||
         packed.logical_k < 0 || args.k != packed.logical_k ||
@@ -63,10 +63,10 @@ Status RunGemmA32B32PackedBReference(const PackedGemmF32Args& packed) noexcept {
 void RunPackedBReferenceValidated(const PackedGemmF32Args& packed) noexcept {
     const GemmArgs& args = packed.gemm;
     float* const output_data = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t lhs_k_stride = args.a_k_stride();
-    const int64_t output_m_stride = args.c_m_stride();
-    const int64_t output_n_stride = args.c_n_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t lhs_k_stride = args.a_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t output_n_stride = args.c_n_stride;
     if (args.k == 0) {
         for (int64_t row = 0; row < args.m; ++row) {
             for (int64_t col = 0; col < args.n; ++col) {

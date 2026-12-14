@@ -88,7 +88,7 @@ void ExpectPackedDriverMatchesReference(int64_t m,
     const int64_t n_blocks = logical_n / cpu::kCpuBPanelF32Kc512Nr16NR +
                              (logical_n % cpu::kCpuBPanelF32Kc512Nr16NR != 0);
     const cpu::detail::PackedGemmF32Args packed_args{
-            .gemm = cpu::detail::MakePackedGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<std::byte*>(packed_output.data()), m, output_n, k, k, 1, output_stride, 1),
+            .gemm = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = nullptr, .c = reinterpret_cast<std::byte*>(packed_output.data()), .m = m, .n = output_n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = output_stride, .c_n_stride = 1},
             .packed_b = reinterpret_cast<const std::byte*>(packed_data),
             .packed_nbytes = artifact->storage().nbytes(),
             .logical_n = logical_n,
@@ -96,7 +96,7 @@ void ExpectPackedDriverMatchesReference(int64_t m,
             .weight_n_offset = weight_n_offset,
             .n_blocks = n_blocks,
     };
-    const cpu::detail::GemmArgs reference_args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(weights.data() + weight_n_offset * k), reinterpret_cast<std::byte*>(reference_output.data()), m, output_n, k, k, 1, 1, k, output_stride, 1);
+    const cpu::detail::GemmArgs reference_args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(weights.data() + weight_n_offset * k), .c = reinterpret_cast<std::byte*>(reference_output.data()), .m = m, .n = output_n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = output_stride, .c_n_stride = 1};
 
     const Status packed_status = driver(packed_args);
     ASSERT_TRUE(packed_status.ok()) << packed_status.ToString();
@@ -160,7 +160,7 @@ TEST(CpuGemmPackedB, ZeroKWritesPositiveZeroToStridedOutput) {
     // Row-major output with padded rows: one unit stride, so the contract can
     // express it. Padded columns must stay untouched by the zero-K write.
     const cpu::detail::PackedGemmF32Args packed{
-            .gemm = cpu::detail::MakePackedGemmArgsFromStrides(nullptr, reinterpret_cast<std::byte*>(output.data()), m, n, 0, 0, 0, output_stride, 1),
+            .gemm = cpu::detail::GemmArgs{.a = nullptr, .b = nullptr, .c = reinterpret_cast<std::byte*>(output.data()), .m = m, .n = n, .k = 0, .a_m_stride = 0, .a_k_stride = 0, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = output_stride, .c_n_stride = 1},
             .logical_n = n,
             .n_blocks = 1,
     };
@@ -184,7 +184,7 @@ TEST(CpuGemmPackedB, ValidatesMetadataEvenWithEmptyOutput) {
         GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
     }
     cpu::detail::PackedGemmF32Args packed{
-            .gemm = cpu::detail::MakePackedGemmArgsFromStrides(nullptr, nullptr, 9, 0, 0, 0, 0, 0, 0),
+            .gemm = cpu::detail::GemmArgs{.a = nullptr, .b = nullptr, .c = nullptr, .m = 9, .n = 0, .k = 0, .a_m_stride = 0, .a_k_stride = 0, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = 0, .c_n_stride = 0},
             .logical_n = 16,
             .n_blocks = 1,
     };
@@ -223,7 +223,7 @@ TEST(CpuGemmPackedB, RejectsInconsistentArtifactMetadata) {
     const int64_t n_blocks = n / cpu::kCpuBPanelF32Kc512Nr16NR +
                              (n % cpu::kCpuBPanelF32Kc512Nr16NR != 0);
     const cpu::detail::PackedGemmF32Args base{
-            .gemm = cpu::detail::MakePackedGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<std::byte*>(output.data()), 1, n, k, k, 1, n, 1),
+            .gemm = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = nullptr, .c = reinterpret_cast<std::byte*>(output.data()), .m = 1, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 0, .b_n_stride = 0, .c_m_stride = n, .c_n_stride = 1},
             .packed_b = reinterpret_cast<const std::byte*>(packed_data),
             .packed_nbytes = artifact->storage().nbytes(),
             .logical_n = n,
@@ -386,7 +386,7 @@ TEST(CpuGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
                                                     })
                         .ok());
 
-    const cpu::detail::GemmArgs reference = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(input.data()), reinterpret_cast<const std::byte*>(weights.data()), reinterpret_cast<std::byte*>(expected.data()), m, n, k, k, 1, 1, k, output_stride, 1);
+    const cpu::detail::GemmArgs reference = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(input.data()), .b = reinterpret_cast<const std::byte*>(weights.data()), .c = reinterpret_cast<std::byte*>(expected.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = output_stride, .c_n_stride = 1};
     cpu::detail::RunGemmA32B32Reference(reference);
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {

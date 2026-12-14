@@ -514,17 +514,13 @@ Status BuildLinearA16Args(const KernelParamsBuildContext& context,
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout("A16 Linear output", output_analysis));
     if (in_features == 0) {
         // Zero K reads neither operand, so the contract only has to describe C.
-        const bool row_major = output_analysis.column_stride() == 1;
         gemm = GemmArgs{
-                .layout = row_major ? GemmLayout::kRowMajor : GemmLayout::kColMajor,
+                .c = static_cast<std::byte*>(output.data()),
                 .m = output_analysis.row_count(),
                 .n = out_features,
                 .k = 0,
-                .lda = 1,
-                .ldb = 1,
-                .c = static_cast<std::byte*>(output.data()),
-                .ldc = row_major ? output_analysis.row_stride()
-                                 : output_analysis.column_stride(),
+                .c_m_stride = output_analysis.row_stride(),
+                .c_n_stride = output_analysis.column_stride(),
         };
         ::new (params_buffer) GemmA16B16Args(args);
         return Status::Ok();
@@ -546,19 +542,12 @@ Status BuildLinearA16Args(const KernelParamsBuildContext& context,
             "CPU A16 Linear", output_analysis.footprint(), "output",
             weight_analysis.footprint(), "weight"));
 
-    if (!IsLeadingDimensionExpressible(input_analysis.row_stride(), input_analysis.column_stride(),
-                                       weight_analysis.column_stride(), weight_analysis.row_stride(),
-                                       output_analysis.row_stride(), output_analysis.column_stride())) {
-        return Status::InvalidArgument("A16 Linear requires BLAS-expressible operand strides");
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride(),
+                                   weight_analysis.column_stride(), weight_analysis.row_stride(),
+                                   output_analysis.row_stride(), output_analysis.column_stride())) {
+        return Status::InvalidArgument("A16 Linear requires one unit stride per accessed operand");
     }
-    gemm = MakeGemmArgsFromStrides(
-            static_cast<const std::byte*>(input.data()),
-            static_cast<const std::byte*>(weight.data()),
-            static_cast<std::byte*>(output.data()),
-            input_analysis.row_count(), out_features, in_features,
-            input_analysis.row_stride(), input_analysis.column_stride(),
-            weight_analysis.column_stride(), weight_analysis.row_stride(),
-            output_analysis.row_stride(), output_analysis.column_stride());
+    gemm = GemmArgs{.a = static_cast<const std::byte*>(input.data()), .b = static_cast<const std::byte*>(weight.data()), .c = static_cast<std::byte*>(output.data()), .m = input_analysis.row_count(), .n = out_features, .k = in_features, .a_m_stride = input_analysis.row_stride(), .a_k_stride = input_analysis.column_stride(), .b_k_stride = weight_analysis.column_stride(), .b_n_stride = weight_analysis.row_stride(), .c_m_stride = output_analysis.row_stride(), .c_n_stride = output_analysis.column_stride()};
     ::new (params_buffer) GemmA16B16Args(args);
     return Status::Ok();
 }
@@ -651,17 +640,13 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
     // Zero K only zero-fills the output and reads neither input nor weight, so
     // their empty buffers may legally carry null data pointers.
     if (in_features == 0) {
-        const bool row_major = output_analysis.column_stride() == 1;
         gemm = GemmArgs{
-                .layout = row_major ? GemmLayout::kRowMajor : GemmLayout::kColMajor,
+                .c = static_cast<std::byte*>(output.data()),
                 .m = output_analysis.row_count(),
                 .n = out_features,
                 .k = 0,
-                .lda = 1,
-                .ldb = 1,
-                .c = static_cast<std::byte*>(output.data()),
-                .ldc = row_major ? output_analysis.row_stride()
-                                 : output_analysis.column_stride(),
+                .c_m_stride = output_analysis.row_stride(),
+                .c_n_stride = output_analysis.column_stride(),
         };
         ::new (params_buffer) GemmA16B16Args(args);
         return Status::Ok();
@@ -690,19 +675,12 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
             "CPU A16 Linear", output_analysis.footprint().envelope(), "output",
             packed_range, "packed weight"));
 
-    if (!IsLeadingDimensionExpressible(input_analysis.row_stride(), input_analysis.column_stride(),
-                                       1, in_features,
-                                       output_analysis.row_stride(), output_analysis.column_stride())) {
-        return Status::InvalidArgument("Packed A16 Linear requires BLAS-expressible operand strides");
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride(),
+                                   1, in_features,
+                                   output_analysis.row_stride(), output_analysis.column_stride())) {
+        return Status::InvalidArgument("Packed A16 Linear requires one unit stride per accessed operand");
     }
-    gemm = MakeGemmArgsFromStrides(
-            static_cast<const std::byte*>(input.data()),
-            static_cast<const std::byte*>(packed.data),
-            static_cast<std::byte*>(output.data()),
-            input_analysis.row_count(), out_features, in_features,
-            input_analysis.row_stride(), input_analysis.column_stride(),
-            1, in_features,
-            output_analysis.row_stride(), output_analysis.column_stride());
+    gemm = GemmArgs{.a = static_cast<const std::byte*>(input.data()), .b = static_cast<const std::byte*>(packed.data), .c = static_cast<std::byte*>(output.data()), .m = input_analysis.row_count(), .n = out_features, .k = in_features, .a_m_stride = input_analysis.row_stride(), .a_k_stride = input_analysis.column_stride(), .b_k_stride = 1, .b_n_stride = in_features, .c_m_stride = output_analysis.row_stride(), .c_n_stride = output_analysis.column_stride()};
     ::new (params_buffer) GemmA16B16Args(args);
     return Status::Ok();
 }
@@ -848,24 +826,25 @@ Status BuildLinearF32BpanelArgs(const KernelParamsBuildContext& context,
     const int64_t n_blocks = base.out_features /
                                      kCpuBPanelF32Kc512Nr16NR +
                              (base.out_features % kCpuBPanelF32Kc512Nr16NR != 0);
-    if (!IsLeadingDimensionExpressible(base.input_row_stride, base.input_col_stride,
-                                       1, base.in_features,
-                                       base.output_row_stride, base.output_col_stride)) {
-        return Status::InvalidArgument("Packed F32 Linear requires BLAS-expressible operand strides");
+    if (!IsSupportedGemmStridePair(base.input_row_stride, base.input_col_stride) ||
+        !IsSupportedGemmStridePair(base.output_row_stride, base.output_col_stride)) {
+        return Status::InvalidArgument(
+                "Packed F32 Linear requires one unit stride per input/output operand");
     }
-    GemmArgs blas = MakeGemmArgsFromStrides(
-            reinterpret_cast<const std::byte*>(base.input),
-            nullptr,
-            reinterpret_cast<std::byte*>(base.output),
-            base.row_count, base.out_features, base.in_features,
-            base.input_row_stride, base.input_col_stride,
-            1, base.in_features,
-            base.output_row_stride, base.output_col_stride);
-    // The B operand lives in packed_b; the contract's b/ldb stay empty.
-    blas.b = nullptr;
-    blas.ldb = 0;
+    // The B operand lives in packed_b; the contract's B pointer and strides stay empty.
+    const GemmArgs gemm{
+            .a = reinterpret_cast<const std::byte*>(base.input),
+            .c = reinterpret_cast<std::byte*>(base.output),
+            .m = base.row_count,
+            .n = base.out_features,
+            .k = base.in_features,
+            .a_m_stride = base.input_row_stride,
+            .a_k_stride = base.input_col_stride,
+            .c_m_stride = base.output_row_stride,
+            .c_n_stride = base.output_col_stride,
+    };
     const PackedGemmF32Args args{
-            .gemm = blas,
+            .gemm = gemm,
             .packed_b = reinterpret_cast<const std::byte*>(base.weight),
             .packed_nbytes = context.packed_weight->nbytes,
             .logical_n = base.out_features,

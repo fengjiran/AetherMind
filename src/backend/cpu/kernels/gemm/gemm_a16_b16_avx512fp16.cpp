@@ -46,16 +46,16 @@ float DotProduct(const std::byte* lhs, const std::byte* rhs, int64_t in_features
 Status RunGemmA16B16Avx512Fp16(const GemmA16B16Args& params) noexcept {
     const GemmArgs& args = params.gemm;
     if (params.operand_dtype != DataType::Float(16) ||
-        args.a_k_stride() != 1 || args.b_k_stride() != 1 ||
+        args.a_k_stride != 1 || args.b_k_stride != 1 ||
         args.m == 0 || args.n == 0 || args.k == 0) {
         return RunGemmA16B16Reference(params);
     }
 
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
-    const int64_t output_n_stride = args.c_n_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t output_n_stride = args.c_n_stride;
     for (int64_t row = 0; row < args.m; ++row) {
         const std::byte* const input_row =
                 args.a + (row * lhs_m_stride) * sizeof(uint16_t);

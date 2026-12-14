@@ -488,18 +488,15 @@ Status BuildGateUpLinearF32BpanelArgs(
                                 const RowwiseViewAnalysis& output_analysis,
                                 int64_t output_n,
                                 int64_t n_offset) {
-        const bool row_major = output_analysis.column_stride() == 1;
         return PackedGemmF32Args{
                 .gemm = GemmArgs{
-                        .layout = row_major ? GemmLayout::kRowMajor : GemmLayout::kColMajor,
+                        .a = static_cast<const std::byte*>(input.data()),
+                        .c = static_cast<std::byte*>(output.data()),
                         .m = row_count,
                         .n = output_n,
                         .k = in_features,
-                        .a = static_cast<const std::byte*>(input.data()),
-                        .lda = 1,
-                        .c = static_cast<std::byte*>(output.data()),
-                        .ldc = row_major ? output_analysis.row_stride()
-                                         : output_analysis.column_stride(),
+                        .c_m_stride = output_analysis.row_stride(),
+                        .c_n_stride = output_analysis.column_stride(),
                 },
                 .packed_b = packed_data,
                 .packed_nbytes = context.packed_weight->nbytes,
@@ -555,19 +552,14 @@ Status BuildGateUpLinearF32BpanelArgs(
                 "CPU GateUpLinear", footprint, role, packed_range,
                 "packed weight"));
     }
-    if (!IsLeadingDimensionExpressible(input_analysis.row_stride(),
-                                       input_analysis.column_stride())) {
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(),
+                                   input_analysis.column_stride())) {
         return Status::InvalidArgument(
-                "GateUpLinear requires a BLAS-expressible input stride pair");
+                "GateUpLinear requires one unit input stride per operand");
     }
-    const bool a_logical_row_major = input_analysis.column_stride() == 1;
     const auto patch_input = [&](PackedGemmF32Args& packed) {
-        const bool row_major = packed.gemm.layout == GemmLayout::kRowMajor;
-        packed.gemm.trans_a = (a_logical_row_major == row_major)
-                                      ? GemmTranspose::kNoTrans
-                                      : GemmTranspose::kTrans;
-        packed.gemm.lda = a_logical_row_major ? input_analysis.row_stride()
-                                              : input_analysis.column_stride();
+        packed.gemm.a_m_stride = input_analysis.row_stride();
+        packed.gemm.a_k_stride = input_analysis.column_stride();
     };
     patch_input(args.gate);
     patch_input(args.up);

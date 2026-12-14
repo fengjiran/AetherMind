@@ -266,9 +266,9 @@ void RunBlockedTile6DriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_f
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
     const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
     auto* const output_data = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
     const size_t rhs_row_bytes = static_cast<size_t>(rhs_n_stride) * sizeof(float);
     const int64_t paired_rows = m_full - m_full % 2;
 
@@ -328,9 +328,9 @@ void RunKContiguousRowPairAvx2(const GemmArgs& args, int64_t row_begin, int64_t 
     AM_DCHECK(col_begin < col_end);
     const int64_t cols = col_end - col_begin;
     const auto* lhs = reinterpret_cast<const float*>(args.a);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
     const auto* rhs = reinterpret_cast<const float*>(args.b) + col_begin * rhs_n_stride;
     auto* output = reinterpret_cast<float*>(args.c) + col_begin;
     int64_t row = row_begin;
@@ -357,9 +357,9 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_k_stride = args.b_k_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
     // Limit the number of strided rhs rows touched before advancing N.
     for (int64_t kb = 0; kb < args.k;) {
         constexpr int64_t kKPanel = 128;
@@ -469,14 +469,14 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 void RunGemmA32B32RhsKContiguousAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
-    AM_DCHECK(args.a_k_stride() == 1 && args.b_k_stride() == 1 && args.c_n_stride() == 1);
+    AM_DCHECK(args.a_k_stride == 1 && args.b_k_stride == 1 && args.c_n_stride == 1);
     RunKContiguousPlanAvx2(args, PlanF32KContiguousAvx2(args));
 }
 
 AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 void RunGemmA32B32RhsNContiguousAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
-    AM_DCHECK(args.a_k_stride() == 1 && args.b_n_stride() == 1 && args.c_n_stride() == 1);
+    AM_DCHECK(args.a_k_stride == 1 && args.b_n_stride == 1 && args.c_n_stride == 1);
     RunNContiguousPlanAvx2(args, AlignedF32NContiguousColumnsAvx2(args));
 }
 

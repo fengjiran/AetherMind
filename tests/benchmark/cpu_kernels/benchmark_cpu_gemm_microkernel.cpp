@@ -48,12 +48,12 @@ const char* LayoutName(RhsLayout layout) noexcept {
 }
 
 Status ValidateGemmOutput(const cpu::detail::GemmArgs& args, float error_tolerance) {
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t lhs_k_stride = args.a_k_stride();
-    const int64_t rhs_k_stride = args.b_k_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
-    const int64_t output_n_stride = args.c_n_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t lhs_k_stride = args.a_k_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t output_n_stride = args.c_n_stride;
     for (int64_t row = 0; row < args.m; ++row) {
         for (int64_t col = 0; col < args.n; ++col) {
             double expected = 0.0;
@@ -122,7 +122,7 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
     FillDeterministic(lhs);
     FillDeterministic(rhs);
 
-    const cpu::detail::GemmArgs args = cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(lhs.data()), reinterpret_cast<const std::byte*>(rhs.data()), reinterpret_cast<std::byte*>(output.data()), m, n, k, k, 1, rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1, rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding, n, 1);
+    const cpu::detail::GemmArgs args = cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(lhs.data()), .b = reinterpret_cast<const std::byte*>(rhs.data()), .c = reinterpret_cast<std::byte*>(output.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1, .b_n_stride = rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding, .c_m_stride = n, .c_n_stride = 1};
 
     runner(args);
 

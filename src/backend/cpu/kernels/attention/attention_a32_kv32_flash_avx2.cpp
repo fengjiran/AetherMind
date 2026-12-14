@@ -226,14 +226,7 @@ void ComputeBlockScores(const FAQueryTile& query,
                         size_t kv_num,
                         float* scores) noexcept {
     const auto dim = static_cast<int64_t>(query.head_dim);
-    GemmArgs args = MakeGemmArgsFromStrides(
-            nullptr, key_block, nullptr,
-            static_cast<int64_t>(query.entries_per_batch),
-            static_cast<int64_t>(kv_num),
-            dim,
-            dim, 1,
-            1, static_cast<int64_t>(token_stride / sizeof(float)),
-            kFlashKVBlockTokens, 1);
+    GemmArgs args = GemmArgs{.a = nullptr, .b = key_block, .c = nullptr, .m = static_cast<int64_t>(query.entries_per_batch), .n = static_cast<int64_t>(kv_num), .k = dim, .a_m_stride = dim, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = static_cast<int64_t>(token_stride / sizeof(float)), .c_m_stride = kFlashKVBlockTokens, .c_n_stride = 1};
 
     // The tile always carries positive extents and the unit lhs K, rhs K and
     // output N strides the K-contiguous entry requires, so no per-block layout

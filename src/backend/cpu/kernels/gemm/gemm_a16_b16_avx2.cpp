@@ -87,9 +87,9 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
     alignas(32) float panel_a[kGemmAvx2MB * kGemmAvx2KC];
     alignas(32) float panel_b[kGemmAvx2KC * kGemmAvx2NR];
     alignas(32) float sums[kGemmAvx2MB * kOutputColumns];
-    const size_t input_row_bytes = args.a_m_stride() * sizeof(uint16_t);
-    const size_t rhs_row_bytes = args.b_n_stride() * sizeof(uint16_t);
-    const int64_t output_m_stride = args.c_m_stride();
+    const size_t input_row_bytes = args.a_m_stride * sizeof(uint16_t);
+    const size_t rhs_row_bytes = args.b_n_stride * sizeof(uint16_t);
+    const int64_t output_m_stride = args.c_m_stride;
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
 
     for (int64_t mb = 0; mb < args.m; mb += kGemmAvx2MB) {
@@ -156,13 +156,13 @@ Status RunAvx2(const GemmA16B16Args& params) noexcept {
     const GemmArgs& args = params.gemm;
     // The vector loop requires unit column strides; any other positive layout
     // uses the scalar reference so the prepared arguments never fail.
-    if (args.a_k_stride() != 1 || args.b_k_stride() != 1 ||
+    if (args.a_k_stride != 1 || args.b_k_stride != 1 ||
         args.m == 0 || args.n == 0 || args.k == 0) {
         return RunGemmA16B16Reference(params);
     }
 
     if (args.m > 8 && args.k >= 8 && args.n >= kGemmAvx2NR &&
-        args.c_n_stride() == 1) {
+        args.c_n_stride == 1) {
         // A rejected block may follow completed blocks. The reference
         // overwrites the whole disjoint output in that case.
         return TryRunBlocked<Widen>(params) ? Status::Ok() : RunGemmA16B16Reference(params);
@@ -171,10 +171,10 @@ Status RunAvx2(const GemmA16B16Args& params) noexcept {
     const size_t input_bytes = A16ElementBytes(params.operand_dtype);
     const size_t rhs_bytes = A16ElementBytes(params.operand_dtype);
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
-    const int64_t output_n_stride = args.c_n_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t output_n_stride = args.c_n_stride;
 
     for (int64_t row = 0; row < args.m; ++row) {
         const std::byte* const input_row =

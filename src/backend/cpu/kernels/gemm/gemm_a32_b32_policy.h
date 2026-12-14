@@ -116,15 +116,15 @@ constexpr int64_t AlignedF32NContiguousColumnsAvx2(const GemmArgs& args) noexcep
 /// reference fallback for `kUnsupported`.
 constexpr F32RhsContiguity SelectF32Avx2RhsContiguity(const GemmArgs& args) noexcept {
     if (args.m <= 0 || args.n <= 0 || args.k <= 0 ||
-        args.a_k_stride() != 1 || args.c_n_stride() != 1) {
+        args.a_k_stride != 1 || args.c_n_stride != 1) {
         return F32RhsContiguity::kUnsupported;
     }
 
-    if (args.b_k_stride() == 1) {
+    if (args.b_k_stride == 1) {
         return F32RhsContiguity::kKContiguous;
     }
 
-    if (args.b_n_stride() == 1 && CanUseF32NContiguousAvx2(args.m, args.k, args.n)) {
+    if (args.b_n_stride == 1 && CanUseF32NContiguousAvx2(args.m, args.k, args.n)) {
         return F32RhsContiguity::kNContiguous;
     }
     return F32RhsContiguity::kUnsupported;
@@ -139,13 +139,13 @@ enum class PackedBStrategy {
 /// @brief Selects a consumer for a validated packed-B slice with nonempty output.
 constexpr PackedBStrategy PlanPackedB(const PackedGemmF32Args& packed) noexcept {
     const auto& args = packed.gemm;
-    if (args.k == 0 || args.c_n_stride() != 1) {
+    if (args.k == 0 || args.c_n_stride != 1) {
         return PackedBStrategy::kReference;
     }
 
     constexpr int64_t kBlockedMinM = 9;
     constexpr int64_t nr = kCpuBPanelF32Kc512Nr16NR;
-    if (args.m >= kBlockedMinM && args.n >= nr && args.a_k_stride() == 1 &&
+    if (args.m >= kBlockedMinM && args.n >= nr && args.a_k_stride == 1 &&
         packed.weight_n_offset % nr == 0) {
         return PackedBStrategy::kBlocked;
     }

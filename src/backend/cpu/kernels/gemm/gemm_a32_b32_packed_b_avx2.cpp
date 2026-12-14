@@ -62,9 +62,9 @@ void RunPackedBScanValidated(const PackedGemmF32Args& packed) noexcept {
     const float* const lhs_data = reinterpret_cast<const float*>(args.a);
     float* const output_data = reinterpret_cast<float*>(args.c);
     const float* const packed_b_data = reinterpret_cast<const float*>(packed.packed_b);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t lhs_k_stride = args.a_k_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t lhs_k_stride = args.a_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     for (int64_t row = 0; row < args.m; ++row) {
         const float* const lhs_row = lhs_data + row * lhs_m_stride;
@@ -134,8 +134,8 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
     const float* const lhs_data = reinterpret_cast<const float*>(args.a);
     float* const output_data = reinterpret_cast<float*>(args.c);
     const float* const packed_b_data = reinterpret_cast<const float*>(packed.packed_b);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     alignas(32) float buf_a[kPackedBMB * kPackedBKC];
     int64_t kb = 0;

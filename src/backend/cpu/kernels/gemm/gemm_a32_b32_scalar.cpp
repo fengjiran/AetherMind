@@ -33,9 +33,9 @@ void RunNContiguousSmallRowBlock(const GemmArgs& args, int64_t first_row) noexce
     const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
     auto* const output_data = reinterpret_cast<float*>(args.c);
 
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_k_stride = args.b_k_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     int64_t col = 0;
     for (; col + 4 <= args.n; col += 4) {
@@ -89,7 +89,7 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
         // Bound B's physical span to 32 KiB. Wide accumulator setup is not
         // amortized on these tiny multi-row problems; large strides still use
         // the cache-aware path even when logical N is small.
-        if (args.n <= 64 && args.k <= 128 && args.b_k_stride() <= 64) {
+        if (args.n <= 64 && args.k <= 128 && args.b_k_stride <= 64) {
             RunNContiguousSmallRowBlock<Rows>(args, first_row);
             return;
         }
@@ -99,9 +99,9 @@ void RunRhsNContiguousRowBlock(const GemmArgs& args, int64_t first_row) noexcept
     const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
     auto* const output_data = reinterpret_cast<float*>(args.c);
 
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_k_stride = args.b_k_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     // Visit adjacent N tiles within one K panel, so the same small group of
     // B pages is reused before advancing K. Merely tiling K inside a full-K
@@ -166,9 +166,9 @@ void RunRhsKContiguousOutputBlock(const GemmArgs& args, int64_t first_row,
     const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
     auto* const output_data = reinterpret_cast<float*>(args.c);
 
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     std::array<const float*, Rows> lhs_rows{};
     std::array<float*, Rows> output_rows{};
@@ -221,9 +221,9 @@ void RunRhsKContiguousOutputTail(const GemmArgs& args, int64_t first_row,
     const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
     auto* const output_data = reinterpret_cast<float*>(args.c);
 
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     for (int r = 0; r < Rows; ++r) {
         const float* const lhs = lhs_data + (first_row + r) * lhs_m_stride;
@@ -299,9 +299,9 @@ void RunRhsKContiguousPanelRows(const GemmArgs& args) noexcept {
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
 
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     alignas(64) float panel[kScalarKContiguousPanelDepth][kScalarKContiguousPanelColumns];
 
@@ -357,12 +357,12 @@ void RunGemmA32B32Scalar(const GemmArgs& args) noexcept {
 
     // Preserve the reference's exact zero-inner semantics and retain it for
     // every layout that this candidate does not explicitly optimize.
-    if (args.k == 0 || args.a_k_stride() != 1 || args.c_n_stride() != 1) {
+    if (args.k == 0 || args.a_k_stride != 1 || args.c_n_stride != 1) {
         RunGemmA32B32Reference(args);
         return;
     }
 
-    if (args.b_k_stride() == 1) {
+    if (args.b_k_stride == 1) {
         if (args.m == 1) {
             RunRhsKContiguousRowBlock<1>(args, 0);
         } else if (args.m >= kScalarKContiguousPanelMinM &&
@@ -378,7 +378,7 @@ void RunGemmA32B32Scalar(const GemmArgs& args) noexcept {
         return;
     }
 
-    if (args.b_n_stride() == 1) {
+    if (args.b_n_stride == 1) {
         if (args.m == 1) {
             RunRhsNContiguousRowBlock<1>(args, 0);
         } else {

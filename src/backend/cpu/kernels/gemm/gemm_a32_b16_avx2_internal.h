@@ -25,9 +25,9 @@ bool TryGemmB16DotTile(const GemmArgs& args, int64_t row, int64_t col,
                        float input_magnitude) noexcept {
     const auto* input = reinterpret_cast<const float*>(args.a);
     auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
     __m256 acc[Rows][Cols];
     for (int r = 0; r < Rows; ++r) {
         for (int c = 0; c < Cols; ++c) {
@@ -106,7 +106,7 @@ bool TryGemmB16DotTile(const GemmArgs& args, int64_t row, int64_t col,
 template<typename BOperandOps, int Rows>
 bool TryGemmB16Rows(const GemmArgs& args, int64_t row) noexcept {
     const auto* input = reinterpret_cast<const float*>(args.a);
-    const int64_t lhs_m_stride = args.a_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
     float max_input = 0.0f;
     for (int r = 0; r < Rows; ++r) {
         max_input = std::max(
@@ -144,9 +144,9 @@ template<typename BOperandOps, bool PackA>
 bool TryGemmB16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) noexcept {
     const auto* input = reinterpret_cast<const float*>(args.a);
     auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
 
     // Reuse each B panel across a larger M block. Cap the logical direct A
     // footprint at 512 KiB per K panel to limit repeated reads and page walks;
@@ -211,9 +211,9 @@ template<typename BOperandOps>
 bool TryGemmB16Blocked(const GemmArgs& args) noexcept {
     const auto* input = reinterpret_cast<const float*>(args.a);
     auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
     // Even row count so the 6/4/2-row tile decomposition covers every blocked
     // row; at most one odd row remains for the direct M-tail path.
     const int64_t m_full = args.m - args.m % 2;
@@ -270,7 +270,7 @@ bool TryGemmB16Blocked(const GemmArgs& args) noexcept {
 template<typename BOperandOps>
 bool TryGemmA32B16Avx2Fma(const GemmArgs& args) noexcept {
     if (args.m == 0 || args.n == 0 || args.k == 0 ||
-        args.a_k_stride() != 1 || args.b_k_stride() != 1 || args.c_n_stride() != 1) {
+        args.a_k_stride != 1 || args.b_k_stride != 1 || args.c_n_stride != 1) {
         return false;
     }
     return args.m <= 8 ? TryGemmB16Direct<BOperandOps>(args) : TryGemmB16Blocked<BOperandOps>(args);

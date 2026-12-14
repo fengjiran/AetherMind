@@ -49,12 +49,12 @@ Status RunGemmA16B16Reference(const GemmA16B16Args& params) noexcept {
     const size_t rhs_bytes = A16ElementBytes(params.operand_dtype);
     const size_t output_bytes = A16ElementBytes(params.output_dtype);
 
-    const int64_t lhs_m_stride = args.a_m_stride();
-    const int64_t lhs_k_stride = args.a_k_stride();
-    const int64_t rhs_k_stride = args.b_k_stride();
-    const int64_t rhs_n_stride = args.b_n_stride();
-    const int64_t output_m_stride = args.c_m_stride();
-    const int64_t output_n_stride = args.c_n_stride();
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t lhs_k_stride = args.a_k_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t output_n_stride = args.c_n_stride;
 
     if (args.k == 0) {
         const float zero = 0.0f;

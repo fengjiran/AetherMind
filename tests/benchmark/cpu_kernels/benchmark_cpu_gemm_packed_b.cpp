@@ -130,7 +130,7 @@ Status CheckAgainstReference(const ResolvedKernel& kernel,
                              int64_t n) {
     std::vector<float> expected(static_cast<size_t>(m * n),
                                 std::numeric_limits<float>::quiet_NaN());
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::MakeGemmArgsFromStrides(reinterpret_cast<const std::byte*>(input.data()), reinterpret_cast<const std::byte*>(weights.data()), reinterpret_cast<std::byte*>(expected.data()), m, n, k, k, 1, 1, k, n, 1));
+    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{.a = reinterpret_cast<const std::byte*>(input.data()), .b = reinterpret_cast<const std::byte*>(weights.data()), .c = reinterpret_cast<std::byte*>(expected.data()), .m = m, .n = n, .k = k, .a_m_stride = k, .a_k_stride = 1, .b_k_stride = 1, .b_n_stride = k, .c_m_stride = n, .c_n_stride = 1});
     AM_RETURN_IF_ERROR(RunPrepared(kernel, prepared));
     for (size_t i = 0; i < output.size(); ++i) {
         if (!std::isfinite(output[i]) || !std::isfinite(expected[i])) {

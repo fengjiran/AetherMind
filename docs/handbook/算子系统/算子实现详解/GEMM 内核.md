@@ -102,7 +102,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `linear_a32_optimized.cpp` | B16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 
-F32 direct-A 的 6 行主循环是 `gemm_a32_b32_avx2.cpp` 内的 `AccumulateF32Tile6x16Avx2`，K 逐 1 推进；12 个累加器以显式命名标量声明，避免数组形式让 GCC 每 K 步把累加器额外写回栈（热循环 0 YMM 栈访问）；它的 4/2/1 行尾，以及 packed-B、A32×B16、A16×B16 的 6/4/2 行块，使用 `gemm_avx2_internal.h` 的共享模板 `AccumulateF32TileNx16Avx2<Rows>`（Rows 为 1/2/4/6，K 展开 4），核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。两者共享 tile 形状，但不是同一实现，性能结论不能互相替代。
+6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4>` 实现（Rows 为 1/2/4/6，KUnroll 为 1/4），核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；4/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6/4/2 行块使用默认 K 展开 4 的实例。K1 与 K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。
 
 ```mermaid
 graph TB
@@ -389,7 +389,7 @@ C (row-major, M×N) ◄────────────── 覆盖写 / K 
 ```
 
 - F32 K-contiguous 16 列复用：A 直接读；每组 16 个权重行在所有 3/2/1 行块之间复用，不生成 B panel；N 尾由 2/1 列余数 kernel 覆盖。
-- F32 blocked：A 不打包；B 按 `nb → kb` 顺序打包成 k-major panel，F32 的 6 行主循环使用 direct K1。
+- F32 blocked：A 不打包；B 按 `nb → kb` 顺序打包成 k-major panel，F32 的 6 行主循环使用模板 `<6, 1>`（direct K1）。
 - F32 N-contiguous：B 按 `[K, N]` 行主序直接读；每次取 16 列，沿 N 用两个 8-wide load，A 行广播；按 KC=128 的 K panel 保留部分和，首 panel 覆盖写。
 - packed-B：B 在准备期已经按 `[k_panel][n_block][k][n_lane]` 固化；运行期只打包 A，blocked 主循环使用共享 K4。
 - B16：权重在打包时做 widening；A 可以直接读，或按短/长 Prefill 规则打包；共享 6×16 内核 K 展开 4。
@@ -475,7 +475,7 @@ blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 
 1. `m_full = m`，`n_full = n - n % 16`，奇数 M 的最后一行也由 blocked 内核完成。
 2. `RunPackedPanelWithUnpackedTailsAvx2` 直接调用 `RunPackedPanelDriverAvx2`；核心自行覆盖写完整的 `m_full × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
 3. 外层 `nb` 以 16 切 N；内层 `kb` 以 512 切 K。每个 `(nb, kb)` 调用 `PackGemmBPanelAvx2`，把 16 个权重行的 `kc_len` 个 K 元素转成 `[kc][16]` 面板。
-4. 行循环按 `remaining = m_full - row` 贪心分解 6/4/2 行：6 行走 F32 专用的 `AccumulateF32Tile6x16Avx2`（K 展开 1），4/2/1 行走共享模板 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
+4. 行循环按 `remaining = m_full - row` 贪心分解 6/4/2 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
 5. K 面板之间的部分和通过输出读改写传递：首个 panel 直接 store 覆盖核心，后续 panel load-add-store。外部语义仍是覆盖写，不再预清零。
 6. N 尾（最多 15 列）交给 `RunKContiguousUnpackedDriverAvx2`，由 3/2/1 行块与 4/2/1 列余数 kernel 覆盖。尾块都不使用 blocked 内核。
 
@@ -495,7 +495,7 @@ flowchart LR
 
 微内核结构：
 
-F32 6 行 direct（K 展开 1）：
+F32 6 行 direct（`AccumulateF32TileNx16Avx2<6, 1>`，K 展开 1）：
 
 ```text
 acc[6][2] = 0
@@ -514,7 +514,7 @@ for r:
         out[row r][8..15] = acc[r][1]
 ```
 
-共享 Nx16 核心（N∈{1,2,4,6}；B16/A16/packed-B、以及 F32 的 4/2/1 行尾；K 展开 4）：
+共享 Nx16 模板（Rows∈{1,2,4,6}，KUnroll∈{1,4}；F32 6 行使用 1，B16/A16/packed-B 以及 F32 4/2/1 行尾使用默认 4；下面以 K 展开 4 为例）：
 
 ```text
 acc[Rows][2] = 0
@@ -628,7 +628,7 @@ B16 操作数通过 byte 指针读取，按 dtype widening 到 F32：
 - N 尾和 M 尾用 direct 路径覆盖写。
 - 任意 gate 失败 → 返回 false → full reference。原因是已经写出的部分结果必须由一次完整覆盖重算替换。
 
-B16 blocked 的 6/4/2 主循环调用共享模板 `AccumulateF32TileNx16Avx2<6/4/2>`（K 展开 4）；它不经过 F32 的 direct K1 内核。
+B16 blocked 的 6/4/2 主循环调用共享模板 `AccumulateF32TileNx16Avx2<6/4/2>`（默认 K 展开 4）；与 F32 6 行的 `<6, 1>` 同属一个模板，只是编译期展开参数不同。
 
 栈预算：direct-A 只需 32 KiB B panel；packed-A 需要 96 KiB A + 32 KiB B = 128 KiB。
 
@@ -652,7 +652,7 @@ AVX2 driver：
 - A 按每个 N 块重新打包，B 按每个 M 块重新打包；这是用重复打包换取 24 KiB sums 驻留和单次舍入。
 - 非有限结果或幅值门失败 → reference 全量重算。
 
-A16 blocked 同样使用共享 K4 内核；48×128 sums 跨 K 面板保留，与 F32 direct K1 的逐 K 推进不同。
+A16 blocked 同样使用共享模板的默认 K4 实例；48×128 sums 跨 K 面板保留，与 F32 6 行 `<6, 1>` 的逐 K 推进不同。
 
 AVX-512：
 
@@ -672,7 +672,7 @@ AVX-512：
 
 | # | 优化 | 机制 | 适用场景 | 已测收益 | Trade-off | 状态 |
 |---|---|---|---|---|---|---|
-| 1 | 6×16 微内核（F32 direct K1 / 共享 K4） | F32 6 行逐 K 推进；B16/A16/packed-B 及 F32 4/2/1 尾共享 K4 | F32 Prefill；B16/A16 blocked | F32 长 Prefill prepared Linear M=128/4096/4096 47.702→41.613 ms；B16/A16 以正确性门禁为主 | 12 acc + 2 B + 1 A = 15 YMM；K1 与 K4 是两套实现，性能不可互推 | 生产 |
+| 1 | 6×16 微内核（统一模板 `<Rows, KUnroll>`） | F32 6 行实例化 `<6, 1>` 逐 K 推进；B16/A16/packed-B 及 F32 4/2/1 尾使用默认 K4 | F32 Prefill；B16/A16 blocked | F32 长 Prefill prepared Linear M=128/4096/4096 47.702→41.613 ms；B16/A16 以正确性门禁为主 | 12 acc + 2 B + 1 A = 15 YMM；K1 与 K4 是同一模板的不同展开实例，性能不可互推 | 生产 |
 | 2 | 4×16 / 2×16 变体 + 6/4/2 贪心 | 同一 panel 流覆盖偶数行 | M 尾、M=16/48/64/128 | M=16 1.01×、M=64 1.04×，8 个 Prefill 形状 ≥1.00× | 多两个模板实例，代码体积增加；仅尾部受益 | 生产 |
 | 3 | 奇数尾行并入 blocked + N 尾直连微核 | 偶数行/整 16 列进入 6×16；奇数 M 的 `m_full=m`，最后一行用 1×16 core；N 尾最多 15 列走直连微核 | 任意 M/N | 消除越界写；避免为最后一行重新读完整 RHS | 所有奇数 M 都经过 1×16 core | 生产 |
 | 4 | direct-A blocked | A 不打包，`broadcast_ss` 直接读行；F32 6 行使用 direct K1 | F32 Prefill | 省一次 A 打包遍历；不需要 A panel（对比 DupA 的 384 KiB） | 每个 K 每行一条 broadcast，占用 shuffle 端口；A 行按 N 块重复读 | 生产 |
@@ -707,7 +707,7 @@ GEMM 的吞吐首先取决于“同时有多少条独立 FMA 链”。AVX2 只�
 
 - 3×4 直连主微核：12 条链，K 展开 8；每条链在每个 K 步只做一次 FMA，12 个累加器打满两个 FMA 端口。
 - 2×4 余数 kernel：8 条链，K 展开 8；1×4 余数 kernel：4 个输出各两条 8 宽 K 累加链，K 展开 16。
-- 6×16：12 条链；F32 direct 逐 K 推进（K 展开 1），B16/A16/packed-B 及 F32 的 4/2/1 行尾使用共享 K4；每个 K 步每行 2 条 FMA，6 行共 12 条。
+- 6×16：12 条链；F32 6 行使用 `AccumulateF32TileNx16Avx2<6, 1>` 逐 K 推进（K 展开 1），B16/A16/packed-B 及 F32 的 4/2/1 行尾使用默认 K4；每个 K 步每行 2 条 FMA，6 行共 12 条。
 - 4×16 / 2×16：8 / 4 条链，只用于 M 尾；用同一份 B panel，不再单独打包。
 - F32 直连 N 余数：1/2 列模板 kernel，按 Rows 复用 A/B 向量，不再使用单目标点积回退。
 - scalar 4 列：`Rows × 4` 个标量链，K 展开 2；编译器可以把它 SLP 成 128-bit 向量，但不会生成 256-bit FMA。
@@ -901,7 +901,7 @@ optimized 路径只在能证明数值语义不受损的域内运行：
 
 **B-panel 全局 promotion**：CPU-03 已拒绝。compute-only Prefill 的局部收益不能抵消 Decode 回退、准备期打包和常驻内存放大；identity descriptor 保持默认，bpanel 保留 candidate 身份。
 
-**旧 4×16 主内核**：6×16 晋升后，原 4×16 blocked 主循环 `RunBlockedGemmAvx2` 已删除；共享模板 `AccumulateF32TileNx16Avx2<Rows>` 的 4/2/1 行实例化仅作为 M 尾包装保留。生产 FP32/B16/A16 三条 blocked 路径统一消费 6/4/2 tile；F32 6 行是 direct K1，B16/A16 及 F32 4/2/1 尾使用共享 K4。
+**旧 4×16 主内核**：6×16 晋升后，原 4×16 blocked 主循环 `RunBlockedGemmAvx2` 已删除；共享模板 `AccumulateF32TileNx16Avx2<Rows>` 的 4/2/1 行实例化仅作为 M 尾包装保留。生产 FP32/B16/A16 三条 blocked 路径统一消费 6/4/2 tile；F32 6 行使用模板 `<6, 1>`，B16/A16 及 F32 4/2/1 尾使用默认 K4。
 
 **章节来源**
 - [cpu-gemm-optimization.md](../../../operators/gemm/cpu-gemm-optimization.md)
@@ -1140,7 +1140,7 @@ graph LR
 | P3 | runtime 线程池下的 M/N 分片 | 当前产品边界是单线程；kernel 内不建线程 | 单线程不回退；无 false sharing；worker 栈预算满足 |
 | P3 | QKV/GateUp 跨 projection 共享 A panel | 目前逐 projection 调用，A 被重复读取 | fused/unfused 与 streaming 证据；输出 split 不变 |
 | P3 | MatMul optimized | 默认仍为 reference；A32 scalar/AVX2 已有内部候选但未注册 | 真实 consumer 出现后再复用同一 engine |
-| P3 | B16/A16 的 6×16 专项 benchmark，以及 F32 direct K1 vs 共享 K4 | B16/A16 目前只有正确性门禁；F32 K1 与 B16/A16 K4 是两套实现 | 与 F32 相同的 shape 矩阵和噪声门禁 |
+| P3 | B16/A16 的 6×16 专项 benchmark，以及 F32 `<6, 1>` vs `<6, 4>` | B16/A16 目前只有正确性门禁；K1/K4 是同一模板的不同展开实例 | 与 F32 相同的 shape 矩阵和噪声门禁 |
 
 优先级原则：先补齐裸机证据，再做布局/ISA 变更；没有 production-path 证据的 microbenchmark 不作为 promotion 依据。
 
@@ -1153,7 +1153,7 @@ graph LR
 AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identity、packed-B、A32×B16 与同型 A16×B16 收敛到同一套参数合同和 reference fallback。生产路径的核心是：
 
 - K 连续时，M 按 3 行分块，走 3×4 直连主微核，余数 2/1 行走 2×4/1×4 余数 kernel；`3<=M<=9,K>=128,N>16` 用 16 列分组复用，其余 M<=8 或 N<16 走 full-N 直连；`M>=10`，以及 M=9 的 `N==16` 或 `K<128,N>16`，用 6/4/2 × 16 blocked；
-- F32 blocked 的 6 行是 direct K1；B16/A16 及 F32 4/2/1 尾共享 K4；K>=2048/N>=1024 时奇数尾行并入 blocked；
+- F32 blocked 的 6 行使用 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1）；B16/A16 及 F32 4/2/1 尾使用默认 K4；K>=2048/N>=1024 时奇数尾行并入 blocked；
 - RHS N 连续且 M>=4/K>=128/N>=64 时走 direct N AVX2：KC=128、4/2/1 行、16 列，N 尾委托 scalar；
 - 所有尾块都有显式的 6/4/2、直连 3/2/1 行块与 4/2/1 列余数 kernel 覆盖，不依赖越界写；
 - B16/A16 跟随同一 tile 结构，但按各自数值合同保留 widening、幅值门和 FP32 输出块；

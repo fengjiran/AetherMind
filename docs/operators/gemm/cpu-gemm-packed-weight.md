@@ -69,7 +69,7 @@ k_panels = ceil(K / kc), n_blocks = ceil(N / nr)   （K/N 取自 logical_shape�
 
 ### 3.2 物理布局（v1, AVX2）
 
-与现有 `PackGemmBPanelAvx2` / `AccumulateF32TileNx16Avx2<6>` **块内字节布局**逐字节一致；块间遍历顺序不同——运行时 blocked 路径是 `(kb, mb, nb)`（B 每 `mb` 块重打包），artifact 是 `(k_panels, n_blocks)` 顺序流。仅把打包时机从运行时移到准备期：
+与现有 `PackGemmBPanelAvx2` / `AccumulateF32TileNx16Avx2<6>` **块内字节布局**逐字节一致；块间遍历顺序不同——packed-B 的运行时消费路径是 `(kb, mb, nb)`（A 面板每 `(kb, mb)` 重打包，B 面板直接按 artifact 顺序读），F32 identity 的运行时 blocked 路径是 `(nb, kb, row)`（B 面板每 `(nb, kb)` 打包一次并覆盖整段 M），artifact 则是 `(k_panels, n_blocks)` 顺序流。仅把打包时机从运行时移到准备期：
 
 ```text
 B 逻辑 [N, K]（权重 [out, in]）

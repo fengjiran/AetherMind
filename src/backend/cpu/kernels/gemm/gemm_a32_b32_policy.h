@@ -48,7 +48,7 @@ enum class F32Avx2Strategy {
     kUnpackedNBlock16,
     /// Runtime-packed B panels consumed by the 6x16 register tile; K, N and
     /// the blocked M rows are all tiled.
-    kPackedPanelTile6x16
+    kPackedPanel
 };
 
 /// @brief Pure K-contiguous strategy decision and its covered rectangle.
@@ -80,7 +80,7 @@ constexpr F32Avx2Plan PlanF32KContiguousAvx2(const GemmArgs& args) noexcept {
 
     // The blocked driver folds an odd final M row through its 1x16 core in the
     // same B-panel pass, avoiding a second raw-RHS traversal for the tail row.
-    return {.strategy = F32Avx2Strategy::kPackedPanelTile6x16,
+    return {.strategy = F32Avx2Strategy::kPackedPanel,
             .m_full = args.m,
             .n_full = args.n - args.n % kF32Avx2NBlock};
 }

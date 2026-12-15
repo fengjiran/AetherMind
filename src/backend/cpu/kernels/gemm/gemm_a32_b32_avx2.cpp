@@ -13,8 +13,6 @@
 ///      AlignedF32NContiguousColumnsAvx2 in gemm_a32_b32_policy.h; F32Avx2Plan
 ///      carries the selected K-contiguous strategy and extents.
 ///   L0 contract: GemmArgs in gemm_internal.h.
-/// The DupA measurement candidate lives in
-/// tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp.
 
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
 #include "aethermind/base/macros.h"
@@ -41,43 +39,75 @@ static_assert(kF32Avx2NBlock == kGemmAvx2NR);
 
 // One K step keeps twelve sums, two B vectors, and one A broadcast live.
 // Keeping this loop separate from the panel driver lets the sums stay in YMM
-// registers across the full panel. The first K panel overwrites the output;
-// later panels add their partial sums.
-AM_NOINLINE void AccumulateDirectF32Tile6x16Avx2(
-        const float* lhs, const float* panel, int64_t depth, int64_t output_stride,
-        float* output, int64_t lhs_stride, bool accumulate) noexcept {
-    struct RowSum {
-        __m256 lo = _mm256_setzero_ps();
-        __m256 hi = _mm256_setzero_ps();
-    };
+// registers across the full panel; the sums are explicitly named scalars
+// because an array made GCC store them to the stack on every K step. The first
+// K panel overwrites the output; later panels add their partial sums.
+AM_NOINLINE void AccumulateF32Tile6x16Avx2(const float* lhs,
+                                           const float* panel,
+                                           int64_t depth,
+                                           int64_t output_m_stride,
+                                           float* output,
+                                           int64_t lhs_m_stride,
+                                           bool accumulate) noexcept {
+    const float* const r0 = lhs;
+    const float* const r1 = r0 + lhs_m_stride;
+    const float* const r2 = r1 + lhs_m_stride;
+    const float* const r3 = r2 + lhs_m_stride;
+    const float* const r4 = r3 + lhs_m_stride;
+    const float* const r5 = r4 + lhs_m_stride;
 
-    RowSum acc[kGemmAvx2MR6];
-    const float* rows[kGemmAvx2MR6];
-    for (int row = 0; row < kGemmAvx2MR6; ++row) {
-        rows[row] = lhs + row * lhs_stride;
-    }
+    __m256 s00 = _mm256_setzero_ps();
+    __m256 s01 = _mm256_setzero_ps();
+    __m256 s10 = _mm256_setzero_ps();
+    __m256 s11 = _mm256_setzero_ps();
+    __m256 s20 = _mm256_setzero_ps();
+    __m256 s21 = _mm256_setzero_ps();
+    __m256 s30 = _mm256_setzero_ps();
+    __m256 s31 = _mm256_setzero_ps();
+    __m256 s40 = _mm256_setzero_ps();
+    __m256 s41 = _mm256_setzero_ps();
+    __m256 s50 = _mm256_setzero_ps();
+    __m256 s51 = _mm256_setzero_ps();
 
     for (int64_t k = 0; k < depth; ++k) {
-        const __m256 lo = _mm256_load_ps(panel + k * kGemmAvx2NR);
-        const __m256 hi = _mm256_load_ps(panel + k * kGemmAvx2NR + 8);
-        for (int row = 0; row < kGemmAvx2MR6; ++row) {
-            const __m256 a = _mm256_broadcast_ss(rows[row] + k);
-            acc[row].lo = _mm256_fmadd_ps(a, lo, acc[row].lo);
-            acc[row].hi = _mm256_fmadd_ps(a, hi, acc[row].hi);
-        }
+        const __m256 b0 = _mm256_load_ps(panel + k * kGemmAvx2NR);
+        const __m256 b1 = _mm256_load_ps(panel + k * kGemmAvx2NR + 8);
+        const __m256 a0 = _mm256_broadcast_ss(r0 + k);
+        s00 = _mm256_fmadd_ps(a0, b0, s00);
+        s01 = _mm256_fmadd_ps(a0, b1, s01);
+        const __m256 a1 = _mm256_broadcast_ss(r1 + k);
+        s10 = _mm256_fmadd_ps(a1, b0, s10);
+        s11 = _mm256_fmadd_ps(a1, b1, s11);
+        const __m256 a2 = _mm256_broadcast_ss(r2 + k);
+        s20 = _mm256_fmadd_ps(a2, b0, s20);
+        s21 = _mm256_fmadd_ps(a2, b1, s21);
+        const __m256 a3 = _mm256_broadcast_ss(r3 + k);
+        s30 = _mm256_fmadd_ps(a3, b0, s30);
+        s31 = _mm256_fmadd_ps(a3, b1, s31);
+        const __m256 a4 = _mm256_broadcast_ss(r4 + k);
+        s40 = _mm256_fmadd_ps(a4, b0, s40);
+        s41 = _mm256_fmadd_ps(a4, b1, s41);
+        const __m256 a5 = _mm256_broadcast_ss(r5 + k);
+        s50 = _mm256_fmadd_ps(a5, b0, s50);
+        s51 = _mm256_fmadd_ps(a5, b1, s51);
     }
 
-    for (int row = 0; row < kGemmAvx2MR6; ++row) {
-        float* out = output + row * output_stride;
-        __m256 lo = acc[row].lo;
-        __m256 hi = acc[row].hi;
+    float* out = output;
+    auto store_row = [&](__m256 lo, __m256 hi) noexcept {
         if (accumulate) {
             lo = _mm256_add_ps(_mm256_loadu_ps(out), lo);
             hi = _mm256_add_ps(_mm256_loadu_ps(out + 8), hi);
         }
         _mm256_storeu_ps(out, lo);
         _mm256_storeu_ps(out + 8, hi);
-    }
+        out += output_m_stride;
+    };
+    store_row(s00, s01);
+    store_row(s10, s11);
+    store_row(s20, s21);
+    store_row(s30, s31);
+    store_row(s40, s41);
+    store_row(s50, s51);
 }
 
 // Covers 1/2-column N remainders for 1/2/3-row unpacked tiles. Low register
@@ -439,63 +469,62 @@ void AccumulateF32NContiguousTileAvx2(const float* lhs, const float* rhs, float*
 // checks; the entry or an L4 helper owns both.
 
 // The production 6x16 micro-kernel keeps twelve independent accumulator
-// chains. The 6/4/2-row decomposition minimizes B-panel rereads for M tails.
-// Candidates can add pack variants without changing this driver.
-void RunBlockedTile6DriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_full) noexcept {
+// chains. The 6/4/2/1-row decomposition minimizes B-panel rereads for M tails.
+// N-block outer keeps each 16-column B group streaming and the Mx16 C slice
+// cache resident across K panels. Candidates can add pack variants without
+// changing this driver.
+void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_full) noexcept {
     AM_DCHECK(m_full >= 0 && m_full <= args.m);
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
-    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
-    auto* const output_data = reinterpret_cast<float*>(args.c);
+    const auto* const lhs = reinterpret_cast<const float*>(args.a);
+    auto* const output = reinterpret_cast<float*>(args.c);
     const int64_t lhs_m_stride = args.a_m_stride;
     const int64_t rhs_n_stride = args.b_n_stride;
     const int64_t output_m_stride = args.c_m_stride;
     const size_t rhs_row_bytes = static_cast<size_t>(rhs_n_stride) * sizeof(float);
-    const int64_t paired_rows = m_full - m_full % 2;
 
     alignas(32) float buf_b[kGemmAvx2KC * kGemmAvx2NR];
 
-    for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
-        const int64_t kc_len = std::min(kGemmAvx2KC, args.k - kb);
-        const bool accumulate = kb != 0;
-        for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
+    for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
+        for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
+            const int64_t kc_len = std::min(kGemmAvx2KC, args.k - kb);
+            const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
             PackGemmBPanelAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
-            for (int64_t row = 0; row < paired_rows;) {
-                const int64_t remaining = paired_rows - row;
-                AM_DCHECK(remaining % 2 == 0);
-                if (remaining >= kGemmAvx2MR6) {
-                    AccumulateDirectF32Tile6x16Avx2(
-                            lhs_data + row * lhs_m_stride + kb,
-                            buf_b, kc_len, output_m_stride,
-                            output_data + row * output_m_stride + nb,
-                            lhs_m_stride, accumulate);
+            for (int64_t row = 0; row < m_full;) {
+                if (const int64_t remaining = m_full - row; remaining >= kGemmAvx2MR6) {
+                    AccumulateF32Tile6x16Avx2(lhs + row * lhs_m_stride + kb,
+                                              buf_b,
+                                              kc_len,
+                                              output_m_stride,
+                                              output + row * output_m_stride + nb,
+                                              lhs_m_stride,
+                                              accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
-                    AccumulateF32Tile4x16Avx2(
-                            lhs_data + row * lhs_m_stride + kb,
-                            buf_b, kc_len, output_m_stride,
-                            output_data + row * output_m_stride + nb,
-                            lhs_m_stride, accumulate);
+                    AccumulateF32TileNx16Avx2<4>(lhs + row * lhs_m_stride + kb,
+                                                 buf_b,
+                                                 kc_len,
+                                                 output_m_stride,
+                                                 output + row * output_m_stride + nb,
+                                                 lhs_m_stride,
+                                                 accumulate);
                     row += 4;
-                } else {
-                    AccumulateF32Tile2x16Avx2(
-                            lhs_data + row * lhs_m_stride + kb,
+                } else if (remaining >= 2) {
+                    AccumulateF32TileNx16Avx2<2>(
+                            lhs + row * lhs_m_stride + kb,
                             buf_b, kc_len, output_m_stride,
-                            output_data + row * output_m_stride + nb,
+                            output + row * output_m_stride + nb,
                             lhs_m_stride, accumulate);
                     row += 2;
+                } else {
+                    AccumulateF32TileNx16Avx2<1>(
+                            lhs + row * lhs_m_stride + kb,
+                            buf_b, kc_len, output_m_stride,
+                            output + row * output_m_stride + nb,
+                            lhs_m_stride, accumulate);
+                    row += 1;
                 }
-            }
-
-            if (paired_rows < m_full) {
-                const float* lhs_row = lhs_data + paired_rows * lhs_m_stride + kb;
-                AccumulateF32TileNx16CoreAvx2<1>(
-                        buf_b, kc_len, output_m_stride,
-                        output_data + paired_rows * output_m_stride + nb,
-                        [=](int, int64_t k) {
-                            return _mm256_broadcast_ss(lhs_row + k);
-                        },
-                        accumulate);
             }
         }
     }
@@ -605,12 +634,13 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 // write every element of the rectangle itself: its first K panel overwrites
 // the output and later panels accumulate into it. Keep it out of line to limit
 // code size in the dispatcher.
-AM_NOINLINE void RunBlockedWithUnpackedTailsAvx2(const GemmArgs& args, int64_t m_full,
-                                                 int64_t n_full) noexcept {
+AM_NOINLINE void RunPackedPanelWithUnpackedTailsAvx2(const GemmArgs& args,
+                                                     int64_t m_full,
+                                                     int64_t n_full) noexcept {
     AM_DCHECK(m_full >= 0 && m_full <= args.m);
     AM_DCHECK(n_full >= 0 && n_full <= args.n);
 
-    RunBlockedTile6DriverAvx2(args, m_full, n_full);
+    RunPackedPanelDriverAvx2(args, m_full, n_full);
     if (n_full < args.n) {
         RunKContiguousUnpackedDriverAvx2(
                 args, 0, m_full, n_full, args.n);
@@ -638,8 +668,8 @@ void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexc
         return;
     }
 
-    AM_DCHECK(plan.strategy == F32Avx2Strategy::kPackedPanelTile6x16);
-    RunBlockedWithUnpackedTailsAvx2(args, plan.m_full, plan.n_full);
+    AM_DCHECK(plan.strategy == F32Avx2Strategy::kPackedPanel);
+    RunPackedPanelWithUnpackedTailsAvx2(args, plan.m_full, plan.n_full);
 }
 
 void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {

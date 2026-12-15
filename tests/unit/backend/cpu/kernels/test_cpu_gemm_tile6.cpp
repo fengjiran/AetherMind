@@ -1,7 +1,6 @@
 #include "aethermind/backend/cpu/cpu_info.h"
 #include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
-#include "gemm_avx2_candidate_entries.h"
 
 #include <algorithm>
 #include <array>
@@ -18,8 +17,8 @@ using namespace aethermind;
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 
-// Exercise the production AVX2 GEMM and the DupA candidate around tile and
-// panel boundaries against the double-accumulation reference.
+// Exercise the production AVX2 GEMM around tile and panel boundaries against
+// the double-accumulation reference.
 
 float TestValue(size_t index) {
     return static_cast<float>(static_cast<int64_t>((index * 17U + 5U) % 29U) - 14) * 0.125F;
@@ -38,29 +37,9 @@ bool CanExecuteAvx2Fma() {
            capabilities->effective_features.Contains(CpuFeature::kFma);
 }
 
-enum class Tile6Entry {
-    kProduction,
-    kDupA,
-};
-
-const char* Tile6EntryName(Tile6Entry entry) {
-    switch (entry) {
-        case Tile6Entry::kProduction:
-            return "production";
-        case Tile6Entry::kDupA:
-            return "dupA";
-    }
-    return "unknown";
-}
-
-void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
-    if (entry == Tile6Entry::kDupA) {
-        cpu::detail::RunGemmA32B32Avx2FmaTile6DupA(args);
-        return;
-    }
-
-    // The production side mirrors the registered callers: pick the layout entry
-    // from the shared selector so the comparison stays like for like.
+void RunTile6(const cpu::detail::GemmArgs& args) noexcept {
+    // Mirror the registered callers: pick the layout entry from the shared
+    // selector so coverage tracks production dispatch.
     switch (cpu::detail::SelectF32Avx2RhsContiguity(args)) {
         case cpu::detail::F32RhsContiguity::kKContiguous:
             cpu::detail::RunGemmA32B32RhsKContiguousAvx2(args);
@@ -74,10 +53,9 @@ void RunTile6(Tile6Entry entry, const cpu::detail::GemmArgs& args) noexcept {
     cpu::detail::RunGemmA32B32Scalar(args);
 }
 
-void ExpectTile6NearReference(Tile6Entry entry,
-                              const cpu::detail::GemmArgs& candidate_args,
+void ExpectTile6NearReference(const cpu::detail::GemmArgs& candidate_args,
                               const cpu::detail::GemmArgs& reference_args) {
-    RunTile6(entry, candidate_args);
+    RunTile6(candidate_args);
     cpu::detail::RunGemmA32B32Reference(reference_args);
 
     const float scale_adjusted_absolute_tolerance =
@@ -100,15 +78,13 @@ void ExpectTile6NearReference(Tile6Entry entry,
 }
 
 struct Tile6Shape {
-    Tile6Entry entry;
     int64_t m;
     int64_t k;
     int64_t n;
 };
 
 std::string Tile6ShapeName(const testing::TestParamInfo<Tile6Shape>& info) {
-    return std::string{Tile6EntryName(info.param.entry)} + "M" +
-           std::to_string(info.param.m) + "K" + std::to_string(info.param.k) +
+    return "M" + std::to_string(info.param.m) + "K" + std::to_string(info.param.k) +
            "N" + std::to_string(info.param.n);
 }
 
@@ -148,7 +124,7 @@ TEST_P(CPUKernelGemmTile6BoundaryTest, MatchesDoubleReference) {
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    ExpectTile6NearReference(test_case.entry, candidate_args, reference_args);
+    ExpectTile6NearReference(candidate_args, reference_args);
 
     for (int64_t row = 0; row < test_case.m; ++row) {
         EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + test_case.n)], 11.0F);
@@ -160,26 +136,17 @@ INSTANTIATE_TEST_SUITE_P(
         Tile6Boundaries,
         CPUKernelGemmTile6BoundaryTest,
         testing::Values(
-                // Production entry: narrow-N unpacked tiles, 6/4/2-row blocked
-                // decomposition and the odd-row tail.
-                Tile6Shape{Tile6Entry::kProduction, 9, 33, 9},
-                Tile6Shape{Tile6Entry::kProduction, 10, 17, 17},
-                Tile6Shape{Tile6Entry::kProduction, 11, 31, 31},
-                Tile6Shape{Tile6Entry::kProduction, 15, 513, 15},
-                Tile6Shape{Tile6Entry::kProduction, 16, 1024, 33},
-                Tile6Shape{Tile6Entry::kProduction, 17, 511, 65},
-                Tile6Shape{Tile6Entry::kProduction, 33, 4097, 17},
-                Tile6Shape{Tile6Entry::kProduction, 64, 512, 129},
-                Tile6Shape{Tile6Entry::kProduction, 129, 1025, 264},
-                // Dup-A entry: KC=256 / MC=48 / NC=128 panel boundaries and
-                // their off-by-one neighbours.
-                Tile6Shape{Tile6Entry::kDupA, 9, 33, 9},
-                Tile6Shape{Tile6Entry::kDupA, 47, 257, 127},
-                Tile6Shape{Tile6Entry::kDupA, 48, 256, 128},
-                Tile6Shape{Tile6Entry::kDupA, 49, 255, 129},
-                Tile6Shape{Tile6Entry::kDupA, 16, 1025, 33},
-                Tile6Shape{Tile6Entry::kDupA, 65, 513, 264},
-                Tile6Shape{Tile6Entry::kDupA, 129, 4096, 55}),
+                // Narrow-N unpacked tiles, 6/4/2-row blocked decomposition and
+                // the odd-row tail.
+                Tile6Shape{9, 33, 9},
+                Tile6Shape{10, 17, 17},
+                Tile6Shape{11, 31, 31},
+                Tile6Shape{15, 513, 15},
+                Tile6Shape{16, 1024, 33},
+                Tile6Shape{17, 511, 65},
+                Tile6Shape{33, 4097, 17},
+                Tile6Shape{64, 512, 129},
+                Tile6Shape{129, 1025, 264}),
         Tile6ShapeName);
 
 TEST(CPUKernelGemmTile6, OverwritesNanPrefilledOutput) {
@@ -215,15 +182,9 @@ TEST(CPUKernelGemmTile6, OverwritesNanPrefilledOutput) {
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
-        // Re-poison the candidate buffer so each entry proves it overwrites
-        // every logical output element on its own.
-        std::fill(candidate_output.begin(), candidate_output.end(),
-                  std::numeric_limits<float>::quiet_NaN());
-        ExpectTile6NearReference(entry, candidate_args, reference_args);
-        for (const float value: candidate_output) {
-            EXPECT_TRUE(std::isfinite(value));
-        }
+    ExpectTile6NearReference(candidate_args, reference_args);
+    for (const float value: candidate_output) {
+        EXPECT_TRUE(std::isfinite(value));
     }
 }
 
@@ -234,8 +195,8 @@ TEST(CPUKernelGemmTile6, CancelsAcrossKPanelsInAscendingOrder) {
 
     // Alternating +1/-1 products over an even K: ascending accumulation keeps
     // every partial sum in {-1, 0, +1} exactly, so the result must be exactly
-    // +0.0 across K panels for both drivers. M >= 9 and N = NR keep both
-    // entries fully on the blocked path (12 rows decompose to two 6-row tiles).
+    // +0.0 across K panels. M >= 9 and N = NR keep the production entry fully
+    // on the blocked path (12 rows decompose to two 6-row tiles).
     constexpr int64_t m = 12;
     constexpr int64_t k = 1024;
     constexpr int64_t n = 16;
@@ -247,27 +208,25 @@ TEST(CPUKernelGemmTile6, CancelsAcrossKPanelsInAscendingOrder) {
         }
     }
 
-    for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
-        std::vector<float> output(static_cast<size_t>(m * n), -7.0F);
-        const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
-                .a = reinterpret_cast<const std::byte*>(lhs.data()),
-                .b = reinterpret_cast<const std::byte*>(rhs.data()),
-                .c = reinterpret_cast<std::byte*>(output.data()),
-                .m = m,
-                .n = n,
-                .k = k,
-                .a_m_stride = k,
-                .a_k_stride = 1,
-                .b_k_stride = 1,
-                .b_n_stride = k,
-                .c_m_stride = n,
-                .c_n_stride = 1,
-        };
-        RunTile6(entry, candidate_args);
-        for (const float value: output) {
-            EXPECT_EQ(value, 0.0F) << Tile6EntryName(entry);
-            EXPECT_FALSE(std::signbit(value)) << Tile6EntryName(entry);
-        }
+    std::vector<float> output(static_cast<size_t>(m * n), -7.0F);
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(output.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
+    RunTile6(candidate_args);
+    for (const float value: output) {
+        EXPECT_EQ(value, 0.0F);
+        EXPECT_FALSE(std::signbit(value));
     }
 }
 
@@ -276,7 +235,7 @@ TEST(CPUKernelGemmTile6, HandlesSmallMAndNContiguousWeights) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
 
-    // The production entry uses the unpacked small-M tiles here. DupA falls back to scalar.
+    // The production entry uses the unpacked small-M tiles here.
     constexpr int64_t small_m = 3;
     constexpr int64_t k = 257;
     constexpr int64_t n = 129;
@@ -303,12 +262,9 @@ TEST(CPUKernelGemmTile6, HandlesSmallMAndNContiguousWeights) {
     };
     auto small_m_reference_args = small_m_args;
     small_m_reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
-        ExpectTile6NearReference(entry, small_m_args, small_m_reference_args);
-    }
+    ExpectTile6NearReference(small_m_args, small_m_reference_args);
 
-    // The production entry selects the N-contiguous SIMD path here. DupA
-    // delegates to the scalar driver.
+    // The production entry selects the N-contiguous SIMD path here.
     constexpr int64_t m = 16;
     constexpr int64_t rhs_k_stride = n + 4;
     std::vector<float> strided_lhs(static_cast<size_t>(m * (k + 3)));
@@ -334,9 +290,7 @@ TEST(CPUKernelGemmTile6, HandlesSmallMAndNContiguousWeights) {
     };
     auto strided_reference_args = strided_args;
     strided_reference_args.c = reinterpret_cast<std::byte*>(strided_reference.data());
-    for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
-        ExpectTile6NearReference(entry, strided_args, strided_reference_args);
-    }
+    ExpectTile6NearReference(strided_args, strided_reference_args);
 }
 
 TEST(CPUKernelGemmTile6, PreservesZeroDimensionAndOverwriteSemantics) {
@@ -344,60 +298,58 @@ TEST(CPUKernelGemmTile6, PreservesZeroDimensionAndOverwriteSemantics) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
 
-    for (const Tile6Entry entry: {Tile6Entry::kProduction, Tile6Entry::kDupA}) {
-        std::array<float, 8> zero_output{};
-        zero_output.fill(-7.0F);
-        RunTile6(entry, cpu::detail::GemmArgs{
-                                .a = nullptr,
-                                .b = nullptr,
-                                .c = reinterpret_cast<std::byte*>(zero_output.data()),
-                                .m = 1,
-                                .n = 3,
-                                .k = 0,
-                                .a_m_stride = 0,
-                                .a_k_stride = 0,
-                                .b_k_stride = 0,
-                                .b_n_stride = 0,
-                                .c_m_stride = 5,
-                                .c_n_stride = 1,
-                        });
-        for (int64_t col = 0; col < 3; ++col) {
-            EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F) << Tile6EntryName(entry);
-            EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)])) << Tile6EntryName(entry);
-        }
-
-        RunTile6(entry, cpu::detail::GemmArgs{
-                                .a = nullptr,
-                                .b = nullptr,
-                                .c = nullptr,
-                                .m = 0,
-                                .n = 3,
-                                .k = 7,
-                                .a_m_stride = 0,
-                                .a_k_stride = 0,
-                                .b_k_stride = 0,
-                                .b_n_stride = 0,
-                                .c_m_stride = 0,
-                                .c_n_stride = 0,
-                        });
-        constexpr int64_t k = 16;
-        const std::array<float, 9 * k> lhs{};
-        const cpu::detail::GemmArgs empty_output = cpu::detail::GemmArgs{
-                .a = reinterpret_cast<const std::byte*>(lhs.data()),
-                .b = nullptr,
-                .c = nullptr,
-                .m = 9,
-                .n = 0,
-                .k = k,
-                .a_m_stride = k,
-                .a_k_stride = 1,
-                .b_k_stride = 1,
-                .b_n_stride = k,
-                .c_m_stride = 3,
-                .c_n_stride = 1,
-        };
-        RunTile6(entry, empty_output);
+    std::array<float, 8> zero_output{};
+    zero_output.fill(-7.0F);
+    RunTile6(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = reinterpret_cast<std::byte*>(zero_output.data()),
+            .m = 1,
+            .n = 3,
+            .k = 0,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 5,
+            .c_n_stride = 1,
+    });
+    for (int64_t col = 0; col < 3; ++col) {
+        EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F);
+        EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)]));
     }
+
+    RunTile6(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = nullptr,
+            .m = 0,
+            .n = 3,
+            .k = 7,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 0,
+            .c_n_stride = 0,
+    });
+    constexpr int64_t k = 16;
+    const std::array<float, 9 * k> lhs{};
+    const cpu::detail::GemmArgs empty_output = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = nullptr,
+            .c = nullptr,
+            .m = 9,
+            .n = 0,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = 3,
+            .c_n_stride = 1,
+    };
+    RunTile6(empty_output);
 }
 
 #endif

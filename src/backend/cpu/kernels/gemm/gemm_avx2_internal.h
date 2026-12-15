@@ -121,98 +121,165 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
     return max_tail;
 }
 
-// Shared Nx16 F32 accumulation core (N in {1, 2, 4, 6}): two independent 8-wide
+// Nx16 F32 accumulation tile (Rows in {1, 2, 4, 6}): two independent 8-wide
 // accumulator chains per row span the 16 output columns, and the K loop is
-// unrolled by 4 to amortize loop overhead. With N=6 the twelve chains keep
-// both FMA ports busy; the smaller tiles cover M-tail rows with the same
-// panel flow instead of falling back to the unpacked small-M kernel. The B panel is
-// k-major with an NR=16 row stride; `load_a(r, kk)` supplies the A operand
-// for row r at K index kk and differs between the direct-broadcast and
-// broadcast-packed variants. `accumulate=false` overwrites the output tile and
-// is used by the first K panel; later panels add their partial sums.
-template<int Rows, typename LoadA>
-void AccumulateF32TileNx16CoreAvx2(const float* buf_b, int64_t kc_len,
-                                   int64_t output_m_stride, float* out_row0,
-                                   LoadA load_a, bool accumulate) noexcept {
-    static_assert(Rows >= 1 && Rows <= 6);
-    __m256 acc[Rows][2];
-    for (int r = 0; r < Rows; ++r) {
-        acc[r][0] = _mm256_setzero_ps();
-        acc[r][1] = _mm256_setzero_ps();
-    }
-
-    int64_t kk = 0;
-    for (; kk + 4 <= kc_len; kk += 4) {
-        for (int s = 0; s < 4; ++s) {
-            const __m256 b0 = _mm256_load_ps(buf_b + (kk + s) * kGemmAvx2NR);
-            const __m256 b1 = _mm256_load_ps(buf_b + (kk + s) * kGemmAvx2NR + 8);
-            for (int r = 0; r < Rows; ++r) {
-                const __m256 x = load_a(r, kk + s);
-                acc[r][0] = _mm256_fmadd_ps(x, b0, acc[r][0]);
-                acc[r][1] = _mm256_fmadd_ps(x, b1, acc[r][1]);
+// unrolled by 4 to amortize loop overhead. With Rows=6 the twelve chains keep
+// both FMA ports busy; smaller tiles cover M-tail rows with the same panel flow
+// instead of falling back to the unpacked small-M kernel. A is read directly
+// from strided rows via scalar broadcast; the B panel is k-major with an NR=16
+// row stride. `accumulate=false` overwrites the output tile and is used by the
+// first K panel; later panels add their partial sums. The accumulators are
+// explicit named scalars per row count so GCC keeps them in YMM instead of
+// materializing an indexed array on the stack.
+template<int Rows>
+void AccumulateF32TileNx16Avx2(const float* buf_a, const float* buf_b,
+                               int64_t kc_len, int64_t output_m_stride,
+                               float* out_row0, int64_t a_row_stride,
+                               bool accumulate = true) noexcept {
+    static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
+    const auto run_k_steps = [&](auto&& apply) noexcept {
+        int64_t kk = 0;
+        for (; kk + 4 <= kc_len; kk += 4) {
+            for (int s = 0; s < 4; ++s) {
+                const int64_t k = kk + s;
+                const __m256 b0 = _mm256_load_ps(buf_b + k * kGemmAvx2NR);
+                const __m256 b1 = _mm256_load_ps(buf_b + k * kGemmAvx2NR + 8);
+                apply(k, b0, b1);
             }
         }
-    }
 
-    for (; kk < kc_len; ++kk) {
-        const __m256 b0 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR);
-        const __m256 b1 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR + 8);
-        for (int r = 0; r < Rows; ++r) {
-            const __m256 x = load_a(r, kk);
-            acc[r][0] = _mm256_fmadd_ps(x, b0, acc[r][0]);
-            acc[r][1] = _mm256_fmadd_ps(x, b1, acc[r][1]);
+        for (; kk < kc_len; ++kk) {
+            const __m256 b0 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR);
+            const __m256 b1 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR + 8);
+            apply(kk, b0, b1);
         }
-    }
+    };
 
-    for (int r = 0; r < Rows; ++r) {
-        float* const out = out_row0 + r * output_m_stride;
-        __m256 o0 = acc[r][0];
-        __m256 o1 = acc[r][1];
+    const auto store_row = [&](float* out, __m256 s0, __m256 s1) noexcept {
         if (accumulate) {
-            o0 = _mm256_add_ps(_mm256_loadu_ps(out), o0);
-            o1 = _mm256_add_ps(_mm256_loadu_ps(out + 8), o1);
+            s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);
+            s1 = _mm256_add_ps(_mm256_loadu_ps(out + 8), s1);
         }
-        _mm256_storeu_ps(out, o0);
-        _mm256_storeu_ps(out + 8, o1);
+        _mm256_storeu_ps(out, s0);
+        _mm256_storeu_ps(out + 8, s1);
+    };
+
+    if constexpr (Rows == 6) {
+        const float* const r0 = buf_a;
+        const float* const r1 = r0 + a_row_stride;
+        const float* const r2 = r1 + a_row_stride;
+        const float* const r3 = r2 + a_row_stride;
+        const float* const r4 = r3 + a_row_stride;
+        const float* const r5 = r4 + a_row_stride;
+        __m256 s00 = _mm256_setzero_ps();
+        __m256 s01 = _mm256_setzero_ps();
+        __m256 s10 = _mm256_setzero_ps();
+        __m256 s11 = _mm256_setzero_ps();
+        __m256 s20 = _mm256_setzero_ps();
+        __m256 s21 = _mm256_setzero_ps();
+        __m256 s30 = _mm256_setzero_ps();
+        __m256 s31 = _mm256_setzero_ps();
+        __m256 s40 = _mm256_setzero_ps();
+        __m256 s41 = _mm256_setzero_ps();
+        __m256 s50 = _mm256_setzero_ps();
+        __m256 s51 = _mm256_setzero_ps();
+        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
+            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
+            s00 = _mm256_fmadd_ps(x0, b0, s00);
+            s01 = _mm256_fmadd_ps(x0, b1, s01);
+            const __m256 x1 = _mm256_broadcast_ss(r1 + k);
+            s10 = _mm256_fmadd_ps(x1, b0, s10);
+            s11 = _mm256_fmadd_ps(x1, b1, s11);
+            const __m256 x2 = _mm256_broadcast_ss(r2 + k);
+            s20 = _mm256_fmadd_ps(x2, b0, s20);
+            s21 = _mm256_fmadd_ps(x2, b1, s21);
+            const __m256 x3 = _mm256_broadcast_ss(r3 + k);
+            s30 = _mm256_fmadd_ps(x3, b0, s30);
+            s31 = _mm256_fmadd_ps(x3, b1, s31);
+            const __m256 x4 = _mm256_broadcast_ss(r4 + k);
+            s40 = _mm256_fmadd_ps(x4, b0, s40);
+            s41 = _mm256_fmadd_ps(x4, b1, s41);
+            const __m256 x5 = _mm256_broadcast_ss(r5 + k);
+            s50 = _mm256_fmadd_ps(x5, b0, s50);
+            s51 = _mm256_fmadd_ps(x5, b1, s51);
+        });
+        float* out = out_row0;
+        store_row(out, s00, s01);
+        out += output_m_stride;
+        store_row(out, s10, s11);
+        out += output_m_stride;
+        store_row(out, s20, s21);
+        out += output_m_stride;
+        store_row(out, s30, s31);
+        out += output_m_stride;
+        store_row(out, s40, s41);
+        out += output_m_stride;
+        store_row(out, s50, s51);
+    } else if constexpr (Rows == 4) {
+        const float* const r0 = buf_a;
+        const float* const r1 = r0 + a_row_stride;
+        const float* const r2 = r1 + a_row_stride;
+        const float* const r3 = r2 + a_row_stride;
+        __m256 s00 = _mm256_setzero_ps();
+        __m256 s01 = _mm256_setzero_ps();
+        __m256 s10 = _mm256_setzero_ps();
+        __m256 s11 = _mm256_setzero_ps();
+        __m256 s20 = _mm256_setzero_ps();
+        __m256 s21 = _mm256_setzero_ps();
+        __m256 s30 = _mm256_setzero_ps();
+        __m256 s31 = _mm256_setzero_ps();
+        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
+            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
+            s00 = _mm256_fmadd_ps(x0, b0, s00);
+            s01 = _mm256_fmadd_ps(x0, b1, s01);
+            const __m256 x1 = _mm256_broadcast_ss(r1 + k);
+            s10 = _mm256_fmadd_ps(x1, b0, s10);
+            s11 = _mm256_fmadd_ps(x1, b1, s11);
+            const __m256 x2 = _mm256_broadcast_ss(r2 + k);
+            s20 = _mm256_fmadd_ps(x2, b0, s20);
+            s21 = _mm256_fmadd_ps(x2, b1, s21);
+            const __m256 x3 = _mm256_broadcast_ss(r3 + k);
+            s30 = _mm256_fmadd_ps(x3, b0, s30);
+            s31 = _mm256_fmadd_ps(x3, b1, s31);
+        });
+        float* out = out_row0;
+        store_row(out, s00, s01);
+        out += output_m_stride;
+        store_row(out, s10, s11);
+        out += output_m_stride;
+        store_row(out, s20, s21);
+        out += output_m_stride;
+        store_row(out, s30, s31);
+    } else if constexpr (Rows == 2) {
+        const float* const r0 = buf_a;
+        const float* const r1 = r0 + a_row_stride;
+        __m256 s00 = _mm256_setzero_ps();
+        __m256 s01 = _mm256_setzero_ps();
+        __m256 s10 = _mm256_setzero_ps();
+        __m256 s11 = _mm256_setzero_ps();
+        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
+            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
+            s00 = _mm256_fmadd_ps(x0, b0, s00);
+            s01 = _mm256_fmadd_ps(x0, b1, s01);
+            const __m256 x1 = _mm256_broadcast_ss(r1 + k);
+            s10 = _mm256_fmadd_ps(x1, b0, s10);
+            s11 = _mm256_fmadd_ps(x1, b1, s11);
+        });
+        float* out = out_row0;
+        store_row(out, s00, s01);
+        out += output_m_stride;
+        store_row(out, s10, s11);
+    } else {
+        const float* const r0 = buf_a;
+        __m256 s00 = _mm256_setzero_ps();
+        __m256 s01 = _mm256_setzero_ps();
+        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
+            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
+            s00 = _mm256_fmadd_ps(x0, b0, s00);
+            s01 = _mm256_fmadd_ps(x0, b1, s01);
+        });
+        store_row(out_row0, s00, s01);
     }
-}
-
-// Nx16 tiles reading A directly from the row-major lhs: every A operand is a
-// scalar broadcast from a strided row, no A packing cost and no layout change.
-inline void AccumulateF32Tile6x16Avx2(const float* buf_a, const float* buf_b,
-                                      int64_t kc_len, int64_t output_m_stride,
-                                      float* out_row0, int64_t a_row_stride,
-                                      bool accumulate = true) noexcept {
-    AccumulateF32TileNx16CoreAvx2<6>(
-            buf_b, kc_len, output_m_stride, out_row0,
-            [=](int r, int64_t k) {
-                return _mm256_broadcast_ss(buf_a + r * a_row_stride + k);
-            },
-            accumulate);
-}
-
-inline void AccumulateF32Tile4x16Avx2(const float* buf_a, const float* buf_b,
-                                      int64_t kc_len, int64_t output_m_stride,
-                                      float* out_row0, int64_t a_row_stride,
-                                      bool accumulate = true) noexcept {
-    AccumulateF32TileNx16CoreAvx2<4>(
-            buf_b, kc_len, output_m_stride, out_row0,
-            [=](int r, int64_t k) {
-                return _mm256_broadcast_ss(buf_a + r * a_row_stride + k);
-            },
-            accumulate);
-}
-
-inline void AccumulateF32Tile2x16Avx2(const float* buf_a, const float* buf_b,
-                                      int64_t kc_len, int64_t output_m_stride,
-                                      float* out_row0, int64_t a_row_stride,
-                                      bool accumulate = true) noexcept {
-    AccumulateF32TileNx16CoreAvx2<2>(
-            buf_b, kc_len, output_m_stride, out_row0,
-            [=](int r, int64_t k) {
-                return _mm256_broadcast_ss(buf_a + r * a_row_stride + k);
-            },
-            accumulate);
 }
 
 // NOLINTEND(portability-simd-intrinsics)

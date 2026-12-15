@@ -120,16 +120,16 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
                         const float* const a_row = panel_a + row * kGemmAvx2KC;
                         float* const sum_row = sums + row * padded_cols + col;
                         if (remaining >= kGemmAvx2MR6) {
-                            AccumulateF32Tile6x16Avx2(a_row, panel_b, kc, padded_cols,
-                                                      sum_row, kGemmAvx2KC);
+                            AccumulateF32TileNx16Avx2<6>(a_row, panel_b, kc, padded_cols,
+                                                         sum_row, kGemmAvx2KC);
                             row += kGemmAvx2MR6;
                         } else if (remaining >= 4) {
-                            AccumulateF32Tile4x16Avx2(a_row, panel_b, kc, padded_cols,
-                                                      sum_row, kGemmAvx2KC);
+                            AccumulateF32TileNx16Avx2<4>(a_row, panel_b, kc, padded_cols,
+                                                         sum_row, kGemmAvx2KC);
                             row += 4;
                         } else {
-                            AccumulateF32Tile2x16Avx2(a_row, panel_b, kc, padded_cols,
-                                                      sum_row, kGemmAvx2KC);
+                            AccumulateF32TileNx16Avx2<2>(a_row, panel_b, kc, padded_cols,
+                                                         sum_row, kGemmAvx2KC);
                             row += 2;
                         }
                     }

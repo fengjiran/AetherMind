@@ -1,6 +1,5 @@
 #include "aethermind/backend/cpu/cpu_info.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
-#include "gemm_avx2_candidate_entries.h"
 
 #include <algorithm>
 #include <array>
@@ -198,7 +197,7 @@ void BM_GemmF32Avx2FmaKContiguous(benchmark::State& state) {
                      2.0e-4F);
 }
 
-// Uses the production entry on the same shape table as the DupA candidate.
+// Uses the production entry on the same prefill shape table.
 void BM_GemmF32Avx2FmaKContiguousPeak(benchmark::State& state) {
     const auto capabilities = cpu::DetectCpuCapabilities();
     if (!capabilities.ok() ||
@@ -212,18 +211,6 @@ void BM_GemmF32Avx2FmaKContiguousPeak(benchmark::State& state) {
                      2.0e-4F);
 }
 
-void BM_GemmF32Avx2FmaTile6DupAKContiguous(benchmark::State& state) {
-    const auto capabilities = cpu::DetectCpuCapabilities();
-    if (!capabilities.ok() ||
-        !capabilities->effective_features.Contains(CpuFeature::kAvx2) ||
-        !capabilities->effective_features.Contains(CpuFeature::kFma)) {
-        state.SkipWithError("AVX2+FMA GEMM benchmark requires effective AVX2 and FMA");
-        return;
-    }
-    BenchmarkGemmF32(state, RhsLayout::kKContiguous,
-                     &cpu::detail::RunGemmA32B32Avx2FmaTile6DupA,
-                     2.0e-4F);
-}
 #endif
 
 using GemmShape = std::array<int64_t, 3>;
@@ -333,9 +320,9 @@ benchmark::Benchmark* RegisterAvx2GemmShapes(benchmark::Benchmark* benchmark) {
     return benchmark->ArgNames({"M", "K", "N"});
 }
 
-// Prefill-class shapes for the production and DupA entries. M values divisible by 6
+// Prefill-class shapes for the production entry. M values divisible by 6
 // (48/96/192) exercise full-tile coverage only; the others include the
-// 4/2-row tile fallbacks so the comparison stays representative of real
+// 4/2-row tile fallbacks so the coverage stays representative of real
 // Prefill. The two tiny cases anchor the M=9 admission boundary and the
 // greedy-decomposition edges near it.
 constexpr std::array<GemmShape, 11> kTile6Shapes{{
@@ -382,9 +369,6 @@ const auto* const kGemmF32Avx2FmaKContiguous = RegisterAvx2GemmShapes(
 const auto* const kGemmF32Avx2FmaKContiguousPeak = RegisterTile6Shapes(
         benchmark::RegisterBenchmark("BM_GemmF32Avx2FmaKContiguousPeak",
                                      &BM_GemmF32Avx2FmaKContiguousPeak));
-const auto* const kGemmF32Avx2FmaTile6DupAKContiguous = RegisterTile6Shapes(
-        benchmark::RegisterBenchmark("BM_GemmF32Avx2FmaTile6DupAKContiguous",
-                                     &BM_GemmF32Avx2FmaTile6DupAKContiguous));
 #endif
 
 } // namespace

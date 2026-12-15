@@ -22,15 +22,6 @@ elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_property(SOURCE ${_attention_flash_prefill_test} APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
 endif ()
 
-# Compile the test-only A32B32 GEMM measurement candidates into this executable
-# rather than the library, matching the benchmark target.
-if (AETHERMIND_HAS_AVX2_FMA)
-    set(AETHERMIND_GEMM_CANDIDATE_SOURCE
-            ${PROJECT_SOURCE_DIR}/tests/benchmark/cpu_kernels/gemm_avx2_candidates.cpp)
-    target_sources(${TEST_TARGET} PRIVATE ${AETHERMIND_GEMM_CANDIDATE_SOURCE})
-    aethermind_configure_avx2_sources(${AETHERMIND_GEMM_CANDIDATE_SOURCE})
-endif ()
-
 # Compile the frozen ABI contract as C11, not as a C++ translation unit. New
 # runtime declarations are checked without providing placeholder definitions.
 target_sources(${TEST_TARGET} PRIVATE

@@ -752,7 +752,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsNineRowStrategyAtColumnTileBoundary) {
     const cpu::detail::GemmArgs tile_args = MakePlanArgs(9, 16, 128, 1, 128);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(tile_args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan tile = cpu::detail::PlanF32KContiguousAvx2(tile_args);
-    EXPECT_EQ(tile.strategy, F32Avx2Strategy::kPackedPanelTile6x16);
+    EXPECT_EQ(tile.strategy, F32Avx2Strategy::kPackedPanel);
     EXPECT_EQ(tile.m_full, 9);
     EXPECT_EQ(tile.n_full, 16);
 
@@ -778,7 +778,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan even =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(10, 64, 1024, 1, 1));
-    EXPECT_EQ(even.strategy, F32Avx2Strategy::kPackedPanelTile6x16);
+    EXPECT_EQ(even.strategy, F32Avx2Strategy::kPackedPanel);
     EXPECT_EQ(even.m_full, 10);
     EXPECT_EQ(even.n_full, 64);
 

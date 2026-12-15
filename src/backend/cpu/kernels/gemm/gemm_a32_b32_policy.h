@@ -26,9 +26,6 @@ inline constexpr int64_t kUnpackedFullNMaxM = 8;
 inline constexpr int64_t kUnpackedNBlockedMinM = 3;
 inline constexpr int64_t kUnpackedNBlockedMaxM = 9;
 inline constexpr int64_t kUnpackedNBlockedMinK = 128;
-/// Minimum K/N for folding the odd M row into the packed 6x16 blocked path.
-inline constexpr int64_t kOddRowFoldMinK = 2048;
-inline constexpr int64_t kOddRowFoldMinN = 1024;
 
 /// @brief Contiguous RHS dimension selected for an F32 AVX2 GEMM.
 enum class F32RhsContiguity {
@@ -43,29 +40,25 @@ enum class F32Avx2Strategy {
     /// No inner strategy: a default-constructed (unsupported) plan, or the
     /// N-contiguous RHS whose single driver needs no further dispatch.
     kNone,
-    /// Unpacked 3x4 micro-kernel with 2/1-row remainder kernels.
-    kUnpacked,
+    /// Unpacked 3x4 micro-kernel with 2/1-row remainder kernels over full N;
+    /// each RHS row is walked once per tile.
+    kUnpackedFullN,
+    /// The same unpacked 3x4 micro-kernel with N split into 16-column blocks,
+    /// so one strided RHS row set stays cache resident.
+    kUnpackedNBlock16,
     /// Runtime-packed B panels consumed by the 6x16 register tile; K, N and
     /// the blocked M rows are all tiled.
     kPackedPanelTile6x16
 };
 
-/// @brief N blocking mode for an unpacked plan.
-enum class F32UnpackedNBlocking {
-    kFullN,
-    kBlock16
-};
-
 /// @brief Pure K-contiguous strategy decision and its covered rectangle.
 ///
 /// `m_full`/`n_full` describe the rectangle covered by the selected driver;
-/// the caller owns the remaining N and M tails. `n_blocking` applies to
-/// unpacked plans; the packed plan always carries the default `kFullN`.
+/// the caller owns the remaining N and M tails.
 struct F32Avx2Plan {
     F32Avx2Strategy strategy = F32Avx2Strategy::kNone;
     int64_t m_full = 0;
     int64_t n_full = 0;
-    F32UnpackedNBlocking n_blocking = F32UnpackedNBlocking::kFullN;
 };
 
 /// @brief Selects the ordered K-contiguous strategy for pre-validated args.
@@ -74,22 +67,22 @@ constexpr F32Avx2Plan PlanF32KContiguousAvx2(const GemmArgs& args) noexcept {
     // before the full-N unpacked fallback.
     if (args.m >= kUnpackedNBlockedMinM && args.m <= kUnpackedNBlockedMaxM &&
         args.k >= kUnpackedNBlockedMinK && args.n > kF32Avx2NBlock) {
-        return {F32Avx2Strategy::kUnpacked, args.m, args.n, F32UnpackedNBlocking::kBlock16};
+        return {.strategy = F32Avx2Strategy::kUnpackedNBlock16,
+                .m_full = args.m,
+                .n_full = args.n};
     }
 
     if (args.n < kF32Avx2NBlock || args.m <= kUnpackedFullNMaxM) {
-        return {F32Avx2Strategy::kUnpacked, args.m, args.n, F32UnpackedNBlocking::kFullN};
+        return {.strategy = F32Avx2Strategy::kUnpackedFullN,
+                .m_full = args.m,
+                .n_full = args.n};
     }
 
-    // Wide projections amortize folding the final M row into the B-panel loop;
-    // shorter shapes keep it on the unpacked tail, where rereading the RHS costs less.
-    const bool fold_odd_row = args.m % 2 != 0 &&
-                              args.k >= kOddRowFoldMinK &&
-                              args.n >= kOddRowFoldMinN;
-    return {F32Avx2Strategy::kPackedPanelTile6x16,
-            fold_odd_row ? args.m : args.m - args.m % 2,
-            args.n - args.n % kF32Avx2NBlock,
-            F32UnpackedNBlocking::kFullN};
+    // The blocked driver folds an odd final M row through its 1x16 core in the
+    // same B-panel pass, avoiding a second raw-RHS traversal for the tail row.
+    return {.strategy = F32Avx2Strategy::kPackedPanelTile6x16,
+            .m_full = args.m,
+            .n_full = args.n - args.n % kF32Avx2NBlock};
 }
 
 /// @brief Whether the N-contiguous AVX2 driver amortizes its tile setup.

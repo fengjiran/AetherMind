@@ -80,6 +80,55 @@ AM_NOINLINE void AccumulateDirectF32Tile6x16Avx2(
     }
 }
 
+// Covers 1/2-column N remainders for 1/2/3-row unpacked tiles. Low register
+// pressure lets the compiler keep all accumulators in YMM.
+template<int Rows, int Cols>
+void ComputeF32UnpackedResidualTileAvx2(const float* lhs, int64_t lhs_m_stride,
+                                        const float* rhs, int64_t rhs_n_stride,
+                                        int64_t k, float* out,
+                                        int64_t out_m_stride) noexcept {
+    static_assert(Rows >= 1 && Rows <= 3);
+    static_assert(Cols == 1 || Cols == 2);
+    __m256 acc[Rows][Cols]{};
+
+    int64_t inner = 0;
+    for (; inner + 8 <= k; inner += 8) {
+        __m256 a[Rows];
+        for (int row = 0; row < Rows; ++row) {
+            a[row] = _mm256_loadu_ps(lhs + row * lhs_m_stride + inner);
+        }
+
+        for (int col = 0; col < Cols; ++col) {
+            const __m256 b = _mm256_loadu_ps(rhs + col * rhs_n_stride + inner);
+            for (int row = 0; row < Rows; ++row) {
+                acc[row][col] = _mm256_fmadd_ps(a[row], b, acc[row][col]);
+            }
+        }
+    }
+
+    float sums[Rows][Cols];
+    for (int row = 0; row < Rows; ++row) {
+        for (int col = 0; col < Cols; ++col) {
+            sums[row][col] = HorizontalSumAvx2(acc[row][col]);
+        }
+    }
+
+    for (; inner < k; ++inner) {
+        for (int row = 0; row < Rows; ++row) {
+            const float input = lhs[row * lhs_m_stride + inner];
+            for (int col = 0; col < Cols; ++col) {
+                sums[row][col] += input * rhs[col * rhs_n_stride + inner];
+            }
+        }
+    }
+
+    for (int row = 0; row < Rows; ++row) {
+        for (int col = 0; col < Cols; ++col) {
+            out[row * out_m_stride + col] = sums[row][col];
+        }
+    }
+}
+
 // Computes one 1-row x 4-column K-contiguous tile and overwrites the output.
 // Four outputs share the LHS vector loads with two accumulator chains each.
 void ComputeF32UnpackedTile1x4Avx2(const float* lhs, const float* rhs,
@@ -139,57 +188,6 @@ void ComputeF32UnpackedTile1x4Avx2(const float* lhs, const float* rhs,
     out[1] = o1;
     out[2] = o2;
     out[3] = o3;
-}
-
-// Covers 1/2-column N remainders for 1/2/3-row unpacked tiles. Low register
-// pressure lets the compiler keep all accumulators in YMM.
-template<int Rows, int Cols>
-void ComputeF32UnpackedResidualTileAvx2(const float* lhs, int64_t lhs_m_stride,
-                                        const float* rhs, int64_t rhs_n_stride,
-                                        int64_t k, float* out,
-                                        int64_t out_m_stride) noexcept {
-    static_assert(Rows >= 1 && Rows <= 3);
-    static_assert(Cols == 1 || Cols == 2);
-    __m256 acc[Rows][Cols];
-    for (int row = 0; row < Rows; ++row) {
-        for (int col = 0; col < Cols; ++col) {
-            acc[row][col] = _mm256_setzero_ps();
-        }
-    }
-
-    int64_t inner = 0;
-    for (; inner + 8 <= k; inner += 8) {
-        __m256 a[Rows];
-        for (int row = 0; row < Rows; ++row) {
-            a[row] = _mm256_loadu_ps(lhs + row * lhs_m_stride + inner);
-        }
-        for (int col = 0; col < Cols; ++col) {
-            const __m256 b = _mm256_loadu_ps(rhs + col * rhs_n_stride + inner);
-            for (int row = 0; row < Rows; ++row) {
-                acc[row][col] = _mm256_fmadd_ps(a[row], b, acc[row][col]);
-            }
-        }
-    }
-
-    float sums[Rows][Cols];
-    for (int row = 0; row < Rows; ++row) {
-        for (int col = 0; col < Cols; ++col) {
-            sums[row][col] = HorizontalSumAvx2(acc[row][col]);
-        }
-    }
-    for (; inner < k; ++inner) {
-        for (int row = 0; row < Rows; ++row) {
-            const float input = lhs[row * lhs_m_stride + inner];
-            for (int col = 0; col < Cols; ++col) {
-                sums[row][col] += input * rhs[col * rhs_n_stride + inner];
-            }
-        }
-    }
-    for (int row = 0; row < Rows; ++row) {
-        for (int col = 0; col < Cols; ++col) {
-            out[row * out_m_stride + col] = sums[row][col];
-        }
-    }
 }
 
 // Computes a 2-row x 4-column K-contiguous tile and overwrites the output.
@@ -505,7 +503,8 @@ void RunBlockedTile6DriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_f
 
 // Overwrites a nonempty rectangle directly from K-contiguous rhs rows,
 // tiling M by 3 rows with specialized 2/1-row remainder kernels.
-void RunKContiguousUnpackedDriverAvx2(const GemmArgs& args, int64_t row_begin, int64_t row_end,
+void RunKContiguousUnpackedDriverAvx2(const GemmArgs& args,
+                                      int64_t row_begin, int64_t row_end,
                                       int64_t col_begin, int64_t col_end) noexcept {
     AM_DCHECK(row_begin < row_end);
     AM_DCHECK(col_begin < col_end);
@@ -518,26 +517,38 @@ void RunKContiguousUnpackedDriverAvx2(const GemmArgs& args, int64_t row_begin, i
     auto* output = reinterpret_cast<float*>(args.c) + col_begin;
     int64_t row = row_begin;
     while (row + kAvx2UnpackedMR <= row_end) {
-        ComputeF32UnpackedRowBlockAvx2<3>(
-                lhs + row * lhs_m_stride, lhs_m_stride,
-                rhs, rhs_n_stride, args.k, cols,
-                output + row * output_m_stride, output_m_stride);
+        ComputeF32UnpackedRowBlockAvx2<kAvx2UnpackedMR>(lhs + row * lhs_m_stride,
+                                                        lhs_m_stride,
+                                                        rhs,
+                                                        rhs_n_stride,
+                                                        args.k,
+                                                        cols,
+                                                        output + row * output_m_stride,
+                                                        output_m_stride);
         row += kAvx2UnpackedMR;
     }
 
     if (row + 2 <= row_end) {
-        ComputeF32UnpackedRowBlockAvx2<2>(
-                lhs + row * lhs_m_stride, lhs_m_stride,
-                rhs, rhs_n_stride, args.k, cols,
-                output + row * output_m_stride, output_m_stride);
+        ComputeF32UnpackedRowBlockAvx2<2>(lhs + row * lhs_m_stride,
+                                          lhs_m_stride,
+                                          rhs,
+                                          rhs_n_stride,
+                                          args.k,
+                                          cols,
+                                          output + row * output_m_stride,
+                                          output_m_stride);
         row += 2;
     }
 
     if (row < row_end) {
-        ComputeF32UnpackedRowBlockAvx2<1>(
-                lhs + row * lhs_m_stride, lhs_m_stride,
-                rhs, rhs_n_stride, args.k, cols,
-                output + row * output_m_stride, output_m_stride);
+        ComputeF32UnpackedRowBlockAvx2<1>(lhs + row * lhs_m_stride,
+                                          lhs_m_stride,
+                                          rhs,
+                                          rhs_n_stride,
+                                          args.k,
+                                          cols,
+                                          output + row * output_m_stride,
+                                          output_m_stride);
     }
 }
 
@@ -612,12 +623,12 @@ AM_NOINLINE void RunBlockedWithUnpackedTailsAvx2(const GemmArgs& args, int64_t m
 }
 
 void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexcept {
-    if (plan.strategy == F32Avx2Strategy::kUnpacked) {
-        if (plan.n_blocking == F32UnpackedNBlocking::kFullN) {
-            RunKContiguousUnpackedDriverAvx2(args, 0, args.m, 0, args.n);
-            return;
-        }
+    if (plan.strategy == F32Avx2Strategy::kUnpackedFullN) {
+        RunKContiguousUnpackedDriverAvx2(args, 0, args.m, 0, args.n);
+        return;
+    }
 
+    if (plan.strategy == F32Avx2Strategy::kUnpackedNBlock16) {
         int64_t col = 0;
         while (col < args.n) {
             const int64_t col_end = col + std::min(kF32Avx2NBlock, args.n - col);

@@ -379,9 +379,8 @@ INSTANTIATE_TEST_SUITE_P(
         testing::Values(
                 SmallMShape{9, 33, 17},
                 SmallMShape{13, 2049, 1025},
-                // Wide-projection odd-row threshold: K=2048 and N=1024 enable
-                // folding the odd row into the blocked driver; either value
-                // one below keeps the even M prefix plus the unpacked M tail.
+                // Odd M folds the final row into the blocked driver for all
+                // K/N; these boundary shapes still exercise the N tail paths.
                 SmallMShape{11, 2048, 1024},
                 SmallMShape{11, 2047, 1024},
                 SmallMShape{11, 2048, 1023},
@@ -729,61 +728,50 @@ TEST(CPUKernelGemmAvx2Policy, RejectsZeroDimensionsAndNonUnitStrides) {
 TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedFullNForNarrowColumns) {
     using cpu::detail::F32Avx2Strategy;
     using cpu::detail::F32RhsContiguity;
-    using cpu::detail::F32UnpackedNBlocking;
     const cpu::detail::GemmArgs args = MakePlanArgs(9, 15, 128, 1, 1);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan plan = cpu::detail::PlanF32KContiguousAvx2(args);
-    EXPECT_EQ(plan.strategy, F32Avx2Strategy::kUnpacked);
+    EXPECT_EQ(plan.strategy, F32Avx2Strategy::kUnpackedFullN);
     EXPECT_EQ(plan.m_full, 9);
     EXPECT_EQ(plan.n_full, 15);
-    EXPECT_EQ(plan.n_blocking, F32UnpackedNBlocking::kFullN);
 }
 
 TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedNBlockedForSmallM) {
     using cpu::detail::F32Avx2Strategy;
-    using cpu::detail::F32UnpackedNBlocking;
     const cpu::detail::F32Avx2Plan boundary =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(3, 17, 128, 1, 1));
-    EXPECT_EQ(boundary.strategy, F32Avx2Strategy::kUnpacked);
-    EXPECT_EQ(boundary.n_blocking, F32UnpackedNBlocking::kBlock16);
+    EXPECT_EQ(boundary.strategy, F32Avx2Strategy::kUnpackedNBlock16);
     const cpu::detail::F32Avx2Plan upper =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(9, 17, 128, 1, 1));
-    EXPECT_EQ(upper.strategy, F32Avx2Strategy::kUnpacked);
-    EXPECT_EQ(upper.n_blocking, F32UnpackedNBlocking::kBlock16);
+    EXPECT_EQ(upper.strategy, F32Avx2Strategy::kUnpackedNBlock16);
 }
 
 TEST(CPUKernelGemmAvx2Policy, SelectsNineRowStrategyAtColumnTileBoundary) {
     using cpu::detail::F32Avx2Strategy;
     using cpu::detail::F32RhsContiguity;
-    using cpu::detail::F32UnpackedNBlocking;
     const cpu::detail::GemmArgs tile_args = MakePlanArgs(9, 16, 128, 1, 128);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(tile_args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan tile = cpu::detail::PlanF32KContiguousAvx2(tile_args);
     EXPECT_EQ(tile.strategy, F32Avx2Strategy::kPackedPanelTile6x16);
-    EXPECT_EQ(tile.m_full, 8);
+    EXPECT_EQ(tile.m_full, 9);
     EXPECT_EQ(tile.n_full, 16);
-    EXPECT_EQ(tile.n_blocking, F32UnpackedNBlocking::kFullN);
 
     const cpu::detail::GemmArgs above_args = MakePlanArgs(9, 17, 128, 1, 128);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(above_args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan above = cpu::detail::PlanF32KContiguousAvx2(above_args);
-    EXPECT_EQ(above.strategy, F32Avx2Strategy::kUnpacked);
+    EXPECT_EQ(above.strategy, F32Avx2Strategy::kUnpackedNBlock16);
     EXPECT_EQ(above.m_full, 9);
     EXPECT_EQ(above.n_full, 17);
-    EXPECT_EQ(above.n_blocking, F32UnpackedNBlocking::kBlock16);
 }
 
 TEST(CPUKernelGemmAvx2Policy, KeepsUnpackedFullNForShortKOrTinyM) {
     using cpu::detail::F32Avx2Strategy;
-    using cpu::detail::F32UnpackedNBlocking;
     const cpu::detail::F32Avx2Plan short_k =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(8, 17, 127, 1, 1));
-    EXPECT_EQ(short_k.strategy, F32Avx2Strategy::kUnpacked);
-    EXPECT_EQ(short_k.n_blocking, F32UnpackedNBlocking::kFullN);
+    EXPECT_EQ(short_k.strategy, F32Avx2Strategy::kUnpackedFullN);
     const cpu::detail::F32Avx2Plan tiny_m =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(2, 17, 128, 1, 1));
-    EXPECT_EQ(tiny_m.strategy, F32Avx2Strategy::kUnpacked);
-    EXPECT_EQ(tiny_m.n_blocking, F32UnpackedNBlocking::kFullN);
+    EXPECT_EQ(tiny_m.strategy, F32Avx2Strategy::kUnpackedFullN);
 }
 
 TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
@@ -796,19 +784,19 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
 
     const cpu::detail::F32Avx2Plan odd =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 64, 1024, 1, 1));
-    EXPECT_EQ(odd.m_full, 10);
+    EXPECT_EQ(odd.m_full, 11);
 }
 
 TEST(CPUKernelGemmAvx2Policy, AlignsBlockedRectangleToColumnTiles) {
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1025, 2047, 1, 1));
-    EXPECT_EQ(plan.m_full, 10);
+    EXPECT_EQ(plan.m_full, 11);
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmAvx2Policy, IncludesOddRowOnWideProjections) {
+TEST(CPUKernelGemmAvx2Policy, IncludesOddRowInPackedPlanForAllShapes) {
     const cpu::detail::F32Avx2Plan plan =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1024, 2048, 1, 1));
+            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
     EXPECT_EQ(plan.m_full, 11);
     EXPECT_EQ(plan.n_full, 1024);
 }

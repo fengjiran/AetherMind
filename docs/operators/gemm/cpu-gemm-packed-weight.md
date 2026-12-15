@@ -69,7 +69,7 @@ k_panels = ceil(K / kc), n_blocks = ceil(N / nr)   （K/N 取自 logical_shape�
 
 ### 3.2 物理布局（v1, AVX2）
 
-与现有 `PackGemmBPanelAvx2` / `AccumulateF32Tile6x16Avx2` **块内字节布局**逐字节一致；块间遍历顺序不同——运行时 blocked 路径是 `(kb, mb, nb)`（B 每 `mb` 块重打包），artifact 是 `(k_panels, n_blocks)` 顺序流。仅把打包时机从运行时移到准备期：
+与现有 `PackGemmBPanelAvx2` / `AccumulateF32TileNx16Avx2<6>` **块内字节布局**逐字节一致；块间遍历顺序不同——运行时 blocked 路径是 `(kb, mb, nb)`（B 每 `mb` 块重打包），artifact 是 `(k_panels, n_blocks)` 顺序流。仅把打包时机从运行时移到准备期：
 
 ```text
 B 逻辑 [N, K]（权重 [out, in]）
@@ -87,7 +87,7 @@ B 逻辑 [N, K]（权重 [out, in]）
 pad-0 满 tile **不等于**"kernel 永不做 tail 分支"。三类 tail 分别立约：
 
 - **K 尾（A 侧读）**：K 循环按 binding 期计算的 `kc_len = min(kc, K - pk*kc)` clamp——每面板一次常量、非 per-element 分支。不得读满 kc 而越过该面板的 K 边界（末面板满宽读取会越出该行 `lhs` 尾部，末行会越出 tensor）。
-- **N 尾（输出列）**：`AccumulateF32Tile6x16Avx2` 无条件写 16 列，`output_m_stride == n` 时写满会污染下一行（末行越界写出）。处理三选一（driver 内部实现选择）：masked/partial column store 写末块；NR<16 列变体（窄块）；N 尾交由 compatible packed driver（见 §3.6）。
+- **N 尾（输出列）**：`AccumulateF32TileNx16Avx2<6>` 无条件写 16 列，`output_m_stride == n` 时写满会污染下一行（末行越界写出）。处理三选一（driver 内部实现选择）：masked/partial column store 写末块；NR<16 列变体（窄块）；N 尾交由 compatible packed driver（见 §3.6）。
 - **M 尾（输出行）**：`m % 2 != 0` 的底部行不能用满 6/4/2 行 microkernel，复用 §3.4 scan driver 的 MR∈{1..8} 广播变体（MR=余数行数）或交 compatible driver。
 
 今天 blocked 路径的 M/N 尾复用不打包直连小 M 微核（3×4/2×4/1×4）消费 plain B（`args.rhs + n_full*rhs_n_stride`），packed-only artifact 下该回退路径不存在——**这是 packed-B 相对 plain 路径的合同收窄，必须在 §3.6 逐条列出**，不能依赖"顺手复用"。
@@ -101,7 +101,7 @@ pad-0 满 tile **不等于**"kernel 永不做 tail 分支"。三类 tail 分别�
 | Driver | 形状 | 行为 |
 |---|---|---|
 | `RunGemmA32B32PackedBScan` | M 小（decode/skinny） | Nx16 tile 的 MR∈{1..8} 广播变体：每个 `kk` 取该行 A 标量广播、加载 16 宽连续 B 向量、FMA 进 16 个累加器（沿 N 向量化、**无水平归约**）；M=1 即 MR=1。不做"沿 K 向量化 + 归纳"形态——bpanel 下同列相邻 K 元素间隔 `nr*4=64B`，K 向量化会丢掉 B 读顺序化的全部收益 |
-| `RunGemmA32B32PackedBBlocked` | M 大（prefill） | 现有 `RunBlockedTile6DriverAvx2` 去掉 `PackGemmBPanelAvx2`，按 `(k_panels, n_blocks)` 直接消费；M 块内按 6/4/2 行分解 |
+| `RunGemmA32B32PackedBBlocked` | M 大（prefill） | 现有 `RunPackedPanelDriverAvx2` 去掉 `PackGemmBPanelAvx2`，按 `(k_panels, n_blocks)` 直接消费；M 块内按 6/4/2 行分解 |
 | `RunGemmA32B32PackedBReference` | 兼容 fallback / 测试对照 | 标量消费 packed 布局；与 double oracle 对比时按 layout 常量 unpad 视角求和 |
 
 数值合同：packed 布局只是数据搬移 + 零填充，乘加次序与累加路数不变。验收容差沿用现有测试口径：绝对误差 `2.0e-4 + 2.0e-5*sqrt(k)` **或**相对误差 `2.0e-4`（见 `tests/unit/backend/cpu/kernels/test_cpu_gemm_avx2.cpp`）。pad 只在末面板尾部追加 `+0.0` 项，累加次序不变，结果与未 pad 逐 bit 相同——唯一例外是 `-0.0 + 0.0 → +0.0` 的符号位变化（写 bit-exact 断言时注意）。
@@ -175,7 +175,7 @@ Load HF → BuildLlamaDense → Lower            Execute (zero alloc):
    | 1280 | 3 | +20% | 3×512/1280（小模型宽） |
    | 768 | 2 | +33% | 2×512/768（GQA 的 k/v 常见量级） |
 
-   备选：kc=256 使 4096/11008/14336 全整除（11008=43×256），K=768 放大降为 0，块降至 16KB、A 面板 buffer 降至 48KB。但 kc 减半 → k_panels 翻倍 → 输出 C 的 read-modify-write 趟数与 microkernel 调用次数翻倍（`AccumulateF32Tile6x16Avx2` 每面板都 load-add-store 输出，见 `gemm_avx2_internal.h`）；A 打包总量不变（恒 M×K×4）。大 M 下这是二阶成本，方向与 pad 收益相反——kc 定值归 M3 消费侧 benchmark。kc 是 layout 常量，无论取哪个值都编入 layout 名。
+   备选：kc=256 使 4096/11008/14336 全整除（11008=43×256），K=768 放大降为 0，块降至 16KB、A 面板 buffer 降至 48KB。但 kc 减半 → k_panels 翻倍 → 输出 C 的 read-modify-write 趟数与 microkernel 调用次数翻倍（`AccumulateF32TileNx16Avx2<6>` 每面板都 load-add-store 输出，见 `gemm_avx2_internal.h`）；A 打包总量不变（恒 M×K×4）。大 M 下这是二阶成本，方向与 pad 收益相反——kc 定值归 M3 消费侧 benchmark。kc 是 layout 常量，无论取哪个值都编入 layout 名。
 
 2. **独立 `PackedGemmF32Args` vs 扩展 `GemmArgs`** → 独立结构。plain 合同是 byte 指针 + 元素步长，具体 entry 确定精度；packed 需要 exact 布局与切片描述。`PackedGemmF32Args` 保留 F32 布局身份，`packed_b` 借用 byte storage，由 F32 driver 解释，不把 packed bytes 当作 plain RHS。
 

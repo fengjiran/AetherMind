@@ -233,14 +233,14 @@ classDiagram
     class RunGemmA32B32PackedB
     class PackGemmBPanelAvx2
     class ComputeF32UnpackedTile3x4Avx2
-    class RunBlockedTile6DriverAvx2
+    class RunPackedPanelDriverAvx2
 
     RunGemmA32B32Reference --> GemmArgs : "消费"
     RunGemmA32B32Scalar --> GemmArgs : "消费"
     RunGemmA32B32RhsKContiguousAvx2 --> GemmArgs : "消费"
     RunGemmA32B32RhsNContiguousAvx2 --> GemmArgs : "消费"
     RunGemmA32B32PackedB --> PackedGemmF32Args : "消费"
-    RunBlockedTile6DriverAvx2 --> GemmArgs : "消费"
+    RunPackedPanelDriverAvx2 --> GemmArgs : "消费"
     PackGemmBPanelAvx2 --> GemmArgs : "生成 B panel"
     ComputeF32UnpackedTile3x4Avx2 --> GemmArgs : "小 M 直连路径"
 ```

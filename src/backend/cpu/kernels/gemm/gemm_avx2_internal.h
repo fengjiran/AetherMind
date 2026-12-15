@@ -132,12 +132,15 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
 // explicit named scalars per row count so GCC keeps them in YMM instead of
 // materializing an indexed array on the stack.
 template<int Rows>
-void AccumulateF32TileNx16Avx2(const float* buf_a, const float* buf_b,
-                               int64_t kc_len, int64_t output_m_stride,
-                               float* out_row0, int64_t a_row_stride,
+void AccumulateF32TileNx16Avx2(const float* buf_a,
+                               const float* buf_b,
+                               int64_t kc_len,
+                               int64_t output_m_stride,
+                               float* out_row0,
+                               int64_t lhs_row_stride,
                                bool accumulate = true) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
-    const auto run_k_steps = [&](auto&& apply) noexcept {
+    auto run_k_steps = [&](auto&& apply) noexcept {
         int64_t kk = 0;
         for (; kk + 4 <= kc_len; kk += 4) {
             for (int s = 0; s < 4; ++s) {
@@ -155,7 +158,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a, const float* buf_b,
         }
     };
 
-    const auto store_row = [&](float* out, __m256 s0, __m256 s1) noexcept {
+    auto store_row = [&](float* out, __m256 s0, __m256 s1) noexcept {
         if (accumulate) {
             s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);
             s1 = _mm256_add_ps(_mm256_loadu_ps(out + 8), s1);
@@ -166,11 +169,11 @@ void AccumulateF32TileNx16Avx2(const float* buf_a, const float* buf_b,
 
     if constexpr (Rows == 6) {
         const float* const r0 = buf_a;
-        const float* const r1 = r0 + a_row_stride;
-        const float* const r2 = r1 + a_row_stride;
-        const float* const r3 = r2 + a_row_stride;
-        const float* const r4 = r3 + a_row_stride;
-        const float* const r5 = r4 + a_row_stride;
+        const float* const r1 = r0 + lhs_row_stride;
+        const float* const r2 = r1 + lhs_row_stride;
+        const float* const r3 = r2 + lhs_row_stride;
+        const float* const r4 = r3 + lhs_row_stride;
+        const float* const r5 = r4 + lhs_row_stride;
         __m256 s00 = _mm256_setzero_ps();
         __m256 s01 = _mm256_setzero_ps();
         __m256 s10 = _mm256_setzero_ps();
@@ -217,9 +220,9 @@ void AccumulateF32TileNx16Avx2(const float* buf_a, const float* buf_b,
         store_row(out, s50, s51);
     } else if constexpr (Rows == 4) {
         const float* const r0 = buf_a;
-        const float* const r1 = r0 + a_row_stride;
-        const float* const r2 = r1 + a_row_stride;
-        const float* const r3 = r2 + a_row_stride;
+        const float* const r1 = r0 + lhs_row_stride;
+        const float* const r2 = r1 + lhs_row_stride;
+        const float* const r3 = r2 + lhs_row_stride;
         __m256 s00 = _mm256_setzero_ps();
         __m256 s01 = _mm256_setzero_ps();
         __m256 s10 = _mm256_setzero_ps();
@@ -252,7 +255,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a, const float* buf_b,
         store_row(out, s30, s31);
     } else if constexpr (Rows == 2) {
         const float* const r0 = buf_a;
-        const float* const r1 = r0 + a_row_stride;
+        const float* const r1 = r0 + lhs_row_stride;
         __m256 s00 = _mm256_setzero_ps();
         __m256 s01 = _mm256_setzero_ps();
         __m256 s10 = _mm256_setzero_ps();

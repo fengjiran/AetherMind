@@ -44,7 +44,7 @@ static_assert(kF32Avx2NBlock == kGemmAvx2NR);
 // K panel overwrites the output; later panels add their partial sums.
 AM_NOINLINE void AccumulateF32Tile6x16Avx2(const float* lhs,
                                            const float* panel,
-                                           int64_t depth,
+                                           int64_t kc_len,
                                            int64_t output_m_stride,
                                            float* output,
                                            int64_t lhs_m_stride,
@@ -69,7 +69,7 @@ AM_NOINLINE void AccumulateF32Tile6x16Avx2(const float* lhs,
     __m256 s50 = _mm256_setzero_ps();
     __m256 s51 = _mm256_setzero_ps();
 
-    for (int64_t k = 0; k < depth; ++k) {
+    for (int64_t k = 0; k < kc_len; ++k) {
         const __m256 b0 = _mm256_load_ps(panel + k * kGemmAvx2NR);
         const __m256 b1 = _mm256_load_ps(panel + k * kGemmAvx2NR + 8);
         const __m256 a0 = _mm256_broadcast_ss(r0 + k);

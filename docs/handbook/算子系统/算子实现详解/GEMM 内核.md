@@ -678,7 +678,7 @@ AVX-512：
 |---|---|---|---|---|---|---|
 | 1 | 6×16 微内核（F32 direct K1 / 共享 K4） | F32 6 行逐 K 推进；B16/A16/packed-B 及 F32 4/2/1 尾共享 K4 | F32 Prefill；B16/A16 blocked | F32 长 Prefill prepared Linear M=128/4096/4096 47.702→41.613 ms；B16/A16 以正确性门禁为主 | 12 acc + 2 B + 1 A = 15 YMM；K1 与 K4 是两套实现，性能不可互推 | 生产 |
 | 2 | 4×16 / 2×16 变体 + 6/4/2 贪心 | 同一 panel 流覆盖偶数行 | M 尾、M=16/48/64/128 | M=16 1.01×、M=64 1.04×，8 个 Prefill 形状 ≥1.00× | 多两个模板实例，代码体积增加；仅尾部受益 | 生产 |
-| 3 | `m_full` 取偶 + N/M 尾直连微核（宽形状奇数尾行并入） | 默认偶数行/整 16 列进入 6×16；`K>=2048,N>=1024` 时 `m_full=m` | 任意 M/N | 消除越界写；宽投影避免重新读完整 RHS | N 尾最多 15 列走直连微核 | 生产 |
+| 3 | 奇数尾行并入 blocked + N 尾直连微核 | 偶数行/整 16 列进入 6×16；奇数 M 的 `m_full=m`，最后一行用 1×16 core；N 尾最多 15 列走直连微核 | 任意 M/N | 消除越界写；避免为最后一行重新读完整 RHS | 所有奇数 M 都经过 1×16 core | 生产 |
 | 4 | direct-A blocked | A 不打包，`broadcast_ss` 直接读行；F32 6 行使用 direct K1 | F32 Prefill | 省一次 A 打包遍历；不需要 A panel（对比 DupA 的 384 KiB） | 每个 K 每行一条 broadcast，占用 shuffle 端口；A 行按 N 块重复读 | 生产 |
 | 5 | B panel k-major 打包 | 8×8 寄存器转置，`[kc][16]` 连续 N lane | 所有 blocked | B 加载变成两条连续 32B load | 每个 `(kb,nb)` 一次完整 B 遍历；32 KiB 栈 | 生产 |
 | 6 | 8 行一组打包 | 限制同时活跃的源 cache line | 2 的幂 row stride | 降低同一 L1 set 冲突 | 组内仍有 8 行流式读取；组间不能复用 | 生产 |
@@ -701,7 +701,7 @@ AVX-512：
 | 23 | 旧小 M 路径 K-panel 分块 | 在小 M 直连路径内切 K 面板 | `M<=8` | 无稳定收益 | 面板级归约/累加器重建成本大于缓存收益 | 已移除 |
 | 24 | B-panel 全局 promotion | 用 packed-B 替代 identity | 全模型 | Prefill 局部收益 | Decode 回退与准备成本未通过门禁 | 拒绝 |
 | 25 | F32 N 连续 direct AVX2 | RHS `[K,N]` 行主序，16 列 × 4/2/1 行，KC=128 | `M>=4,K>=128,N>=64`；Linear weight N 连续 | prepared Linear N 连续 64/4096/4096 88.646→46.441 ms（仅观察）；M=8/512/512 0.10672→0.04369 ms | 仅 N 连续；N 尾 scalar；每 K panel 读改写 C | 生产 |
-| 26 | 宽投影奇数尾行并入 blocked | `K>=2048,N>=1024` 时 odd row 用 1×16 core | 长 Prefill 奇数 M | prepared Linear M=13/4096/4096 11.425→9.100 ms 等方向性结果 | 窄形状仍走 M 尾 1×4 直连余数 kernel；部分结果混合 | 生产 |
+| 26 | 奇数尾行并入 blocked | 所有奇数 M 的 `m_full=m`，最后一行用 1×16 core；已删除 `K/N` 阈值 | 任意奇数 M（`M>=10` 进入 packed） | 奇数 M 基准：11×4096×4096 快 10%–15%，11×1024×4096 快约 11%；仅 K/N 均 ≤512 的小形状 no-fold 略快 4%–6%（绝对差数微秒） | 小形状不再单独分支 | 生产 |
 
 表内 F32 的 11-26 数字来自 prepared Linear 对照，不是 direct microbench；11-24 的旧 M sweep 数字只作历史基线。
 
@@ -1070,7 +1070,7 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 - packed-B blocked 边界：M=9/15/17/47/48/49/63/65，`weight_n_offset=16`。
 - packed-B reference 入口：`CpuGemmPackedB.ReferenceEntryMatchesUnpackedReference` 直接对比未打包 reference（M=9、N=16、K=513，`weight_n_offset=16`）。
 - scalar：NC/KC 边界、guard、NaN 原输出、跨 panel 抵消、稳态零 malloc。
-- F32 16 列复用/N 连续/宽奇数尾行：由 `test_cpu_gemm_avx2.cpp` 与 `test_cpu_linear_kernel.cpp` 覆盖；包含带 padding 的奇数尾行/尾列、NaN 覆盖、空输出和 scalar 回退。
+- F32 16 列复用/N 连续/奇数尾行：由 `test_cpu_gemm_avx2.cpp` 与 `test_cpu_linear_kernel.cpp` 覆盖；包含带 padding 的奇数尾行/尾列、NaN 覆盖、空输出和 scalar 回退。
 
 ASan+UBSan 本轮聚焦 packed-B、Tile6 与 A16 blocked 路径，未覆盖 `CPUKernelGemmScalar.NContiguousBlockedSteadyStateDoesNotAllocate`：ASan 的 allocator interposition 会使“零分配”计数不成立。当前结论基于上述 Release 门禁、Debug 全量可用单测与 ASan 聚焦回归。
 
@@ -1136,7 +1136,7 @@ graph LR
 
 | 优先级 | 方向 | 依据 | 退出条件 |
 |---|---|---|---|
-| P0 | 在 285H 裸机上重测 F32 direct K1、16 列复用、N 连续 direct、宽奇数尾行、B16/A16 follow 与 Linear prepared | 当前数据来自 WSL2，频率漂移和 `taskset` 咨询性绑定使百分比不可跨机复用；11-26 新路径的完整 M sweep 尚未重做 | 交错 A/B 的置信区间稳定；同实现自比不误判；raw artifact 归档 |
+| P0 | 在 285H 裸机上重测 F32 direct K1、16 列复用、N 连续 direct、奇数尾行、B16/A16 follow 与 Linear prepared | 当前数据来自 WSL2，频率漂移和 `taskset` 咨询性绑定使百分比不可跨机复用；11-26 新路径的完整 M sweep 尚未重做 | 交错 A/B 的置信区间稳定；同实现自比不误判；raw artifact 归档 |
 | P1 | KC=256 vs KC=512 对照 | packed layout 常量尚未做过性能选择；KC 减半会翻倍 C 读写 | 至少覆盖 Decode/Prefill、hot/streaming、packing-inclusive |
 | P1 | N 连续 direct 的 KC 与行组合对照 | 当前固定 KC=128、4/2/1 行；阈值来自本机 prepared 证据 | 覆盖 Decode/Prefill、N 尾、与 scalar 回退边界 |
 | P1 | packed-B 重新评估 promotion | CPU-03 的拒绝基于 Decode 回退与准备成本；若 Decode 路径改善可重开 | 全边界比较通过；常驻内存与 break-even 可接受 |
@@ -1188,9 +1188,8 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 | packed-B blocked 最小 M | 9 | `PlanPackedB` |
 | F32 N 连续 KC | 128 | `RunNContiguousDriverAvx2` 的 K panel |
 | F32 N 连续阈值 | `M>=4,K>=128,N>=64` | `CanUseF32NContiguousAvx2` |
-| K 连续 16 列组 | `3<=M<=9,K>=128,N>16` | `PlanF32KContiguousAvx2` 的 `kUnpacked`（`n_blocking=kBlock16`） |
-| K 连续 full-N | `M<=8` 或 `N<16` | `PlanF32KContiguousAvx2` 的 `kUnpacked`（`n_blocking=kFullN`） |
-| 宽奇数尾行阈值 | `M 为奇数,K>=2048,N>=1024` | `PlanF32Avx2` 的 `m_full` |
+| K 连续 16 列组 | `3<=M<=9,K>=128,N>16` | `PlanF32KContiguousAvx2` 的 `kUnpackedNBlock16` |
+| K 连续 full-N | `M<=8` 或 `N<16` | `PlanF32KContiguousAvx2` 的 `kUnpackedFullN` |
 | B16 `kDirectRows` | 252 | direct-A 的行 block 上限 |
 | A16 `kOutputColumns` | 128 | FP32 sums 的 N block |
 | scalar `kScalarKContiguousOutputBlock` | 4 | K-contiguous 列块 |

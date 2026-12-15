@@ -131,7 +131,7 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
 // first K panel; later panels add their partial sums. The accumulators are
 // explicit named scalars per row count so GCC keeps them in YMM instead of
 // materializing an indexed array on the stack.
-template<int Rows>
+template<int Rows, int KUnroll = 4>
 void AccumulateF32TileNx16Avx2(const float* buf_a,
                                const float* buf_b,
                                int64_t kc_len,
@@ -140,10 +140,11 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                                int64_t lhs_row_stride,
                                bool accumulate = true) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
+    static_assert(KUnroll == 1 || KUnroll == 4);
     auto run_k_steps = [&](auto&& apply) noexcept {
         int64_t kk = 0;
-        for (; kk + 4 <= kc_len; kk += 4) {
-            for (int s = 0; s < 4; ++s) {
+        for (; kk + KUnroll <= kc_len; kk += KUnroll) {
+            for (int s = 0; s < KUnroll; ++s) {
                 const int64_t k = kk + s;
                 const __m256 b0 = _mm256_load_ps(buf_b + k * kGemmAvx2NR);
                 const __m256 b1 = _mm256_load_ps(buf_b + k * kGemmAvx2NR + 8);
@@ -158,13 +159,15 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         }
     };
 
-    auto store_row = [&](float* out, __m256 s0, __m256 s1) noexcept {
+    float* out = out_row0;
+    auto store_row = [&](__m256 s0, __m256 s1) noexcept {
         if (accumulate) {
             s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);
             s1 = _mm256_add_ps(_mm256_loadu_ps(out + 8), s1);
         }
         _mm256_storeu_ps(out, s0);
         _mm256_storeu_ps(out + 8, s1);
+        out += output_m_stride;
     };
 
     if constexpr (Rows == 6) {
@@ -206,18 +209,12 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             s50 = _mm256_fmadd_ps(x5, b0, s50);
             s51 = _mm256_fmadd_ps(x5, b1, s51);
         });
-        float* out = out_row0;
-        store_row(out, s00, s01);
-        out += output_m_stride;
-        store_row(out, s10, s11);
-        out += output_m_stride;
-        store_row(out, s20, s21);
-        out += output_m_stride;
-        store_row(out, s30, s31);
-        out += output_m_stride;
-        store_row(out, s40, s41);
-        out += output_m_stride;
-        store_row(out, s50, s51);
+        store_row(s00, s01);
+        store_row(s10, s11);
+        store_row(s20, s21);
+        store_row(s30, s31);
+        store_row(s40, s41);
+        store_row(s50, s51);
     } else if constexpr (Rows == 4) {
         const float* const r0 = buf_a;
         const float* const r1 = r0 + lhs_row_stride;
@@ -245,14 +242,10 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             s30 = _mm256_fmadd_ps(x3, b0, s30);
             s31 = _mm256_fmadd_ps(x3, b1, s31);
         });
-        float* out = out_row0;
-        store_row(out, s00, s01);
-        out += output_m_stride;
-        store_row(out, s10, s11);
-        out += output_m_stride;
-        store_row(out, s20, s21);
-        out += output_m_stride;
-        store_row(out, s30, s31);
+        store_row(s00, s01);
+        store_row(s10, s11);
+        store_row(s20, s21);
+        store_row(s30, s31);
     } else if constexpr (Rows == 2) {
         const float* const r0 = buf_a;
         const float* const r1 = r0 + lhs_row_stride;
@@ -268,10 +261,8 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             s10 = _mm256_fmadd_ps(x1, b0, s10);
             s11 = _mm256_fmadd_ps(x1, b1, s11);
         });
-        float* out = out_row0;
-        store_row(out, s00, s01);
-        out += output_m_stride;
-        store_row(out, s10, s11);
+        store_row(s00, s01);
+        store_row(s10, s11);
     } else {
         const float* const r0 = buf_a;
         __m256 s00 = _mm256_setzero_ps();
@@ -281,7 +272,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             s00 = _mm256_fmadd_ps(x0, b0, s00);
             s01 = _mm256_fmadd_ps(x0, b1, s01);
         });
-        store_row(out_row0, s00, s01);
+        store_row(s00, s01);
     }
 }
 

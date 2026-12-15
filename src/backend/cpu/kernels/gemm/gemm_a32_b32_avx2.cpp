@@ -37,79 +37,6 @@ static_assert(kF32Avx2NBlock == kGemmAvx2NR);
 // ---- L2 primitives --------------------------------------------------------
 // Single-tile intrinsics; callers pass validated typed pointers and strides.
 
-// One K step keeps twelve sums, two B vectors, and one A broadcast live.
-// Keeping this loop separate from the panel driver lets the sums stay in YMM
-// registers across the full panel; the sums are explicitly named scalars
-// because an array made GCC store them to the stack on every K step. The first
-// K panel overwrites the output; later panels add their partial sums.
-AM_NOINLINE void AccumulateF32Tile6x16Avx2(const float* lhs,
-                                           const float* panel,
-                                           int64_t kc_len,
-                                           int64_t output_m_stride,
-                                           float* output,
-                                           int64_t lhs_m_stride,
-                                           bool accumulate) noexcept {
-    const float* const r0 = lhs;
-    const float* const r1 = r0 + lhs_m_stride;
-    const float* const r2 = r1 + lhs_m_stride;
-    const float* const r3 = r2 + lhs_m_stride;
-    const float* const r4 = r3 + lhs_m_stride;
-    const float* const r5 = r4 + lhs_m_stride;
-
-    __m256 s00 = _mm256_setzero_ps();
-    __m256 s01 = _mm256_setzero_ps();
-    __m256 s10 = _mm256_setzero_ps();
-    __m256 s11 = _mm256_setzero_ps();
-    __m256 s20 = _mm256_setzero_ps();
-    __m256 s21 = _mm256_setzero_ps();
-    __m256 s30 = _mm256_setzero_ps();
-    __m256 s31 = _mm256_setzero_ps();
-    __m256 s40 = _mm256_setzero_ps();
-    __m256 s41 = _mm256_setzero_ps();
-    __m256 s50 = _mm256_setzero_ps();
-    __m256 s51 = _mm256_setzero_ps();
-
-    for (int64_t k = 0; k < kc_len; ++k) {
-        const __m256 b0 = _mm256_load_ps(panel + k * kGemmAvx2NR);
-        const __m256 b1 = _mm256_load_ps(panel + k * kGemmAvx2NR + 8);
-        const __m256 a0 = _mm256_broadcast_ss(r0 + k);
-        s00 = _mm256_fmadd_ps(a0, b0, s00);
-        s01 = _mm256_fmadd_ps(a0, b1, s01);
-        const __m256 a1 = _mm256_broadcast_ss(r1 + k);
-        s10 = _mm256_fmadd_ps(a1, b0, s10);
-        s11 = _mm256_fmadd_ps(a1, b1, s11);
-        const __m256 a2 = _mm256_broadcast_ss(r2 + k);
-        s20 = _mm256_fmadd_ps(a2, b0, s20);
-        s21 = _mm256_fmadd_ps(a2, b1, s21);
-        const __m256 a3 = _mm256_broadcast_ss(r3 + k);
-        s30 = _mm256_fmadd_ps(a3, b0, s30);
-        s31 = _mm256_fmadd_ps(a3, b1, s31);
-        const __m256 a4 = _mm256_broadcast_ss(r4 + k);
-        s40 = _mm256_fmadd_ps(a4, b0, s40);
-        s41 = _mm256_fmadd_ps(a4, b1, s41);
-        const __m256 a5 = _mm256_broadcast_ss(r5 + k);
-        s50 = _mm256_fmadd_ps(a5, b0, s50);
-        s51 = _mm256_fmadd_ps(a5, b1, s51);
-    }
-
-    float* out = output;
-    auto store_row = [&](__m256 lo, __m256 hi) noexcept {
-        if (accumulate) {
-            lo = _mm256_add_ps(_mm256_loadu_ps(out), lo);
-            hi = _mm256_add_ps(_mm256_loadu_ps(out + 8), hi);
-        }
-        _mm256_storeu_ps(out, lo);
-        _mm256_storeu_ps(out + 8, hi);
-        out += output_m_stride;
-    };
-    store_row(s00, s01);
-    store_row(s10, s11);
-    store_row(s20, s21);
-    store_row(s30, s31);
-    store_row(s40, s41);
-    store_row(s50, s51);
-}
-
 // Covers 1/2-column N remainders for 1/2/3-row unpacked tiles. Low register
 // pressure lets the compiler keep all accumulators in YMM.
 template<int Rows, int Cols>
@@ -493,13 +420,13 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_fu
             PackGemmBPanelAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
             for (int64_t row = 0; row < m_full;) {
                 if (const int64_t remaining = m_full - row; remaining >= kGemmAvx2MR6) {
-                    AccumulateF32Tile6x16Avx2(lhs + row * lhs_m_stride + kb,
-                                              buf_b,
-                                              kc_len,
-                                              output_m_stride,
-                                              output + row * output_m_stride + nb,
-                                              lhs_m_stride,
-                                              accumulate);
+                    AccumulateF32TileNx16Avx2<6, 1>(lhs + row * lhs_m_stride + kb,
+                                                    buf_b,
+                                                    kc_len,
+                                                    output_m_stride,
+                                                    output + row * output_m_stride + nb,
+                                                    lhs_m_stride,
+                                                    accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
                     AccumulateF32TileNx16Avx2<4>(lhs + row * lhs_m_stride + kb,

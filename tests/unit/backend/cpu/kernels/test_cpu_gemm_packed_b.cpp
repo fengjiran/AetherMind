@@ -2,6 +2,7 @@
 #include "aethermind/backend/cpu/cpu_info.h"
 #include "aethermind/backend/cpu/cpu_packed_weight_layout.h"
 #include "aethermind/backend/kernel_context.h"
+#include "aethermind/base/macros.h"
 #include "backend/cpu/cpu_backend_internal.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "test_utils/test_allocator.h"
@@ -359,22 +360,71 @@ INSTANTIATE_TEST_SUITE_P(
                 PackedBlockedShape{65, 17, 513}),
         PackedBlockedShapeName);
 
+StatusOr<const KernelDef*> FindRegisteredLinearBpanelCandidate() {
+    KernelRegistry& global = KernelRegistry::Global();
+    AM_RETURN_IF_ERROR(global.Freeze());
+    AM_ASSIGN_OR_RETURN(const auto registered, global.FindByOpType(OpType::kLinear));
+    const auto candidate = std::find_if(
+            registered.begin(), registered.end(), [](const KernelDef* descriptor) {
+                return descriptor->name == "cpu::linear_f32_w32_packed_bpanel_candidate";
+            });
+    if (candidate == registered.end()) {
+        return Status::NotFound("Packed-B Linear candidate descriptor is not registered");
+    }
+    return *candidate;
+}
+
+TEST(CpuGemmPackedB, RegisteredLinearCandidateAcceptsZeroRows) {
+    if (!CanExecutePackedAvx2()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    const auto candidate = FindRegisteredLinearBpanelCandidate();
+    ASSERT_TRUE(candidate.ok()) << candidate.status().ToString();
+
+    constexpr int64_t k = cpu::kCpuBPanelF32Kc512Nr16KC;
+    constexpr int64_t n = cpu::kCpuBPanelF32Kc512Nr16NR;
+    constexpr size_t alignment = cpu::kCpuBPanelF32Kc512Nr16Alignment;
+    alignas(alignment) static constexpr std::array<float, k * n> panel{};
+    const int64_t weight_shape[] = {n, k};
+    const int64_t input_shape[] = {0, k};
+    const int64_t output_shape[] = {0, n};
+    const int64_t input_strides[] = {k, 1};
+    const int64_t output_strides[] = {n, 1};
+    const auto dtype = DataType::Float32();
+    const std::array inputs{TensorView(nullptr, dtype, input_shape, input_strides)};
+    const std::array outputs{MutableTensorView(nullptr, dtype, output_shape, output_strides)};
+    const KernelParamsBuildContext binding{
+            .inputs = inputs,
+            .outputs = outputs,
+            .packed_weight = PackedWeightView{
+                    .data = panel.data(),
+                    .nbytes = sizeof(panel),
+                    .logical_dtype = dtype,
+                    .logical_shape = weight_shape,
+                    .recipe_layout = cpu::kCpuBPanelF32Kc512Nr16Layout,
+                    .recipe_alignment = alignment,
+                    .alignment = alignment,
+            },
+    };
+
+    alignas(std::max_align_t) std::array<std::byte, kMaxKernelParamsSize> params{};
+    const Status bound = (*candidate)->params_builder(binding, params.data());
+    ASSERT_TRUE(bound.ok()) << bound.ToString();
+    const Status executed = (*candidate)->kernel_func(KernelContext{
+            .device_type = DeviceType::kCPU,
+            .kernel_params = params.data(),
+    });
+    EXPECT_TRUE(executed.ok()) << executed.ToString();
+}
+
 TEST(CpuGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
     if (!CanExecutePackedAvx2()) {
         GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
     }
     const auto capabilities = cpu::DetectCpuCapabilities();
     ASSERT_TRUE(capabilities.ok()) << capabilities.status().ToString();
-
-    KernelRegistry& global = KernelRegistry::Global();
-    ASSERT_TRUE(global.Freeze().ok());
-    const auto registered = global.FindByOpType(OpType::kLinear);
-    ASSERT_TRUE(registered.ok()) << registered.status().ToString();
-    const auto candidate = std::find_if(
-            registered->begin(), registered->end(), [](const KernelDef* descriptor) {
-                return descriptor->name == "cpu::linear_f32_w32_packed_bpanel_candidate";
-            });
-    ASSERT_NE(candidate, registered->end());
+    const auto candidate = FindRegisteredLinearBpanelCandidate();
+    ASSERT_TRUE(candidate.ok()) << candidate.status().ToString();
 
     KernelRegistry isolated_registry;
     ASSERT_TRUE(isolated_registry.Register(**candidate).ok());

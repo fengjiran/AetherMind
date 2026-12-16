@@ -849,6 +849,8 @@ Status BuildLinearF32BpanelArgs(const KernelParamsBuildContext& context,
                                 void* params_buffer) noexcept {
     AM_ASSIGN_OR_RETURN(const LinearA32W32KernelArgs base,
                         BuildLinearF32PackedBase(context, true));
+    // The GEMM entry validates the artifact even when there is no output.
+    const PackedWeightView& packed = *context.packed_weight;
     const int64_t n_blocks = base.out_features /
                                      kCpuBPanelF32Kc512Nr16NR +
                              (base.out_features % kCpuBPanelF32Kc512Nr16NR != 0);
@@ -871,8 +873,8 @@ Status BuildLinearF32BpanelArgs(const KernelParamsBuildContext& context,
     };
     const PackedGemmF32Args args{
             .gemm = gemm,
-            .packed_b = reinterpret_cast<const std::byte*>(base.weight),
-            .packed_nbytes = context.packed_weight->nbytes,
+            .packed_b = static_cast<const std::byte*>(packed.data),
+            .packed_nbytes = packed.nbytes,
             .logical_n = base.out_features,
             .logical_k = base.in_features,
             .weight_n_offset = 0,

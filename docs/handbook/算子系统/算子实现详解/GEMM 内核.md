@@ -1053,7 +1053,7 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 | `--gtest_filter='*PackedB*'` | 21/21 |
 | ASan+UBSan `*CPUKernelGemmPackedB*:*CPUKernelGemmAvx2Blocked*:*LinearA16Kernel*` | 52/52 |
 | Debug 全量可用单测（排除环境/资产门禁） | 5211/5211 |
-| `tools/check_docs_links.py` | 158 文件，0 broken links |
+| `tools/check_docs_links.py` | 164 文件，0 broken links |
 
 覆盖重点：
 

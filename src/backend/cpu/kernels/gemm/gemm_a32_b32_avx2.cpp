@@ -400,8 +400,7 @@ void AccumulateF32NContiguousTileAvx2(const float* lhs, const float* rhs, float*
 // N-block outer keeps each 16-column B group streaming and the Mx16 C slice
 // cache resident across K panels. Candidates can add pack variants without
 // changing this driver.
-void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_full) noexcept {
-    AM_DCHECK(m_full >= 0 && m_full <= args.m);
+void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
     const auto* const lhs = reinterpret_cast<const float*>(args.a);
     auto* const output = reinterpret_cast<float*>(args.c);
@@ -418,24 +417,26 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t m_full, int64_t n_fu
             const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
             PackGemmBPanelAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
-            for (int64_t row = 0; row < m_full;) {
-                if (const int64_t remaining = m_full - row; remaining >= kGemmAvx2MR6) {
-                    AccumulateF32TileNx16Avx2<6, 1>(lhs + row * lhs_m_stride + kb,
-                                                    buf_b,
-                                                    kc_len,
-                                                    output_m_stride,
-                                                    output + row * output_m_stride + nb,
-                                                    lhs_m_stride,
-                                                    accumulate);
+            for (int64_t row = 0; row < args.m;) {
+                if (const int64_t remaining = args.m - row; remaining >= kGemmAvx2MR6) {
+                    AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 1>(
+                            lhs + row * lhs_m_stride + kb,
+                            buf_b,
+                            kc_len,
+                            output_m_stride,
+                            output + row * output_m_stride + nb,
+                            lhs_m_stride,
+                            accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
-                    AccumulateF32TileNx16Avx2<4>(lhs + row * lhs_m_stride + kb,
-                                                 buf_b,
-                                                 kc_len,
-                                                 output_m_stride,
-                                                 output + row * output_m_stride + nb,
-                                                 lhs_m_stride,
-                                                 accumulate);
+                    AccumulateF32TileNx16Avx2<4>(
+                            lhs + row * lhs_m_stride + kb,
+                            buf_b,
+                            kc_len,
+                            output_m_stride,
+                            output + row * output_m_stride + nb,
+                            lhs_m_stride,
+                            accumulate);
                     row += 4;
                 } else if (remaining >= 2) {
                     AccumulateF32TileNx16Avx2<2>(
@@ -556,26 +557,19 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 
 // ---- L4 orchestration -----------------------------------------------------
 
-// Runs the blocked core over the aligned m_full x n_full rectangle, then
-// overwrites the N and M tails with the unpacked driver. The core must
-// write every element of the rectangle itself: its first K panel overwrites
-// the output and later panels accumulate into it. Keep it out of line to limit
-// code size in the dispatcher.
+// Runs the blocked core over the full M and aligned n_full rectangle, then
+// overwrites the N tail with the unpacked driver. The core must write every
+// element of the rectangle itself: its first K panel overwrites the output and
+// later panels accumulate into it. Keep it out of line to limit code size in
+// the dispatcher.
 AM_NOINLINE void RunPackedPanelWithUnpackedTailsAvx2(const GemmArgs& args,
-                                                     int64_t m_full,
                                                      int64_t n_full) noexcept {
-    AM_DCHECK(m_full >= 0 && m_full <= args.m);
     AM_DCHECK(n_full >= 0 && n_full <= args.n);
 
-    RunPackedPanelDriverAvx2(args, m_full, n_full);
+    RunPackedPanelDriverAvx2(args, n_full);
     if (n_full < args.n) {
         RunKContiguousUnpackedDriverAvx2(
-                args, 0, m_full, n_full, args.n);
-    }
-
-    if (m_full < args.m) {
-        RunKContiguousUnpackedDriverAvx2(
-                args, m_full, args.m, 0, args.n);
+                args, 0, args.m, n_full, args.n);
     }
 }
 
@@ -596,7 +590,7 @@ void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexc
     }
 
     AM_DCHECK(plan.strategy == F32Avx2Strategy::kPackedPanel);
-    RunPackedPanelWithUnpackedTailsAvx2(args, plan.m_full, plan.n_full);
+    RunPackedPanelWithUnpackedTailsAvx2(args, plan.n_full);
 }
 
 void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {

@@ -37,9 +37,6 @@ enum class F32RhsContiguity {
 /// @brief Compute strategy for the selected RHS contiguity, named as
 ///        <micro-kernel><outer blocking>.
 enum class F32Avx2Strategy {
-    /// No inner strategy: a default-constructed (unsupported) plan, or the
-    /// N-contiguous RHS whose single driver needs no further dispatch.
-    kNone,
     /// Unpacked 3x4 micro-kernel with 2/1-row remainder kernels over full N;
     /// each RHS row is walked once per tile.
     kUnpackedFullN,
@@ -51,14 +48,13 @@ enum class F32Avx2Strategy {
     kPackedPanel
 };
 
-/// @brief Pure K-contiguous strategy decision and its covered rectangle.
+/// @brief Pure K-contiguous strategy decision and its covered N extent.
 ///
-/// `m_full`/`n_full` describe the rectangle covered by the selected driver;
-/// the caller owns the remaining N and M tails.
+/// The selected driver covers all M rows; `n_full` is the N extent covered by
+/// the packed-panel core, with the caller owning the remaining N tail.
 struct F32Avx2Plan {
-    F32Avx2Strategy strategy = F32Avx2Strategy::kNone;
-    int64_t m_full = 0;
-    int64_t n_full = 0;
+    F32Avx2Strategy strategy;
+    int64_t n_full;
 };
 
 /// @brief Selects the ordered K-contiguous strategy for pre-validated args.
@@ -68,20 +64,17 @@ constexpr F32Avx2Plan PlanF32KContiguousAvx2(const GemmArgs& args) noexcept {
     if (args.m >= kUnpackedNBlockedMinM && args.m <= kUnpackedNBlockedMaxM &&
         args.k >= kUnpackedNBlockedMinK && args.n > kF32Avx2NBlock) {
         return {.strategy = F32Avx2Strategy::kUnpackedNBlock16,
-                .m_full = args.m,
                 .n_full = args.n};
     }
 
     if (args.n < kF32Avx2NBlock || args.m <= kUnpackedFullNMaxM) {
         return {.strategy = F32Avx2Strategy::kUnpackedFullN,
-                .m_full = args.m,
                 .n_full = args.n};
     }
 
     // The blocked driver folds an odd final M row through its 1x16 core in the
     // same B-panel pass, avoiding a second raw-RHS traversal for the tail row.
     return {.strategy = F32Avx2Strategy::kPackedPanel,
-            .m_full = args.m,
             .n_full = args.n - args.n % kF32Avx2NBlock};
 }
 

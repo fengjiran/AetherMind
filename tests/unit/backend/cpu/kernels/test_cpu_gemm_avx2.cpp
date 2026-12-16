@@ -732,7 +732,6 @@ TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedFullNForNarrowColumns) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan plan = cpu::detail::PlanF32KContiguousAvx2(args);
     EXPECT_EQ(plan.strategy, F32Avx2Strategy::kUnpackedFullN);
-    EXPECT_EQ(plan.m_full, 9);
     EXPECT_EQ(plan.n_full, 15);
 }
 
@@ -753,14 +752,12 @@ TEST(CPUKernelGemmAvx2Policy, SelectsNineRowStrategyAtColumnTileBoundary) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(tile_args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan tile = cpu::detail::PlanF32KContiguousAvx2(tile_args);
     EXPECT_EQ(tile.strategy, F32Avx2Strategy::kPackedPanel);
-    EXPECT_EQ(tile.m_full, 9);
     EXPECT_EQ(tile.n_full, 16);
 
     const cpu::detail::GemmArgs above_args = MakePlanArgs(9, 17, 128, 1, 128);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(above_args), F32RhsContiguity::kKContiguous);
     const cpu::detail::F32Avx2Plan above = cpu::detail::PlanF32KContiguousAvx2(above_args);
     EXPECT_EQ(above.strategy, F32Avx2Strategy::kUnpackedNBlock16);
-    EXPECT_EQ(above.m_full, 9);
     EXPECT_EQ(above.n_full, 17);
 }
 
@@ -779,25 +776,27 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
     const cpu::detail::F32Avx2Plan even =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(10, 64, 1024, 1, 1));
     EXPECT_EQ(even.strategy, F32Avx2Strategy::kPackedPanel);
-    EXPECT_EQ(even.m_full, 10);
     EXPECT_EQ(even.n_full, 64);
 
     const cpu::detail::F32Avx2Plan odd =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 64, 1024, 1, 1));
-    EXPECT_EQ(odd.m_full, 11);
+    EXPECT_EQ(odd.strategy, F32Avx2Strategy::kPackedPanel);
+    EXPECT_EQ(odd.n_full, 64);
 }
 
 TEST(CPUKernelGemmAvx2Policy, AlignsBlockedRectangleToColumnTiles) {
+    using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1025, 2047, 1, 1));
-    EXPECT_EQ(plan.m_full, 11);
+    EXPECT_EQ(plan.strategy, F32Avx2Strategy::kPackedPanel);
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmAvx2Policy, IncludesOddRowInPackedPlanForAllShapes) {
+TEST(CPUKernelGemmAvx2Policy, SelectsPackedPlanForOddMWithSmallK) {
+    using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
-    EXPECT_EQ(plan.m_full, 11);
+    EXPECT_EQ(plan.strategy, F32Avx2Strategy::kPackedPanel);
     EXPECT_EQ(plan.n_full, 1024);
 }
 

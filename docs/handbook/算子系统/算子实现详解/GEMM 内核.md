@@ -565,7 +565,7 @@ N 尾和 M 尾的语义：
 
 - N 方向按 16 列切块；每个 K panel 深度 128。
 - 每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 6/4/2/1 行贪心累加；6/4 行使用显式命名累加器并展开 K 2 步，2/1 行展开 K 4 步。
-- `kb == 0` 的首个 K panel 覆盖写输出；后续 panel 从输出读回部分和，继续按升序 K 累加。
+- `kb == 0` 的首个 K panel 覆盖写输出；后续 panel 先计算本 panel 的 K 归约，在写回时将结果加到已有输出部分和上。
 - 不足 16 列的 N 尾由 `RunNContiguousMaskedTailAvx2` 覆盖：按 8 列分块，满 8 列使用全 active mask，余下 1..7 列使用对应列 mask，均走 `maskload` / `maskstore` 8 列尾块。尾块同样按 6/4/2/1 行与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足阈值或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。
 

@@ -136,17 +136,17 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                                int64_t kc_len,
                                int64_t output_m_stride,
                                float* out_row0,
-                               int64_t lhs_row_stride,
-                               bool accumulate = true,
-                               int64_t rhs_k_stride = kGemmAvx2NR) noexcept {
+                               int64_t lhs_m_stride,
+                               int64_t rhs_k_stride = kGemmAvx2NR,
+                               bool accumulate = true) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     const float* const r0 = buf_a;
-    const float* const r1 = r0 + lhs_row_stride;
-    const float* const r2 = r1 + lhs_row_stride;
-    const float* const r3 = r2 + lhs_row_stride;
-    const float* const r4 = r3 + lhs_row_stride;
-    const float* const r5 = r4 + lhs_row_stride;
+    const float* const r1 = r0 + lhs_m_stride;
+    const float* const r2 = r1 + lhs_m_stride;
+    const float* const r3 = r2 + lhs_m_stride;
+    const float* const r4 = r3 + lhs_m_stride;
+    const float* const r5 = r4 + lhs_m_stride;
 
     __m256 s00 = _mm256_setzero_ps();
     __m256 s01 = _mm256_setzero_ps();
@@ -169,48 +169,41 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     };
 
     const float* b_row = buf_b;
+    auto process_k = [&](int64_t inner_k) noexcept {
+        const __m256 b0 = _mm256_loadu_ps(b_row);
+        const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+        update_row(r0 + inner_k, b0, b1, s00, s01);
+        if constexpr (Rows >= 2) {
+            update_row(r1 + inner_k, b0, b1, s10, s11);
+        }
+
+        if constexpr (Rows >= 4) {
+            update_row(r2 + inner_k, b0, b1, s20, s21);
+            update_row(r3 + inner_k, b0, b1, s30, s31);
+        }
+
+        if constexpr (Rows >= 6) {
+            update_row(r4 + inner_k, b0, b1, s40, s41);
+            update_row(r5 + inner_k, b0, b1, s50, s51);
+        }
+        b_row += rhs_k_stride;
+    };
+
     int64_t k = 0;
     for (; k + KUnroll <= kc_len; k += KUnroll) {
-        for (int s = 0; s < KUnroll; ++s) {
-            const int64_t inner_k = k + s;
-            const __m256 b0 = _mm256_loadu_ps(b_row);
-            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
-            update_row(r0 + inner_k, b0, b1, s00, s01);
-            if constexpr (Rows >= 2) {
-                update_row(r1 + inner_k, b0, b1, s10, s11);
-            }
+        process_k(k);
+        if constexpr (KUnroll >= 2) {
+            process_k(k + 1);
+        }
 
-            if constexpr (Rows >= 4) {
-                update_row(r2 + inner_k, b0, b1, s20, s21);
-                update_row(r3 + inner_k, b0, b1, s30, s31);
-            }
-
-            if constexpr (Rows >= 6) {
-                update_row(r4 + inner_k, b0, b1, s40, s41);
-                update_row(r5 + inner_k, b0, b1, s50, s51);
-            }
-            b_row += rhs_k_stride;
+        if constexpr (KUnroll >= 4) {
+            process_k(k + 2);
+            process_k(k + 3);
         }
     }
 
     for (; k < kc_len; ++k) {
-        const __m256 b0 = _mm256_loadu_ps(b_row);
-        const __m256 b1 = _mm256_loadu_ps(b_row + 8);
-        update_row(r0 + k, b0, b1, s00, s01);
-        if constexpr (Rows >= 2) {
-            update_row(r1 + k, b0, b1, s10, s11);
-        }
-
-        if constexpr (Rows >= 4) {
-            update_row(r2 + k, b0, b1, s20, s21);
-            update_row(r3 + k, b0, b1, s30, s31);
-        }
-
-        if constexpr (Rows >= 6) {
-            update_row(r4 + k, b0, b1, s40, s41);
-            update_row(r5 + k, b0, b1, s50, s51);
-        }
-        b_row += rhs_k_stride;
+        process_k(k);
     }
 
     float* out = out_row0;

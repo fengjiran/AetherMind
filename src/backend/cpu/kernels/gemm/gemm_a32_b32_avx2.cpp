@@ -426,6 +426,7 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
                             output_m_stride,
                             output + row * output_m_stride + nb,
                             lhs_m_stride,
+                            kGemmAvx2NR,
                             accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
@@ -436,6 +437,7 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
                             output_m_stride,
                             output + row * output_m_stride + nb,
                             lhs_m_stride,
+                            kGemmAvx2NR,
                             accumulate);
                     row += 4;
                 } else if (remaining >= 2) {
@@ -443,14 +445,14 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
                             lhs + row * lhs_m_stride + kb,
                             buf_b, kc_len, output_m_stride,
                             output + row * output_m_stride + nb,
-                            lhs_m_stride, accumulate);
+                            lhs_m_stride, kGemmAvx2NR, accumulate);
                     row += 2;
                 } else {
                     AccumulateF32TileNx16Avx2<1>(
                             lhs + row * lhs_m_stride + kb,
                             buf_b, kc_len, output_m_stride,
                             output + row * output_m_stride + nb,
-                            lhs_m_stride, accumulate);
+                            lhs_m_stride, kGemmAvx2NR, accumulate);
                     row += 1;
                 }
             }
@@ -527,31 +529,47 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
             for (int64_t row = 0; row < args.m;) {
                 if (const int64_t remaining = args.m - row; remaining >= kGemmAvx2MR6) {
                     AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 2>(
-                            lhs + row * lhs_m_stride + kb, rhs_block,
-                            kc_len, output_m_stride,
-                            output + row * output_m_stride + col, lhs_m_stride,
-                            accumulate, rhs_k_stride);
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            kc_len,
+                            output_m_stride,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
                     AccumulateF32TileNx16Avx2<4, 2>(
-                            lhs + row * lhs_m_stride + kb, rhs_block,
-                            kc_len, output_m_stride,
-                            output + row * output_m_stride + col, lhs_m_stride,
-                            accumulate, rhs_k_stride);
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            kc_len,
+                            output_m_stride,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            accumulate);
                     row += 4;
                 } else if (remaining >= 2) {
                     AccumulateF32TileNx16Avx2<2>(
-                            lhs + row * lhs_m_stride + kb, rhs_block,
-                            kc_len, output_m_stride,
-                            output + row * output_m_stride + col, lhs_m_stride,
-                            accumulate, rhs_k_stride);
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            kc_len,
+                            output_m_stride,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            accumulate);
                     row += 2;
                 } else {
                     AccumulateF32TileNx16Avx2<1>(
-                            lhs + row * lhs_m_stride + kb, rhs_block,
-                            kc_len, output_m_stride,
-                            output + row * output_m_stride + col, lhs_m_stride,
-                            accumulate, rhs_k_stride);
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            kc_len,
+                            output_m_stride,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            accumulate);
                     row += 1;
                 }
             }

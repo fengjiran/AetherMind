@@ -161,17 +161,17 @@ void RunPackedBBlockedValidated(const PackedGemmF32Args& packed) noexcept {
                     if (remaining >= kGemmAvx2MR6) {
                         AccumulateF32TileNx16Avx2<6>(a_row, b_panel, kc_len,
                                                      output_m_stride, out_row, kPackedBKC,
-                                                     accumulate);
+                                                     kGemmAvx2NR, accumulate);
                         row += kGemmAvx2MR6;
                     } else if (remaining >= 4) {
                         AccumulateF32TileNx16Avx2<4>(a_row, b_panel, kc_len,
                                                      output_m_stride, out_row, kPackedBKC,
-                                                     accumulate);
+                                                     kGemmAvx2NR, accumulate);
                         row += 4;
                     } else {
                         AccumulateF32TileNx16Avx2<2>(a_row, b_panel, kc_len,
                                                      output_m_stride, out_row, kPackedBKC,
-                                                     accumulate);
+                                                     kGemmAvx2NR, accumulate);
                         row += 2;
                     }
                 }

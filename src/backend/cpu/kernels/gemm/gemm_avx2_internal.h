@@ -184,8 +184,8 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     for (; k + KUnroll <= kc_len; k += KUnroll) {
         for (int s = 0; s < KUnroll; ++s) {
             const int64_t inner_k = k + s;
-            const __m256 b0 = _mm256_load_ps(buf_b + inner_k * kGemmAvx2NR);
-            const __m256 b1 = _mm256_load_ps(buf_b + inner_k * kGemmAvx2NR + 8);
+            const __m256 b0 = _mm256_loadu_ps(buf_b + inner_k * kGemmAvx2NR);
+            const __m256 b1 = _mm256_loadu_ps(buf_b + inner_k * kGemmAvx2NR + 8);
             update_row(r0 + inner_k, b0, b1, s00, s01);
             if constexpr (Rows >= 2) {
                 update_row(r1 + inner_k, b0, b1, s10, s11);
@@ -204,8 +204,8 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     }
 
     for (; k < kc_len; ++k) {
-        const __m256 b0 = _mm256_load_ps(buf_b + k * kGemmAvx2NR);
-        const __m256 b1 = _mm256_load_ps(buf_b + k * kGemmAvx2NR + 8);
+        const __m256 b0 = _mm256_loadu_ps(buf_b + k * kGemmAvx2NR);
+        const __m256 b1 = _mm256_loadu_ps(buf_b + k * kGemmAvx2NR + 8);
         update_row(r0 + k, b0, b1, s00, s01);
         if constexpr (Rows >= 2) {
             update_row(r1 + k, b0, b1, s10, s11);

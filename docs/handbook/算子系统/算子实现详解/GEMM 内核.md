@@ -84,7 +84,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 |---|---|---|
 | `gemm_internal.h` | `GemmArgs`、`PackedGemmF32Args`、`GemmA16B16Args` 与所有入口声明 | 必须保持 ISA 中立，不能包含 intrinsics；byte 指针不放宽对齐/对象访问规则 |
 | `gemm_a32_b32_policy.h` | A32B32 AVX2 的 `F32Avx2Plan`、`PlanF32Avx2`、`PlanPackedB` 与 N 连续谓词 | 纯函数、ISA 中立；分派阈值只在此处维护 |
-| `gemm_avx2_internal.h` | AVX2/FMA 常量、F32 B-operand adapter、B panel 打包、共享 Nx16/6×16 累加 tile、N 连续 16/8 列 tile | 只能被 `-mavx2 -mfma` 翻译单元包含；函数为 inline，会编译进每个消费者 |
+| `gemm_avx2_internal.h` | AVX2/FMA 常量、F32 B-operand adapter、B panel 打包、共享 Nx16 累加 tile（支持 panel 固定 stride 与 N 连续运行期 stride）、N 连续 8 列 masked 尾 tile | 只能被 `-mavx2 -mfma` 翻译单元包含；函数为 inline，会编译进每个消费者 |
 | `gemm_a32_b32_reference.cpp` | 双精度累加 oracle | 不参与性能结论；是所有 fallback 的最终语义基线 |
 | `gemm_a32_b32_scalar.cpp` | 可移植标量优化 driver | 无 intrinsics、零堆分配；允许编译器 auto-vectorization |
 | `gemm_a32_b32_avx2.cpp` | F32 AVX2 小 M 直连微核（3×4 + 2/1 行余数）、K 连续 16 列复用、N 连续 direct、6×16 blocked/direct | 仅 F32 plain/identity；不处理 packed artifact |
@@ -102,7 +102,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `linear_a32_optimized.cpp` | B16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 
-6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4>` 实现（Rows 为 1/2/4/6，KUnroll 为 1/4），核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；4/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6/4/2 行块使用默认 K 展开 4 的实例。K1 与 K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。
+6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4>` 实现（Rows 为 1/2/4/6，KUnroll 为 1/2/4），通过 `rhs_k_stride` 同时支持 packed panel（默认 NR=16）与 N 连续原始 RHS 行距。核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；F32 N 连续的 6/4 行使用 `<..., 2>`、2/1 行使用 K4；4/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6/4/2 行块使用默认 K 展开 4 的实例。K1/K2/K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。
 
 ```mermaid
 graph TB
@@ -564,13 +564,14 @@ N 尾和 M 尾的语义：
 当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1），且 `M>=4、K>=128、N>=64` 时，调用方选择 `RunGemmA32B32RhsNContiguousAvx2`：核心 `RunNContiguousDriverAvx2` 覆盖 16 列对齐区，`RunNContiguousMaskedTailAvx2` 以独立函数覆盖 N 尾，保持主体内联代码生成不变。
 
 - N 方向按 16 列切块；每个 K panel 深度 128。
-- 每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 6/4/2/1 行贪心累加；6/4 行使用显式命名累加器并展开 K 2 步，2/1 行展开 K 4 步。
+- 16 列主体与 F32 blocked、packed-B、A32×B16、A16×B16 共用模板 `AccumulateF32TileNx16Avx2`，通过 `rhs_k_stride` 访问原始 RHS 行距；每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 6/4/2/1 行贪心累加（6/4 行 K 展开 2，2/1 行 K 展开 4）。
 - `kb == 0` 的首个 K panel 覆盖写输出；后续 panel 先计算本 panel 的 K 归约，在写回时将结果加到已有输出部分和上。
-- 不足 16 列的 N 尾由 `RunNContiguousMaskedTailAvx2` 覆盖：按 8 列分块，满 8 列使用全 active mask，余下 1..7 列使用对应列 mask，均走 `maskload` / `maskstore` 8 列尾块。尾块同样按 6/4/2/1 行与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
+- 不足 16 列的 N 尾由 `RunNContiguousMaskedTailAvx2` 调用独立的 8 列 `AccumulateF32NContiguousTileNx8Avx2`：按 8 列分块，满 8 列使用全 active mask，余下 1..7 列使用对应列 mask，均走 `maskload` / `maskstore` 8 列尾块。尾块同样按 6/4/2/1 行与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足阈值或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。
 
 **章节来源**
-- [gemm_avx2_internal.h:241-532](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L241-L532)
+- [gemm_avx2_internal.h:125-241](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L125-L241)
+- [gemm_avx2_internal.h:243-346](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L243-L346)
 - [gemm_a32_b32_avx2.cpp:360-392](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L360-L392)
 - [gemm_a32_b32_avx2.cpp:513-597](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L513-L597)
 - [gemm_a32_b32_policy.h:100-123](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L100-L123)

@@ -123,15 +123,13 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
 }
 
 // Nx16 F32 accumulation tile (Rows in {1, 2, 4, 6}): two independent 8-wide
-// accumulator chains per row span the 16 output columns, and the K loop is
-// unrolled by 4 to amortize loop overhead. With Rows=6 the twelve chains keep
-// both FMA ports busy; smaller tiles cover M-tail rows with the same panel flow
-// instead of falling back to the unpacked small-M kernel. A is read directly
-// from strided rows via scalar broadcast; the B panel is k-major with an NR=16
-// row stride. `accumulate=false` overwrites the output tile and is used by the
-// first K panel; later panels add their partial sums. The accumulators are
-// explicit named scalars per row count so GCC keeps them in YMM instead of
-// materializing an indexed array on the stack.
+// accumulator chains per row span the 16 output columns. Rows=6/4 unroll K by 2
+// (blocked callers may use K1/K4) and Rows=2/1 use K4. A is read directly from
+// strided rows via scalar broadcast; B rows are read via `_mm256_loadu_ps`
+// with `rhs_k_stride` (default NR=16 for packed panels). `accumulate=false`
+// overwrites the output tile and is used by the first K panel; later panels add
+// their partial sums at store time. Explicit named accumulators keep the chains
+// in YMM instead of materializing an indexed array on the stack.
 template<int Rows, int KUnroll = 4>
 void AccumulateF32TileNx16Avx2(const float* buf_a,
                                const float* buf_b,
@@ -139,9 +137,10 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                                int64_t output_m_stride,
                                float* out_row0,
                                int64_t lhs_row_stride,
-                               bool accumulate = true) noexcept {
+                               bool accumulate = true,
+                               int64_t rhs_k_stride = kGemmAvx2NR) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
-    static_assert(KUnroll == 1 || KUnroll == 4);
+    static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     const float* const r0 = buf_a;
     const float* const r1 = r0 + lhs_row_stride;
     const float* const r2 = r1 + lhs_row_stride;
@@ -169,118 +168,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         s1 = _mm256_fmadd_ps(a, b1, s1);
     };
 
-    float* out = out_row0;
-    auto store_row = [&](__m256 s0, __m256 s1) noexcept {
-        if (accumulate) {
-            s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);
-            s1 = _mm256_add_ps(_mm256_loadu_ps(out + 8), s1);
-        }
-        _mm256_storeu_ps(out, s0);
-        _mm256_storeu_ps(out + 8, s1);
-        out += output_m_stride;
-    };
-
-    int64_t k = 0;
-    for (; k + KUnroll <= kc_len; k += KUnroll) {
-        for (int s = 0; s < KUnroll; ++s) {
-            const int64_t inner_k = k + s;
-            const __m256 b0 = _mm256_loadu_ps(buf_b + inner_k * kGemmAvx2NR);
-            const __m256 b1 = _mm256_loadu_ps(buf_b + inner_k * kGemmAvx2NR + 8);
-            update_row(r0 + inner_k, b0, b1, s00, s01);
-            if constexpr (Rows >= 2) {
-                update_row(r1 + inner_k, b0, b1, s10, s11);
-            }
-
-            if constexpr (Rows >= 4) {
-                update_row(r2 + inner_k, b0, b1, s20, s21);
-                update_row(r3 + inner_k, b0, b1, s30, s31);
-            }
-
-            if constexpr (Rows >= 6) {
-                update_row(r4 + inner_k, b0, b1, s40, s41);
-                update_row(r5 + inner_k, b0, b1, s50, s51);
-            }
-        }
-    }
-
-    for (; k < kc_len; ++k) {
-        const __m256 b0 = _mm256_loadu_ps(buf_b + k * kGemmAvx2NR);
-        const __m256 b1 = _mm256_loadu_ps(buf_b + k * kGemmAvx2NR + 8);
-        update_row(r0 + k, b0, b1, s00, s01);
-        if constexpr (Rows >= 2) {
-            update_row(r1 + k, b0, b1, s10, s11);
-        }
-
-        if constexpr (Rows >= 4) {
-            update_row(r2 + k, b0, b1, s20, s21);
-            update_row(r3 + k, b0, b1, s30, s31);
-        }
-
-        if constexpr (Rows >= 6) {
-            update_row(r4 + k, b0, b1, s40, s41);
-            update_row(r5 + k, b0, b1, s50, s51);
-        }
-    }
-
-    store_row(s00, s01);
-    if constexpr (Rows >= 2) {
-        store_row(s10, s11);
-    }
-
-    if constexpr (Rows >= 4) {
-        store_row(s20, s21);
-        store_row(s30, s31);
-    }
-
-    if constexpr (Rows >= 6) {
-        store_row(s40, s41);
-        store_row(s50, s51);
-    }
-}
-
-// Rows x 16 N-contiguous tile over one K panel. The first panel overwrites the
-// output; later panels accumulate into it. Rows=6 and Rows=4 unroll K by 2 so
-// several strided B rows overlap without spilling the accumulator chains;
-// smaller row counts unroll K by 4.
-template<int Rows, int KUnroll = 4>
-void AccumulateF32NContiguousTileNx16Avx2(const float* lhs,
-                                          const float* rhs,
-                                          float* output,
-                                          int64_t lhs_m_stride,
-                                          int64_t rhs_k_stride,
-                                          int64_t output_m_stride,
-                                          int64_t kc_len,
-                                          bool accumulate) noexcept {
-    static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
-    static_assert(KUnroll == 2 || KUnroll == 4);
-    const float* const r0 = lhs;
-    const float* const r1 = r0 + lhs_m_stride;
-    const float* const r2 = r1 + lhs_m_stride;
-    const float* const r3 = r2 + lhs_m_stride;
-    const float* const r4 = r3 + lhs_m_stride;
-    const float* const r5 = r4 + lhs_m_stride;
-
-    __m256 s00 = _mm256_setzero_ps();
-    __m256 s01 = _mm256_setzero_ps();
-    __m256 s10 = _mm256_setzero_ps();
-    __m256 s11 = _mm256_setzero_ps();
-    __m256 s20 = _mm256_setzero_ps();
-    __m256 s21 = _mm256_setzero_ps();
-    __m256 s30 = _mm256_setzero_ps();
-    __m256 s31 = _mm256_setzero_ps();
-    __m256 s40 = _mm256_setzero_ps();
-    __m256 s41 = _mm256_setzero_ps();
-    __m256 s50 = _mm256_setzero_ps();
-    __m256 s51 = _mm256_setzero_ps();
-
-    auto update_row = [](const float* lhs, const __m256& b0, const __m256& b1,
-                         __m256& s0, __m256& s1) noexcept {
-        const __m256 a = _mm256_broadcast_ss(lhs);
-        s0 = _mm256_fmadd_ps(a, b0, s0);
-        s1 = _mm256_fmadd_ps(a, b1, s1);
-    };
-
-    const float* b_row = rhs;
+    const float* b_row = buf_b;
     int64_t k = 0;
     for (; k + KUnroll <= kc_len; k += KUnroll) {
         for (int s = 0; s < KUnroll; ++s) {
@@ -325,7 +213,7 @@ void AccumulateF32NContiguousTileNx16Avx2(const float* lhs,
         b_row += rhs_k_stride;
     }
 
-    float* out = output;
+    float* out = out_row0;
     auto store_row = [&](__m256 s0, __m256 s1) noexcept {
         if (accumulate) {
             s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);

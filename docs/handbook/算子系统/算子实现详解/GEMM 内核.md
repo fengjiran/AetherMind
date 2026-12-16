@@ -22,10 +22,10 @@
 - [linear_entry.cpp](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp)
 - [cpu_packed_weight_layout.h](../../../../include/aethermind/backend/cpu/cpu_packed_weight_layout.h)
 - [cpu_packed_weight_layout.cpp](../../../../src/backend/cpu/cpu_packed_weight_layout.cpp)
-- [test_cpu_gemm_tile6.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_tile6.cpp)
+- [test_cpu_gemm_helpers.h](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_helpers.h)
+- [test_cpu_gemm_reference.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_reference.cpp)
 - [test_cpu_gemm_scalar.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_scalar.cpp)
 - [test_cpu_gemm_avx2.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_avx2.cpp)
-- [test_cpu_gemm_packed_b.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_packed_b.cpp)
 - [benchmark_cpu_gemm_microkernel.cpp](../../../../tests/benchmark/cpu_kernels/benchmark_cpu_gemm_microkernel.cpp)
 - [benchmark_cpu_linear.cpp](../../../../tests/benchmark/cpu_kernels/benchmark_cpu_linear.cpp)
 - [cpu-gemm-optimization.md](../../../operators/gemm/cpu-gemm-optimization.md)
@@ -1051,28 +1051,27 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 | `--gtest_filter='*LinearA16Kernel*'` | 16/16 |
 | `--gtest_filter='*GemmScalar*'` | 70/70 |
 | `--gtest_filter='*PackedB*'` | 21/21 |
-| ASan+UBSan `*CpuGemmPackedB*:*CPUKernelGemmTile6*:*LinearA16Kernel*` | 52/52 |
+| ASan+UBSan `*CPUKernelGemmPackedB*:*CPUKernelGemmAvx2Blocked*:*LinearA16Kernel*` | 52/52 |
 | Debug 全量可用单测（排除环境/资产门禁） | 5211/5211 |
 | `tools/check_docs_links.py` | 158 文件，0 broken links |
 
 覆盖重点：
 
-- `test_cpu_gemm_tile6.cpp`：参数化覆盖生产入口的 M=9..129、K/N 边界（含 K=511/512/513/1024/1025 与 N=129/264 等），NaN 预填输出覆盖，跨 K 面板抵消（M=12/N=16，交替 ±1 必须得到精确 `+0.0`），小 M/非单位 stride 回退，零维与 overwrite 语义。
+- `test_cpu_gemm_avx2.cpp`（`CPUKernelGemmAvx2BlockedTest` / `CPUKernelGemmAvx2Blocked`）：参数化覆盖生产入口的 M=9..129、K/N 边界（含 K=511/512/513/1024/1025 与 N=129/264 等），NaN 预填输出覆盖，跨 K 面板抵消（M=12/N=16，交替 ±1 必须得到精确 `+0.0`），小 M/非单位 stride 回退，零维与 overwrite 语义。
 - B16 边界：M=15/17/47/48/63/65/255。
 - A16 blocked 边界：M=9/15/17/47/48/49/63/65。
 - packed-B blocked 边界：M=9/15/17/47/48/49/63/65，`weight_n_offset=16`。
-- packed-B reference 入口：`CpuGemmPackedB.ReferenceEntryMatchesUnpackedReference` 直接对比未打包 reference（M=9、N=16、K=513，`weight_n_offset=16`）。
+- packed-B reference 入口：`CPUKernelGemmPackedB.ReferenceEntryMatchesUnpackedReference` 直接对比未打包 reference（M=9、N=16、K=513，`weight_n_offset=16`）。
 - scalar：NC/KC 边界、guard、NaN 原输出、跨 panel 抵消、稳态零 malloc。
 - F32 16 列复用/N 连续/奇数尾行：由 `test_cpu_gemm_avx2.cpp` 与 `test_cpu_linear_kernel.cpp` 覆盖；包含带 padding 的奇数尾行/尾列、NaN 覆盖、空输出和 scalar 回退。
 
 ASan+UBSan 本轮聚焦 packed-B、Tile6 与 A16 blocked 路径，未覆盖 `CPUKernelGemmScalar.NContiguousBlockedSteadyStateDoesNotAllocate`：ASan 的 allocator interposition 会使“零分配”计数不成立。当前结论基于上述 Release 门禁、Debug 全量可用单测与 ASan 聚焦回归。
 
 **章节来源**
-- [test_cpu_gemm_tile6.cpp:1-369](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_tile6.cpp#L1-L369)
+- [test_cpu_gemm_helpers.h](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_helpers.h)
 - [test_cpu_gemm_avx2.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_avx2.cpp)
 - [test_cpu_linear_kernel.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_linear_kernel.cpp)
-- [test_cpu_gemm_packed_b.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_packed_b.cpp)
-- [test_cpu_gemm_scalar.cpp:280-570](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_scalar.cpp#L280-L570)
+- [test_cpu_gemm_scalar.cpp](../../../../tests/unit/backend/cpu/kernels/test_cpu_gemm_scalar.cpp)
 
 ## 依赖关系与模块边界
 

@@ -565,7 +565,6 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 AM_NOINLINE void RunPackedPanelWithUnpackedTailsAvx2(const GemmArgs& args,
                                                      int64_t n_full) noexcept {
     AM_DCHECK(n_full >= 0 && n_full <= args.n);
-
     RunPackedPanelDriverAvx2(args, n_full);
     if (n_full < args.n) {
         RunKContiguousUnpackedDriverAvx2(

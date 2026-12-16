@@ -482,7 +482,7 @@ blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 
 ```mermaid
 flowchart LR
     A["A 行（row-major）"] -->|"broadcast_ss"| Core["6/4/2 × 16 累加核心<br/>F32 6 行 direct K1"]
-    W["W 行（row-major, N×K）"] --> Pack["PackGemmBPanelAvx2<br/>8×8 转置"] --> Panel["B panel [kc][16]"] -->|"_mm256_load_ps"| Core
+    W["W 行（row-major, N×K）"] --> Pack["PackGemmBPanelAvx2<br/>8×8 转置"] --> Panel["B panel [kc][16]"] -->|"_mm256_loadu_ps"| Core
     Core -->|"首 panel 覆盖，后续 load-add-store"| C["C 核心 m × n_full"]
     C -->|"N 尾 ≤15 列"| RP["RunKContiguousUnpackedDriverAvx2"]
     C -->|"奇数 M 最后 1 行"| Odd["1×16 core（同一 B panel pass）"]
@@ -743,7 +743,7 @@ KC=512 是 blocked layout 常量，不是跨平台最优值。把 KC 减半会�
 
 ### 数据重排
 
-B panel 的转置不是“为了好看”，而是把 N 方向变成连续 16 lane，使微内核每个 K 步只需两条对齐的 32B load。`TransposeGemmBBlock8x8Avx2` 用 8 条 `unpack`、8 条 `shuffle`、8 条 `permute2f128` 把 8 行 × 8 K 的源块变成 8 个 K 行 × 8 N lane，再顺序写出。
+B panel 的转置不是“为了好看”，而是把 N 方向变成连续 16 lane，使微内核每个 K 步只需两条连续 32B load。`TransposeGemmBBlock8x8Avx2` 用 8 条 `unpack`、8 条 `shuffle`、8 条 `permute2f128` 把 8 行 × 8 K 的源块变成 8 个 K 行 × 8 N lane，再顺序写出。
 
 打包按 8 个权重行一组，而不是一次 16 行：当权重 row stride 是 2 的幂时，16 行容易映射到相同的 L1 set；8 行一组可以降低同时活跃的源 line 数。K 尾部不足 8 时走标量，仍然写满 `[kc][16]` 的有效区域。
 
@@ -758,7 +758,7 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 | 访问 | 指令/模式 | 原因 | 代价 |
 |---|---|---|---|
 | A 行 | `_mm256_loadu_ps`（F32 K 连续直连 / B16 小 M）或 `broadcast_ss`（blocked） | A 的 row stride 可能不是 32B 对齐 | blocked 每 K 每行一次广播 |
-| B panel | `_mm256_load_ps`，两条 32B load | panel 32B 对齐、N 连续 | panel 本身需要一次打包遍历 |
+| B panel | `_mm256_loadu_ps`，两条 32B load | panel N 连续；panel 仍保持 32B 对齐 | panel 本身需要一次打包遍历 |
 | 输出 C | 首 panel `storeu` 覆盖；后续 panel `loadu` → add → `storeu` | 跨 K 面板保留 FP32 部分和 | C 的读改写流量随 K panel 数增加；首 panel 省一次读 |
 | 权重流 | 顺序读取，M=1 时每个权重只读一次 | 充分利用硬件预取 | M=1 受 DRAM 带宽限制 |
 | B16/A16 转换 | 打包时 widening，panel 内已是 F32 | 内层只做 FMA | 增加一次 widening/转置遍历 |

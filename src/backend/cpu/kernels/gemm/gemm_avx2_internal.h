@@ -141,22 +141,31 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                                bool accumulate = true) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 4);
-    auto run_k_steps = [&](auto&& apply) noexcept {
-        int64_t kk = 0;
-        for (; kk + KUnroll <= kc_len; kk += KUnroll) {
-            for (int s = 0; s < KUnroll; ++s) {
-                const int64_t k = kk + s;
-                const __m256 b0 = _mm256_load_ps(buf_b + k * kGemmAvx2NR);
-                const __m256 b1 = _mm256_load_ps(buf_b + k * kGemmAvx2NR + 8);
-                apply(k, b0, b1);
-            }
-        }
+    const float* const r0 = buf_a;
+    const float* const r1 = r0 + lhs_row_stride;
+    const float* const r2 = r1 + lhs_row_stride;
+    const float* const r3 = r2 + lhs_row_stride;
+    const float* const r4 = r3 + lhs_row_stride;
+    const float* const r5 = r4 + lhs_row_stride;
 
-        for (; kk < kc_len; ++kk) {
-            const __m256 b0 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR);
-            const __m256 b1 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR + 8);
-            apply(kk, b0, b1);
-        }
+    __m256 s00 = _mm256_setzero_ps();
+    __m256 s01 = _mm256_setzero_ps();
+    __m256 s10 = _mm256_setzero_ps();
+    __m256 s11 = _mm256_setzero_ps();
+    __m256 s20 = _mm256_setzero_ps();
+    __m256 s21 = _mm256_setzero_ps();
+    __m256 s30 = _mm256_setzero_ps();
+    __m256 s31 = _mm256_setzero_ps();
+    __m256 s40 = _mm256_setzero_ps();
+    __m256 s41 = _mm256_setzero_ps();
+    __m256 s50 = _mm256_setzero_ps();
+    __m256 s51 = _mm256_setzero_ps();
+
+    auto update_row = [](const float* lhs, const __m256& b0, const __m256& b1,
+                         __m256& s0, __m256& s1) noexcept {
+        const __m256 a = _mm256_broadcast_ss(lhs);
+        s0 = _mm256_fmadd_ps(a, b0, s0);
+        s1 = _mm256_fmadd_ps(a, b1, s1);
     };
 
     float* out = out_row0;
@@ -170,109 +179,61 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         out += output_m_stride;
     };
 
-    if constexpr (Rows == 6) {
-        const float* const r0 = buf_a;
-        const float* const r1 = r0 + lhs_row_stride;
-        const float* const r2 = r1 + lhs_row_stride;
-        const float* const r3 = r2 + lhs_row_stride;
-        const float* const r4 = r3 + lhs_row_stride;
-        const float* const r5 = r4 + lhs_row_stride;
-        __m256 s00 = _mm256_setzero_ps();
-        __m256 s01 = _mm256_setzero_ps();
-        __m256 s10 = _mm256_setzero_ps();
-        __m256 s11 = _mm256_setzero_ps();
-        __m256 s20 = _mm256_setzero_ps();
-        __m256 s21 = _mm256_setzero_ps();
-        __m256 s30 = _mm256_setzero_ps();
-        __m256 s31 = _mm256_setzero_ps();
-        __m256 s40 = _mm256_setzero_ps();
-        __m256 s41 = _mm256_setzero_ps();
-        __m256 s50 = _mm256_setzero_ps();
-        __m256 s51 = _mm256_setzero_ps();
-        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
-            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
-            s00 = _mm256_fmadd_ps(x0, b0, s00);
-            s01 = _mm256_fmadd_ps(x0, b1, s01);
-            const __m256 x1 = _mm256_broadcast_ss(r1 + k);
-            s10 = _mm256_fmadd_ps(x1, b0, s10);
-            s11 = _mm256_fmadd_ps(x1, b1, s11);
-            const __m256 x2 = _mm256_broadcast_ss(r2 + k);
-            s20 = _mm256_fmadd_ps(x2, b0, s20);
-            s21 = _mm256_fmadd_ps(x2, b1, s21);
-            const __m256 x3 = _mm256_broadcast_ss(r3 + k);
-            s30 = _mm256_fmadd_ps(x3, b0, s30);
-            s31 = _mm256_fmadd_ps(x3, b1, s31);
-            const __m256 x4 = _mm256_broadcast_ss(r4 + k);
-            s40 = _mm256_fmadd_ps(x4, b0, s40);
-            s41 = _mm256_fmadd_ps(x4, b1, s41);
-            const __m256 x5 = _mm256_broadcast_ss(r5 + k);
-            s50 = _mm256_fmadd_ps(x5, b0, s50);
-            s51 = _mm256_fmadd_ps(x5, b1, s51);
-        });
-        store_row(s00, s01);
+    int64_t kk = 0;
+    for (; kk + KUnroll <= kc_len; kk += KUnroll) {
+        for (int s = 0; s < KUnroll; ++s) {
+            const int64_t k = kk + s;
+            const __m256 b0 = _mm256_load_ps(buf_b + k * kGemmAvx2NR);
+            const __m256 b1 = _mm256_load_ps(buf_b + k * kGemmAvx2NR + 8);
+            update_row(r0 + k, b0, b1, s00, s01);
+            if constexpr (Rows >= 2) {
+                update_row(r1 + k, b0, b1, s10, s11);
+            }
+
+            if constexpr (Rows >= 4) {
+                update_row(r2 + k, b0, b1, s20, s21);
+                update_row(r3 + k, b0, b1, s30, s31);
+            }
+
+            if constexpr (Rows >= 6) {
+                update_row(r4 + k, b0, b1, s40, s41);
+                update_row(r5 + k, b0, b1, s50, s51);
+            }
+        }
+    }
+
+    for (; kk < kc_len; ++kk) {
+        const __m256 b0 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR);
+        const __m256 b1 = _mm256_load_ps(buf_b + kk * kGemmAvx2NR + 8);
+        update_row(r0 + kk, b0, b1, s00, s01);
+        if constexpr (Rows >= 2) {
+            update_row(r1 + kk, b0, b1, s10, s11);
+        }
+
+        if constexpr (Rows >= 4) {
+            update_row(r2 + kk, b0, b1, s20, s21);
+            update_row(r3 + kk, b0, b1, s30, s31);
+        }
+
+        if constexpr (Rows >= 6) {
+            update_row(r4 + kk, b0, b1, s40, s41);
+            update_row(r5 + kk, b0, b1, s50, s51);
+        }
+    }
+
+    store_row(s00, s01);
+    if constexpr (Rows >= 2) {
         store_row(s10, s11);
+    }
+
+    if constexpr (Rows >= 4) {
         store_row(s20, s21);
         store_row(s30, s31);
+    }
+
+    if constexpr (Rows >= 6) {
         store_row(s40, s41);
         store_row(s50, s51);
-    } else if constexpr (Rows == 4) {
-        const float* const r0 = buf_a;
-        const float* const r1 = r0 + lhs_row_stride;
-        const float* const r2 = r1 + lhs_row_stride;
-        const float* const r3 = r2 + lhs_row_stride;
-        __m256 s00 = _mm256_setzero_ps();
-        __m256 s01 = _mm256_setzero_ps();
-        __m256 s10 = _mm256_setzero_ps();
-        __m256 s11 = _mm256_setzero_ps();
-        __m256 s20 = _mm256_setzero_ps();
-        __m256 s21 = _mm256_setzero_ps();
-        __m256 s30 = _mm256_setzero_ps();
-        __m256 s31 = _mm256_setzero_ps();
-        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
-            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
-            s00 = _mm256_fmadd_ps(x0, b0, s00);
-            s01 = _mm256_fmadd_ps(x0, b1, s01);
-            const __m256 x1 = _mm256_broadcast_ss(r1 + k);
-            s10 = _mm256_fmadd_ps(x1, b0, s10);
-            s11 = _mm256_fmadd_ps(x1, b1, s11);
-            const __m256 x2 = _mm256_broadcast_ss(r2 + k);
-            s20 = _mm256_fmadd_ps(x2, b0, s20);
-            s21 = _mm256_fmadd_ps(x2, b1, s21);
-            const __m256 x3 = _mm256_broadcast_ss(r3 + k);
-            s30 = _mm256_fmadd_ps(x3, b0, s30);
-            s31 = _mm256_fmadd_ps(x3, b1, s31);
-        });
-        store_row(s00, s01);
-        store_row(s10, s11);
-        store_row(s20, s21);
-        store_row(s30, s31);
-    } else if constexpr (Rows == 2) {
-        const float* const r0 = buf_a;
-        const float* const r1 = r0 + lhs_row_stride;
-        __m256 s00 = _mm256_setzero_ps();
-        __m256 s01 = _mm256_setzero_ps();
-        __m256 s10 = _mm256_setzero_ps();
-        __m256 s11 = _mm256_setzero_ps();
-        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
-            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
-            s00 = _mm256_fmadd_ps(x0, b0, s00);
-            s01 = _mm256_fmadd_ps(x0, b1, s01);
-            const __m256 x1 = _mm256_broadcast_ss(r1 + k);
-            s10 = _mm256_fmadd_ps(x1, b0, s10);
-            s11 = _mm256_fmadd_ps(x1, b1, s11);
-        });
-        store_row(s00, s01);
-        store_row(s10, s11);
-    } else {
-        const float* const r0 = buf_a;
-        __m256 s00 = _mm256_setzero_ps();
-        __m256 s01 = _mm256_setzero_ps();
-        run_k_steps([&](int64_t k, const __m256& b0, const __m256& b1) noexcept {
-            const __m256 x0 = _mm256_broadcast_ss(r0 + k);
-            s00 = _mm256_fmadd_ps(x0, b0, s00);
-            s01 = _mm256_fmadd_ps(x0, b1, s01);
-        });
-        store_row(s00, s01);
     }
 }
 

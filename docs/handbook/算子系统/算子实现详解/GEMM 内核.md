@@ -84,7 +84,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 |---|---|---|
 | `gemm_internal.h` | `GemmArgs`、`PackedGemmF32Args`、`GemmA16B16Args` 与所有入口声明 | 必须保持 ISA 中立，不能包含 intrinsics；byte 指针不放宽对齐/对象访问规则 |
 | `gemm_a32_b32_policy.h` | A32B32 AVX2 的 `F32Avx2Plan`、`PlanF32Avx2`、`PlanPackedB` 与 N 连续谓词 | 纯函数、ISA 中立；分派阈值只在此处维护 |
-| `gemm_avx2_internal.h` | AVX2/FMA 常量、F32 B-operand adapter、B panel 打包、Nx16 累加核心、1/2/4/6 行 tile | 只能被 `-mavx2 -mfma` 翻译单元包含；函数为 inline，会编译进每个消费者 |
+| `gemm_avx2_internal.h` | AVX2/FMA 常量、F32 B-operand adapter、B panel 打包、共享 Nx16/6×16 累加 tile、N 连续 16/8 列 tile | 只能被 `-mavx2 -mfma` 翻译单元包含；函数为 inline，会编译进每个消费者 |
 | `gemm_a32_b32_reference.cpp` | 双精度累加 oracle | 不参与性能结论；是所有 fallback 的最终语义基线 |
 | `gemm_a32_b32_scalar.cpp` | 可移植标量优化 driver | 无 intrinsics、零堆分配；允许编译器 auto-vectorization |
 | `gemm_a32_b32_avx2.cpp` | F32 AVX2 小 M 直连微核（3×4 + 2/1 行余数）、K 连续 16 列复用、N 连续 direct、6×16 blocked/direct | 仅 F32 plain/identity；不处理 packed artifact |
@@ -241,7 +241,7 @@ packed-B 参数在 `GemmArgs` 之上增加 artifact 描述：
 | `RunGemmA32B32Reference` | 任意 reference-legal stride | 无 fallback；自身是 oracle |
 | `RunGemmA32B32Scalar` | `k > 0`、`a_k_stride == 1`、`c_n_stride == 1`，且 RHS K 或 N 连续 | 委托 reference |
 | `RunGemmA32B32RhsKContiguousAvx2` | `m/n/k > 0`、`a_k_stride == 1`、`b_k_stride == 1`、`c_n_stride == 1`；内部按尺寸选策略并覆盖全部尾部 | 无 fallback；前置条件由调用方保证 |
-| `RunGemmA32B32RhsNContiguousAvx2` | `m/n/k > 0`、`a_k_stride == 1`、`b_n_stride == 1`、`c_n_stride == 1`；16 列对齐主体，尾列由 scalar 补齐 | 无 fallback；前置条件由调用方保证 |
+| `RunGemmA32B32RhsNContiguousAvx2` | `m/n/k > 0`、`a_k_stride == 1`、`b_n_stride == 1`、`c_n_stride == 1`；16 列对齐主体 + masked 8 列 AVX2 尾列 | 无 fallback；前置条件由调用方保证 |
 | `RunGemmA32B32PackedB` | artifact 校验通过；`M>=9` 且 slice 对齐时走 blocked | 降级 scan；scan 再降级 reference |
 | `TryRunGemmA32Bf16Avx2Fma` | `k > 0`、`a_k_stride == 1`、`b_k_stride == 1`、`c_n_stride == 1` | 返回 false，调用方调用 B16 reference |
 | `RunGemmA16B16Avx2Fma` | 两个操作数 `k_stride == 1`；blocked 另需 `M>8`、`K>=8`、`N>=16`、`c_n_stride == 1` | 委托 A16 reference |
@@ -256,7 +256,7 @@ K 连续内部按以下路径分派：
 - `M <= 8` 或 `N < 16`：按 full-N 的直连微核；M 按 3 行分块，余数 2/1 行分别走专用 2×4 / 1×4 kernel。
 - 其余：6×16 blocked；所有 M 行都由 blocked 驱动覆盖，奇数 M 的最后一行由 1×16 core 在同一 B panel pass 内完成。
 
-N 连续路径要求 `b_n_stride == 1` 且满足 `CanUseF32NContiguousAvx2`，内部使用 KC=128、4/2/1 行和 16 列；N 尾不足 16 列时委托 scalar。
+N 连续路径要求 `b_n_stride == 1` 且满足 `CanUseF32NContiguousAvx2`，内部使用 KC=128、6/4/2/1 行和 16 列；6/4 行 K 展开 2，2/1 行 K 展开 4；N 尾不足 16 列由 8 列 masked AVX2 尾块覆盖。
 
 **章节来源**
 - [gemm_internal.h:110-192](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L110-L192)
@@ -357,7 +357,7 @@ flowchart TD
     KSmall -->|是| Direct["3×4 直连主微核<br/>2/1 行余数 kernel"]
     KSmall -->|否| Blocked["6×16 blocked<br/>nb 外层；奇数尾行 1×16 并入"]
     RhsK -->|否| RhsN{"RHS N 连续且<br/>M≥4、K≥128、N≥64？"}
-    RhsN -->|是| NContig["N 连续 direct AVX2<br/>KC=128、4/2/1 行、16 列"]
+    RhsN -->|是| NContig["N 连续 direct AVX2<br/>KC=128、6/4/2/1 行、16 列"]
     RhsN -->|否| Scalar
     Scalar --> ScalarLayout{"k>0 且 A-K/输出-N 单位 stride？"}
     ScalarLayout -->|否| Ref["RunGemmA32B32Reference"]
@@ -390,7 +390,7 @@ C (row-major, M×N) ◄────────────── 覆盖写 / K 
 
 - F32 K-contiguous 16 列复用：A 直接读；每组 16 个权重行在所有 3/2/1 行块之间复用，不生成 B panel；N 尾由 2/1 列余数 kernel 覆盖。
 - F32 blocked：A 不打包；B 按 `nb → kb` 顺序打包成 k-major panel，F32 的 6 行主循环使用模板 `<6, 1>`（direct K1）。
-- F32 N-contiguous：B 按 `[K, N]` 行主序直接读；每次取 16 列，沿 N 用两个 8-wide load，A 行广播；按 KC=128 的 K panel 保留部分和，首 panel 覆盖写。
+- F32 N-contiguous：B 按 `[K, N]` 行主序直接读；每次取 16 列，沿 N 用两个 8-wide load，A 行广播；按 6/4/2/1 行贪心累加，6/4 行 K 展开 2，2/1 行 K 展开 4；按 KC=128 的 K panel 保留部分和，首 panel 覆盖写；N 尾不足 16 列由 8 列 masked AVX2 尾块覆盖。
 - packed-B：B 在准备期已经按 `[k_panel][n_block][k][n_lane]` 固化；运行期只打包 A，blocked 主循环使用共享 K4。
 - B16：权重在打包时做 widening；A 可以直接读，或按短/长 Prefill 规则打包；共享 6×16 内核 K 展开 4。
 - A16：A 与 B 都在运行期按 48×512 / 512×16 转成 F32，输出块 48×128 跨 K 面板保留；共享 6×16 内核 K 展开 4。
@@ -561,17 +561,18 @@ N 尾和 M 尾的语义：
 
 ### F32 AVX2 N 连续 direct
 
-当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1），且 `M>=4、K>=128、N>=64` 时，调用方选择 `RunGemmA32B32RhsNContiguousAvx2`：核心 `RunNContiguousDriverAvx2` 覆盖 16 列对齐区，入口负责 N 尾。
+当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1），且 `M>=4、K>=128、N>=64` 时，调用方选择 `RunGemmA32B32RhsNContiguousAvx2`：核心 `RunNContiguousDriverAvx2` 覆盖 16 列对齐区，`RunNContiguousMaskedTailAvx2` 以独立函数覆盖 N 尾，保持主体内联代码生成不变。
 
 - N 方向按 16 列切块；每个 K panel 深度 128。
-- 每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 4/2/1 行累加。
+- 每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 6/4/2/1 行贪心累加；6/4 行使用显式命名累加器并展开 K 2 步，2/1 行展开 K 4 步。
 - `kb == 0` 的首个 K panel 覆盖写输出；后续 panel 从输出读回部分和，继续按升序 K 累加。
-- 不足 16 列的 N 尾调整 RHS/output 指针后委托 scalar；不生成 B panel，也没有额外栈 scratch。
+- 不足 16 列的 N 尾由 `RunNContiguousMaskedTailAvx2` 覆盖：按 8 列分块，满 8 列使用全 active mask，余下 1..7 列使用对应列 mask，均走 `maskload` / `maskstore` 8 列尾块。尾块同样按 6/4/2/1 行与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足阈值或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:222-251](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L222-L251)
-- [gemm_a32_b32_avx2.cpp:345-385](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L345-L385)
+- [gemm_avx2_internal.h:241-532](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L241-L532)
+- [gemm_a32_b32_avx2.cpp:360-392](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L360-L392)
+- [gemm_a32_b32_avx2.cpp:513-597](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L513-L597)
 - [gemm_a32_b32_policy.h:100-123](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L100-L123)
 - [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)
 
@@ -695,7 +696,7 @@ AVX-512：
 | 22 | 全局 `-fno-tree-slp-vectorize` | 禁止 SLP 生成 shuffle 网络 | scalar TU | K-contiguous +13%–16% | N-contiguous M=8 −18.6%，全局 flag 不可接受 | 否决 |
 | 23 | 旧小 M 路径 K-panel 分块 | 在小 M 直连路径内切 K 面板 | `M<=8` | 无稳定收益 | 面板级归约/累加器重建成本大于缓存收益 | 已移除 |
 | 24 | B-panel 全局 promotion | 用 packed-B 替代 identity | 全模型 | Prefill 局部收益 | Decode 回退与准备成本未通过门禁 | 拒绝 |
-| 25 | F32 N 连续 direct AVX2 | RHS `[K,N]` 行主序，16 列 × 4/2/1 行，KC=128 | `M>=4,K>=128,N>=64`；Linear weight N 连续 | prepared Linear N 连续 64/4096/4096 88.646→46.441 ms（仅观察）；M=8/512/512 0.10672→0.04369 ms | 仅 N 连续；N 尾 scalar；每 K panel 读改写 C | 生产 |
+| 25 | F32 N 连续 direct AVX2 | RHS `[K,N]` 行主序，16 列 × 6/4/2/1 行，6/4 行 K2、2/1 行 K4，KC=128；N 尾 8 列 masked | `M>=4,K>=128,N>=64`；Linear weight N 连续 | 本轮 prepared Linear N 连续 A/B：M=6/7/16/64 的代表形状快约 9%–27%；N 尾 masked 8 列在 N%16!=0 代表形状快约 10%–41%，大 N 尾列约 −1%～−2% | 仅 N 连续；每 K panel 读改写 C；尾块独立 kb 循环；若干行组合 K4 会引入累加器溢写与步长相关回退 | 生产 |
 | 26 | 奇数尾行并入 blocked | blocked 覆盖全部 M 行，奇数 M 最后一行用 1×16 core；已删除 `K/N` 阈值与 `m_full` 字段 | 任意奇数 M（`M>=10` 进入 packed） | 奇数 M 基准：11×4096×4096 快 10%–15%，11×1024×4096 快约 11%；仅 K/N 均 ≤512 的小形状 no-fold 略快 4%–6%（绝对差数微秒） | 小形状不再单独分支 | 生产 |
 
 表内 F32 的 11-26 数字来自 prepared Linear 对照，不是 direct microbench；11-24 的旧 M sweep 数字只作历史基线。
@@ -722,15 +723,15 @@ GEMM 的吞吐首先取决于“同时有多少条独立 FMA 链”。AVX2 只�
 
 | 参数 | 值 | 作用 | 代价 |
 |---|---:|---|---|
-| `kGemmAvx2KC` | 512 | K panel 深度；B panel 32 KiB | 每个 K panel 一次输出读改写 |
-| `kGemmAvx2NR` | 16 | 微内核 N 宽；两个 8 宽向量 | N 尾最多 15 列走慢路径 |
+| `kGemmAvx2KContiguousKC` | 512 | K panel 深度；B panel 32 KiB | 每个 K panel 一次输出读改写 |
+| `kGemmAvx2NR` | 16 | 微内核 N 宽；两个 8 宽向量 | N 尾最多 15 列走 8 列 masked 尾块 |
 | `kGemmAvx2MR6` | 6 | 满 tile 行数 | 需要 4/2 尾变体 |
 | `kGemmAvx2MB` | 48 | B16 packed-A / A16 的 M block；packed-B 另有同值 `kPackedBMB` | B 按 M block 重复读 |
 | B16 direct rows | 252 | 长 Prefill 的 B 复用范围 | 每 K panel 最多 504 KiB A 足迹 |
 | A16 NC | 128 | 48×128 FP32 sums 块 | A/B 按输出块重复打包 |
 | scalar panel | 32×128 | 16 KiB 转置 panel | 一次额外 B 遍历 |
 | scalar NC/KC | 128/128 | N-contiguous 的 B 页复用 | 4×128 sums = 2 KiB |
-| F32 N 连续 KC | 128 | N 连续 direct 的 K panel | 每 panel 读改写 C；N 尾 scalar |
+| `kGemmAvx2NContiguousKC` | 128 | N 连续 direct 的 K panel | 每 panel 读改写 C；N 尾 masked AVX2 |
 | K 连续 16 列组 | 16 | `3<=M<=9` 的权重复用宽度 | 短 K/窄 N 不走；组循环增加调用开销 |
 
 KC=512 是 blocked layout 常量，不是跨平台最优值。把 KC 减半会让 panel 从 32 KiB 降到 16 KiB，但 K panel 数翻倍，输出读改写次数和微内核调用次数也翻倍；KC=256 尚未在本机做正式对照，因此文档不宣称 KC=512 最优。F32 N 连续路径使用独立的 KC=128，不共享该布局常量。
@@ -793,7 +794,7 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 | 路径 | 循环顺序 | 优先复用 | 代价 |
 |---|---|---|---|
 | F32 K 连续 16 列复用 | `col(16) → row(3/2/1) → col(4/2/1) → K` | 每组 16 个权重行跨全部 3/2/1 行块 | 无 B panel；短 K/窄 N 不走 |
-| F32 N 连续 direct | `kb(128) → col(16) → row(4/2/1) → K` | 同一 16 列权重在 4/2/1 行间复用 | 每个 K panel 读改写 C；N 尾 scalar |
+| F32 N 连续 direct | `kb(128) → col(16) → row(6/4/2/1) → K` | 同一 16 列权重在 6/4/2/1 行间复用 | 每个 K panel 读改写 C；N 尾 masked AVX2 独立 kb 循环；步长敏感 |
 | F32 direct-A blocked | `nb(16) → kb → 6/4/2/1 行` | 16 列 B 行跨整个 K 顺序读取，C 的 M×16 切片跨 K panel 复用 | A 行按 N 块重复读 |
 | F32 packed-B blocked | `kb → mb(48) → nb(16)` | A panel 跨全部 N | B artifact 按 M 块重复读 |
 | B16 direct-A | `kb → mb(252) → nb` | B panel 跨 252 行 | A 足迹最多 504 KiB |
@@ -818,7 +819,7 @@ GEMM 的性能回归通常发生在尾块，而不是主块：
 - `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContiguousUnpackedDriverAvx2`（4/2/1 列余数 kernel）。
 - M=9 在 `K>=128,N>16` 时走 16 列分组直连微核，不进入 blocked；只有 `N==16`，或 `N>16 && K<128` 的 M=9 才按 8 行 blocked + 1 行尾处理；`M=9,N<16` 仍走 full-N 直连微核。
 - 当 `N=17` 时，16 列走 blocked（M>8）或直连分组（M<=9），1 列走 2/1 列余数 kernel；此时尾列占比虽小，但仍会拉低总吞吐。
-- F32 N 连续路径的 N 尾不足 16 列时委托 scalar；它不使用 blocked 的 `n_full` 语义。
+- F32 N 连续路径的 N 尾不足 16 列由独立函数中的 8 列 masked AVX2 尾块覆盖；它不使用 blocked 的 `n_full` 语义。
 - A16 把行补齐到偶数、列补齐到 16，只对 scratch 的无效 lane 补零，写回限制在实际 shape。
 
 **章节来源**
@@ -1130,7 +1131,7 @@ graph LR
 |---|---|---|---|
 | P0 | 在 285H 裸机上重测 F32 direct K1、16 列复用、N 连续 direct、奇数尾行、B16/A16 follow 与 Linear prepared | 当前数据来自 WSL2，频率漂移和 `taskset` 咨询性绑定使百分比不可跨机复用；11-26 新路径的完整 M sweep 尚未重做 | 交错 A/B 的置信区间稳定；同实现自比不误判；raw artifact 归档 |
 | P1 | KC=256 vs KC=512 对照 | packed layout 常量尚未做过性能选择；KC 减半会翻倍 C 读写 | 至少覆盖 Decode/Prefill、hot/streaming、packing-inclusive |
-| P1 | N 连续 direct 的 KC 与行组合对照 | 当前固定 KC=128、4/2/1 行；阈值来自本机 prepared 证据 | 覆盖 Decode/Prefill、N 尾、与 scalar 回退边界 |
+| P1 | N 连续 direct 阈值与 N 尾边界复核 | KC 128/256/512 已在本机 A/B 扫描并保留 128（KC>128 在大 K/N 大幅回退）；N 尾已由 8 列 masked AVX2 尾块覆盖，6/4 行 K2、2/1 行 K4 | 放大 N 尾宽度矩阵与阈值边界复核 |
 | P1 | packed-B 重新评估 promotion | CPU-03 的拒绝基于 Decode 回退与准备成本；若 Decode 路径改善可重开 | 全边界比较通过；常驻内存与 break-even 可接受 |
 | P2 | M=1/M=2 scalar 非转置 8 列直接块 | 窄 panel 已否决，但 8 列直接块不需要额外 B 遍历 | 相对当前 4 列块稳定 > 噪声；不劣化 N-contiguous |
 | P2 | AVX-512F F32 8×32 / 12×16 blocked | 32 个向量寄存器可容纳更大的 tile | 目标机实测；与 AVX2 同合同对拍 |
@@ -1151,7 +1152,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 
 - K 连续时，M 按 3 行分块，走 3×4 直连主微核，余数 2/1 行走 2×4/1×4 余数 kernel；`3<=M<=9,K>=128,N>16` 用 16 列分组复用，其余 M<=8 或 N<16 走 full-N 直连；`M>=10`，以及 M=9 的 `N==16` 或 `K<128,N>16`，用 6/4/2 × 16 blocked；
 - F32 blocked 的 6 行使用 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1）；B16/A16 及 F32 4/2/1 尾使用默认 K4；所有奇数 M 的尾行都并入 blocked；
-- RHS N 连续且 M>=4/K>=128/N>=64 时走 direct N AVX2：KC=128、4/2/1 行、16 列，N 尾委托 scalar；
+- RHS N 连续且 M>=4/K>=128/N>=64 时走 direct N AVX2：KC=128、6/4/2/1 行、16 列（6/4 行 K2，2/1 行 K4），N 尾由 8 列 masked AVX2 尾块覆盖；
 - 所有尾块都有显式的 6/4/2、直连 3/2/1 行块与 4/2/1 列余数 kernel 覆盖，不依赖越界写；
 - B16/A16 跟随同一 tile 结构，但按各自数值合同保留 widening、幅值门和 FP32 输出块；
 - packed-B 是 candidate，不改变 identity 默认路径。
@@ -1170,7 +1171,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 
 | 常量 | 值 | 所属 |
 |---|---:|---|
-| `kGemmAvx2KC` | 512 | 所有 AVX2 F32/B16/A16 blocked 的 K panel |
+| `kGemmAvx2KContiguousKC` | 512 | 所有 AVX2 F32/B16/A16 blocked 的 K panel |
 | `kGemmAvx2NR` | 16 | 微内核 N 宽、B panel 行宽 |
 | `kGemmAvx2MR6` | 6 | 满 tile 行数 |
 | `kGemmAvx2MB` | 48 | B16 packed-A / A16 的 M block；packed-B 另有同值 `kPackedBMB` |
@@ -1178,7 +1179,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 | `kPackedBNR` | 16 | packed-B 的 N block |
 | `kPackedBKC` | 512 | packed-B 的 K panel |
 | packed-B blocked 最小 M | 9 | `PlanPackedB` |
-| F32 N 连续 KC | 128 | `RunNContiguousDriverAvx2` 的 K panel |
+| `kGemmAvx2NContiguousKC` | 128 | `RunNContiguousDriverAvx2` / `RunNContiguousMaskedTailAvx2` 的 K panel |
 | F32 N 连续阈值 | `M>=4,K>=128,N>=64` | `CanUseF32NContiguousAvx2` |
 | K 连续 16 列组 | `3<=M<=9,K>=128,N>16` | `PlanF32KContiguousAvx2` 的 `kUnpackedNBlock16` |
 | K 连续 full-N | `M<=8` 或 `N<16` | `PlanF32KContiguousAvx2` 的 `kUnpackedFullN` |

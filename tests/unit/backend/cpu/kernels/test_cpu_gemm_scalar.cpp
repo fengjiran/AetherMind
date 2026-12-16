@@ -1,5 +1,7 @@
+#include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
 #include "inference/test_malloc_interposer.h"
+#include "test_cpu_gemm_helpers.h"
 
 #include <algorithm>
 #include <array>
@@ -14,42 +16,12 @@
 namespace {
 
 using namespace aethermind;
+using namespace aethermind::test;
 
 enum class RhsLayout {
     kNContiguous,
     kKContiguous,
 };
-
-float TestValue(size_t index) {
-    return static_cast<float>(static_cast<int64_t>((index * 17U + 5U) % 29U) - 14) * 0.125F;
-}
-
-void FillValues(std::vector<float>& values) {
-    for (size_t index = 0; index < values.size(); ++index) {
-        values[index] = TestValue(index);
-    }
-}
-
-void ExpectCandidateNearReference(const cpu::detail::GemmArgs& candidate_args,
-                                  const cpu::detail::GemmArgs& reference_args) {
-    cpu::detail::RunGemmA32B32Scalar(candidate_args);
-    cpu::detail::RunGemmA32B32Reference(reference_args);
-
-    for (int64_t row = 0; row < candidate_args.m; ++row) {
-        for (int64_t col = 0; col < candidate_args.n; ++col) {
-            const float actual = reinterpret_cast<const float*>(candidate_args.c)[row * candidate_args.c_m_stride +
-                                                                                  col * candidate_args.c_n_stride];
-            const float expected = reinterpret_cast<const float*>(reference_args.c)[row * reference_args.c_m_stride +
-                                                                                    col * reference_args.c_n_stride];
-            const float absolute_error = std::fabs(actual - expected);
-            const float relative_error = absolute_error / std::max(std::fabs(expected), 1.0e-6F);
-            EXPECT_TRUE(absolute_error <= 1.0e-4F || relative_error <= 1.0e-4F)
-                    << "row=" << row << " col=" << col << " actual=" << actual
-                    << " expected=" << expected << " absolute_error=" << absolute_error
-                    << " relative_error=" << relative_error;
-        }
-    }
-}
 
 struct ScalarFastPathCase {
     RhsLayout layout;
@@ -99,7 +71,7 @@ TEST_P(CPUKernelGemmScalarFastPathTest, MatchesDoubleReferenceWithinF32ErrorBudg
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    ExpectCandidateNearReference(candidate_args, reference_args);
+    ExpectGemmNearReference(candidate_args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
     for (int64_t row = 0; row < test_case.m; ++row) {
         for (int64_t col = test_case.n; col < output_m_stride; ++col) {
             EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + col)], 31.0F)
@@ -208,7 +180,7 @@ TEST(CPUKernelGemmScalar, KContiguousMultiRowPaddedAndUnalignedMatchesReference)
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_storage.data() + 1);
-    ExpectCandidateNearReference(candidate_args, reference_args);
+    ExpectGemmNearReference(candidate_args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
     EXPECT_EQ(candidate_storage.front(), 19.0F);
     EXPECT_EQ(reference_storage.front(), -23.0F);
 }
@@ -247,7 +219,7 @@ TEST(CPUKernelGemmScalar, NContiguousMultiRowPaddedAndUnalignedMatchesReference)
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_storage.data() + 1);
-    ExpectCandidateNearReference(candidate_args, reference_args);
+    ExpectGemmNearReference(candidate_args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
 }
 
 TEST(CPUKernelGemmScalar, NContiguousBlocksOverwriteNanOutputAndPreserveUnalignedGuards) {
@@ -296,7 +268,7 @@ TEST(CPUKernelGemmScalar, NContiguousBlocksOverwriteNanOutputAndPreserveUnaligne
     };
     auto reference_args = args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data() + 1);
-    ExpectCandidateNearReference(args, reference_args);
+    ExpectGemmNearReference(args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
     EXPECT_EQ(lhs, original_lhs);
     EXPECT_EQ(rhs, original_rhs);
     EXPECT_EQ(output.front(), guard);
@@ -457,7 +429,7 @@ TEST(CPUKernelGemmScalar, FallsBackToReferenceForNonCanonicalStrides) {
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    ExpectCandidateNearReference(candidate_args, reference_args);
+    ExpectGemmNearReference(candidate_args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
     for (int64_t row = 0; row < m; ++row) {
         for (int64_t col = 0; col < n; ++col) {
             EXPECT_EQ(reinterpret_cast<const float*>(candidate_args.c)[row * candidate_args.c_m_stride +
@@ -501,7 +473,7 @@ TEST(CPUKernelGemmScalar, M1NonUnitOutputStrideFallsBackToReference) {
     };
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    ExpectCandidateNearReference(candidate_args, reference_args);
+    ExpectGemmNearReference(candidate_args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
     for (int64_t col = 0; col < n; ++col) {
         EXPECT_EQ(candidate_output[static_cast<size_t>(col * candidate_args.c_n_stride)],
                   reference_output[static_cast<size_t>(col * reference_args.c_n_stride)]);
@@ -593,6 +565,109 @@ TEST(CPUKernelGemmScalar, OverwritesExistingOutput) {
     });
     EXPECT_FLOAT_EQ(output[0], -0.5F);
     EXPECT_FLOAT_EQ(output[1], -4.5F);
+}
+
+
+TEST(CPUKernelGemmScalar, AcceptsNullOutputForZeroColumns) {
+    constexpr int64_t k = 16;
+    const std::array<float, 9 * k> lhs{};
+    for (const int64_t m: {2, 9}) {
+        const cpu::detail::GemmArgs args = cpu::detail::GemmArgs{
+                .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                .b = nullptr,
+                .c = nullptr,
+                .m = m,
+                .n = 0,
+                .k = k,
+                .a_m_stride = k,
+                .a_k_stride = 1,
+                .b_k_stride = 1,
+                .b_n_stride = k,
+                .c_m_stride = 3,
+                .c_n_stride = 1,
+        };
+        cpu::detail::RunGemmA32B32Scalar(args);
+    }
+}
+
+TEST(CPUKernelGemmScalar, PreservesZeroDimensionSemantics) {
+    std::array<float, 8> zero_output{};
+    zero_output.fill(-7.0F);
+    cpu::detail::RunGemmA32B32Scalar(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = reinterpret_cast<std::byte*>(zero_output.data()),
+            .m = 1,
+            .n = 3,
+            .k = 0,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 5,
+            .c_n_stride = 1,
+    });
+    for (int64_t col = 0; col < 3; ++col) {
+        EXPECT_EQ(zero_output[static_cast<size_t>(col)], 0.0F);
+        EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)]));
+    }
+
+    cpu::detail::RunGemmA32B32Scalar(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = nullptr,
+            .m = 0,
+            .n = 3,
+            .k = 7,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 0,
+            .c_n_stride = 0,
+    });
+    cpu::detail::RunGemmA32B32Scalar(cpu::detail::GemmArgs{
+            .a = nullptr,
+            .b = nullptr,
+            .c = nullptr,
+            .m = 1,
+            .n = 0,
+            .k = 7,
+            .a_m_stride = 0,
+            .a_k_stride = 0,
+            .b_k_stride = 0,
+            .b_n_stride = 0,
+            .c_m_stride = 0,
+            .c_n_stride = 0,
+    });
+}
+
+TEST(CPUKernelGemmScalar, HandlesLayoutOutsideAvx2Contract) {
+    constexpr std::array<float, 6> lhs{1.0F, 99.0F, -2.0F, 99.0F, 0.5F, 99.0F};
+    constexpr std::array<float, 6> rhs{2.0F, 1.0F, -1.0F, -0.5F, 3.0F, 4.0F};
+    std::array<float, 2> actual{};
+    std::array<float, 2> expected{};
+    const auto args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(actual.data()),
+            .m = 1,
+            .n = 2,
+            .k = 3,
+            .a_m_stride = 1,
+            .a_k_stride = 2,
+            .b_k_stride = 2,
+            .b_n_stride = 1,
+            .c_m_stride = 2,
+            .c_n_stride = 1,
+    };
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args),
+              cpu::detail::F32RhsContiguity::kUnsupported);
+    cpu::detail::RunGemmA32B32Scalar(args);
+    auto reference_args = args;
+    reference_args.c = reinterpret_cast<std::byte*>(expected.data());
+    cpu::detail::RunGemmA32B32Reference(reference_args);
+    EXPECT_EQ(actual, expected);
 }
 
 } // namespace

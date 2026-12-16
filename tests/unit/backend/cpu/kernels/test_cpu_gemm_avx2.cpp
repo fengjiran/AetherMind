@@ -1,65 +1,32 @@
-#include "aethermind/backend/cpu/cpu_info.h"
+#include "aethermind/backend/cpu/cpu_backend.h"
+#include "aethermind/backend/cpu/cpu_packed_weight_layout.h"
+#include "aethermind/backend/kernel_context.h"
+#include "aethermind/base/macros.h"
+#include "backend/cpu/cpu_backend_internal.h"
 #include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
+#include "test_cpu_gemm_helpers.h"
+#include "test_utils/test_allocator.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
+#include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
 
 using namespace aethermind;
+using namespace aethermind::test;
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-
-float TestValue(size_t index) {
-    return static_cast<float>(static_cast<int64_t>((index * 17U + 5U) % 29U) - 14) * 0.125F;
-}
-
-void FillValues(std::vector<float>& values) {
-    for (size_t index = 0; index < values.size(); ++index) {
-        values[index] = TestValue(index);
-    }
-}
-
-bool CanExecuteAvx2Fma() {
-    const auto capabilities = cpu::DetectCpuCapabilities();
-    return capabilities.ok() &&
-           capabilities->effective_features.Contains(CpuFeature::kAvx2) &&
-           capabilities->effective_features.Contains(CpuFeature::kFma);
-}
-
-using GemmRunner = void (*)(const cpu::detail::GemmArgs&) noexcept;
-
-void ExpectGemmNearReference(const cpu::detail::GemmArgs& candidate_args,
-                             const cpu::detail::GemmArgs& reference_args,
-                             GemmRunner run_candidate) {
-    run_candidate(candidate_args);
-    cpu::detail::RunGemmA32B32Reference(reference_args);
-
-    const float scale_adjusted_absolute_tolerance =
-            2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(candidate_args.k));
-    for (int64_t row = 0; row < candidate_args.m; ++row) {
-        for (int64_t col = 0; col < candidate_args.n; ++col) {
-            const float actual = reinterpret_cast<const float*>(candidate_args.c)[row * candidate_args.c_m_stride +
-                                                                                  col * candidate_args.c_n_stride];
-            const float expected = reinterpret_cast<const float*>(reference_args.c)[row * reference_args.c_m_stride +
-                                                                                    col * reference_args.c_n_stride];
-            const float absolute_error = std::fabs(actual - expected);
-            const float relative_error = absolute_error / std::max(std::fabs(expected), 1.0e-6F);
-            EXPECT_TRUE(absolute_error <= scale_adjusted_absolute_tolerance ||
-                        relative_error <= 2.0e-4F)
-                    << "row=" << row << " col=" << col << " actual=" << actual
-                    << " expected=" << expected << " absolute_error=" << absolute_error
-                    << " relative_error=" << relative_error;
-        }
-    }
-}
 
 struct Avx2FastPathCase {
     int64_t k;
@@ -384,11 +351,19 @@ INSTANTIATE_TEST_SUITE_P(
                 SmallMShape{11, 2048, 1024},
                 SmallMShape{11, 2047, 1024},
                 SmallMShape{11, 2048, 1023},
+                SmallMShape{9, 33, 9},
+                SmallMShape{10, 17, 17},
+                SmallMShape{11, 31, 31},
+                SmallMShape{15, 513, 15},
                 SmallMShape{16, 1024, 33},
+                SmallMShape{17, 511, 65},
+                SmallMShape{33, 4097, 17},
                 SmallMShape{64, 128, 103},
+                SmallMShape{64, 512, 129},
                 SmallMShape{65, 4097, 33},
                 SmallMShape{128, 1024, 264},
-                SmallMShape{129, 256, 55}),
+                SmallMShape{129, 256, 55},
+                SmallMShape{129, 1025, 264}),
         SmallMShapeName);
 
 TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
@@ -585,34 +560,158 @@ TEST(CPUKernelGemmAvx2, NContiguousEntryMatchesReference) {
     }
 }
 
-#endif
+TEST(CPUKernelGemmAvx2Blocked, OverwritesNanPrefilledOutput) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
 
-TEST(CPUKernelGemmScalar, AcceptsNullOutputForZeroColumns) {
-    constexpr int64_t k = 16;
-    const std::array<float, 9 * k> lhs{};
-    for (const int64_t m: {2, 9}) {
-        const cpu::detail::GemmArgs args = cpu::detail::GemmArgs{
-                .a = reinterpret_cast<const std::byte*>(lhs.data()),
-                .b = nullptr,
-                .c = nullptr,
-                .m = m,
-                .n = 0,
-                .k = k,
-                .a_m_stride = k,
-                .a_k_stride = 1,
-                .b_k_stride = 1,
-                .b_n_stride = k,
-                .c_m_stride = 3,
-                .c_n_stride = 1,
-        };
-        cpu::detail::RunGemmA32B32Scalar(args);
+    constexpr int64_t m = 10;
+    constexpr int64_t k = 512;
+    constexpr int64_t n = 17;
+    std::vector<float> lhs(static_cast<size_t>(m * k));
+    std::vector<float> rhs(static_cast<size_t>(n * k));
+    std::vector<float> candidate_output(static_cast<size_t>(m * n),
+                                        std::numeric_limits<float>::quiet_NaN());
+    std::vector<float> reference_output(static_cast<size_t>(m * n),
+                                        std::numeric_limits<float>::quiet_NaN());
+    FillValues(lhs);
+    FillValues(rhs);
+
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
+    auto reference_args = candidate_args;
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
+    ExpectGemmNearReference(candidate_args, reference_args, &RunGemmViaSelector);
+    for (const float value: candidate_output) {
+        EXPECT_TRUE(std::isfinite(value));
     }
 }
 
-TEST(CPUKernelGemmScalar, PreservesZeroDimensionSemantics) {
+TEST(CPUKernelGemmAvx2Blocked, CancelsAcrossKPanelsInAscendingOrder) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
+
+    // Alternating +1/-1 products over an even K: ascending accumulation keeps
+    // every partial sum in {-1, 0, +1} exactly, so the result must be exactly
+    // +0.0 across K panels. M >= 9 and N = NR keep the production entry fully
+    // on the blocked path (12 rows decompose to two 6-row tiles).
+    constexpr int64_t m = 12;
+    constexpr int64_t k = 1024;
+    constexpr int64_t n = 16;
+    std::vector<float> lhs(static_cast<size_t>(m * k));
+    std::vector<float> rhs(static_cast<size_t>(n * k), 1.0F);
+    for (int64_t row = 0; row < m; ++row) {
+        for (int64_t index = 0; index < k; ++index) {
+            lhs[static_cast<size_t>(row * k + index)] = (index % 2 == 0) ? 1.0F : -1.0F;
+        }
+    }
+
+    std::vector<float> output(static_cast<size_t>(m * n), -7.0F);
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(output.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
+    RunGemmViaSelector(candidate_args);
+    for (const float value: output) {
+        EXPECT_EQ(value, 0.0F);
+        EXPECT_FALSE(std::signbit(value));
+    }
+}
+
+TEST(CPUKernelGemmAvx2, RoutesSmallMAndNContiguousShapesThroughSelector) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
+
+    // The production entry uses the unpacked small-M tiles here.
+    constexpr int64_t small_m = 3;
+    constexpr int64_t k = 257;
+    constexpr int64_t n = 129;
+    std::vector<float> lhs(static_cast<size_t>(small_m * k));
+    std::vector<float> rhs(static_cast<size_t>(n * k));
+    std::vector<float> candidate_output(static_cast<size_t>(small_m * n), 7.0F);
+    std::vector<float> reference_output(static_cast<size_t>(small_m * n), -11.0F);
+    FillValues(lhs);
+    FillValues(rhs);
+
+    const cpu::detail::GemmArgs small_m_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+            .m = small_m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
+    auto small_m_reference_args = small_m_args;
+    small_m_reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
+    ExpectGemmNearReference(small_m_args, small_m_reference_args, &RunGemmViaSelector);
+
+    // The production entry selects the N-contiguous SIMD path here.
+    constexpr int64_t m = 16;
+    constexpr int64_t rhs_k_stride = n + 4;
+    std::vector<float> strided_lhs(static_cast<size_t>(m * (k + 3)));
+    std::vector<float> strided_rhs(static_cast<size_t>(k * rhs_k_stride));
+    std::vector<float> strided_candidate(static_cast<size_t>(m * (n + 4)), 5.0F);
+    std::vector<float> strided_reference(static_cast<size_t>(m * (n + 4)), -9.0F);
+    FillValues(strided_lhs);
+    FillValues(strided_rhs);
+
+    const cpu::detail::GemmArgs strided_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(strided_lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(strided_rhs.data()),
+            .c = reinterpret_cast<std::byte*>(strided_candidate.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k + 3,
+            .a_k_stride = 1,
+            .b_k_stride = rhs_k_stride,
+            .b_n_stride = 1,
+            .c_m_stride = n + 4,
+            .c_n_stride = 1,
+    };
+    auto strided_reference_args = strided_args;
+    strided_reference_args.c = reinterpret_cast<std::byte*>(strided_reference.data());
+    ExpectGemmNearReference(strided_args, strided_reference_args, &RunGemmViaSelector);
+}
+
+TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
+
     std::array<float, 8> zero_output{};
     zero_output.fill(-7.0F);
-    cpu::detail::RunGemmA32B32Scalar(cpu::detail::GemmArgs{
+    RunGemmViaSelector(cpu::detail::GemmArgs{
             .a = nullptr,
             .b = nullptr,
             .c = reinterpret_cast<std::byte*>(zero_output.data()),
@@ -631,7 +730,7 @@ TEST(CPUKernelGemmScalar, PreservesZeroDimensionSemantics) {
         EXPECT_FALSE(std::signbit(zero_output[static_cast<size_t>(col)]));
     }
 
-    cpu::detail::RunGemmA32B32Scalar(cpu::detail::GemmArgs{
+    RunGemmViaSelector(cpu::detail::GemmArgs{
             .a = nullptr,
             .b = nullptr,
             .c = nullptr,
@@ -645,49 +744,517 @@ TEST(CPUKernelGemmScalar, PreservesZeroDimensionSemantics) {
             .c_m_stride = 0,
             .c_n_stride = 0,
     });
-    cpu::detail::RunGemmA32B32Scalar(cpu::detail::GemmArgs{
-            .a = nullptr,
+    constexpr int64_t k = 16;
+    const std::array<float, 9 * k> lhs{};
+    const cpu::detail::GemmArgs empty_output = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
             .b = nullptr,
             .c = nullptr,
-            .m = 1,
+            .m = 9,
             .n = 0,
-            .k = 7,
-            .a_m_stride = 0,
-            .a_k_stride = 0,
-            .b_k_stride = 0,
-            .b_n_stride = 0,
-            .c_m_stride = 0,
-            .c_n_stride = 0,
-    });
-}
-
-TEST(CPUKernelGemmScalar, HandlesLayoutOutsideAvx2Contract) {
-    constexpr std::array<float, 6> lhs{1.0F, 99.0F, -2.0F, 99.0F, 0.5F, 99.0F};
-    constexpr std::array<float, 6> rhs{2.0F, 1.0F, -1.0F, -0.5F, 3.0F, 4.0F};
-    std::array<float, 2> actual{};
-    std::array<float, 2> expected{};
-    const auto args = cpu::detail::GemmArgs{
-            .a = reinterpret_cast<const std::byte*>(lhs.data()),
-            .b = reinterpret_cast<const std::byte*>(rhs.data()),
-            .c = reinterpret_cast<std::byte*>(actual.data()),
-            .m = 1,
-            .n = 2,
-            .k = 3,
-            .a_m_stride = 1,
-            .a_k_stride = 2,
-            .b_k_stride = 2,
-            .b_n_stride = 1,
-            .c_m_stride = 2,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = 3,
             .c_n_stride = 1,
     };
-    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args),
-              cpu::detail::F32RhsContiguity::kUnsupported);
-    cpu::detail::RunGemmA32B32Scalar(args);
-    auto reference_args = args;
-    reference_args.c = reinterpret_cast<std::byte*>(expected.data());
-    cpu::detail::RunGemmA32B32Reference(reference_args);
-    EXPECT_EQ(actual, expected);
+    RunGemmViaSelector(empty_output);
 }
+
+
+std::unique_ptr<PackedWeight> PackBpanel(int64_t n,
+                                         int64_t k,
+                                         std::vector<float>& weights,
+                                         const KernelSelector& selector) {
+    const int64_t shape[] = {n, k};
+    const int64_t strides[] = {k, 1};
+    const TensorView weight_view(
+            weights.data(), DataType::Float32(), shape, strides);
+    const std::array<TensorView, 1> components{weight_view};
+    auto packed = cpu::internal::PackWeightsWithRecipe(
+            OpType::kLinear, components, selector,
+            cpu::CpuBPanelF32Kc512Nr16Recipe(), test::TestCpuAllocator());
+    if (!packed.ok()) {
+        ADD_FAILURE() << packed.status().ToString();
+        return nullptr;
+    }
+    return std::move(*packed);
+}
+
+using PackedGemmDriver = Status (*)(const cpu::detail::PackedGemmF32Args&) noexcept;
+
+void ExpectPackedDriverMatchesReference(int64_t m,
+                                        int64_t n,
+                                        int64_t k,
+                                        int64_t logical_n,
+                                        int64_t weight_n_offset,
+                                        PackedGemmDriver driver) {
+    const int64_t output_n = n;
+    const int64_t output_stride = output_n + 3;
+    std::vector<float> lhs(static_cast<size_t>(m * k));
+    std::vector<float> weights(static_cast<size_t>(logical_n * k));
+    std::vector<float> packed_output(static_cast<size_t>(m * output_stride), -7.0F);
+    std::vector<float> reference_output(static_cast<size_t>(m * output_stride), 13.0F);
+    FillValues(lhs);
+    FillValues(weights);
+
+    KernelSelector selector{
+            .device_type = DeviceType::kCPU,
+            .act_dtype = DataType::Float32(),
+            .output_dtype = DataType::Float32(),
+            .weight_dtype = DataType::Float32(),
+            .weight_format = WeightFormat::kPacked,
+            .phase = ExecPhase::kBoth,
+    };
+    auto artifact = PackBpanel(logical_n, k, weights, selector);
+    ASSERT_NE(artifact, nullptr);
+    const auto* const packed_data = static_cast<const float*>(artifact->storage().data());
+    const int64_t n_blocks = logical_n / cpu::kCpuBPanelF32Kc512Nr16NR +
+                             (logical_n % cpu::kCpuBPanelF32Kc512Nr16NR != 0);
+    const cpu::detail::PackedGemmF32Args packed_args{
+            .gemm = cpu::detail::GemmArgs{
+                    .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                    .b = nullptr,
+                    .c = reinterpret_cast<std::byte*>(packed_output.data()),
+                    .m = m,
+                    .n = output_n,
+                    .k = k,
+                    .a_m_stride = k,
+                    .a_k_stride = 1,
+                    .b_k_stride = 0,
+                    .b_n_stride = 0,
+                    .c_m_stride = output_stride,
+                    .c_n_stride = 1,
+            },
+            .packed_b = reinterpret_cast<const std::byte*>(packed_data),
+            .packed_nbytes = artifact->storage().nbytes(),
+            .logical_n = logical_n,
+            .logical_k = k,
+            .weight_n_offset = weight_n_offset,
+            .n_blocks = n_blocks,
+    };
+    const cpu::detail::GemmArgs reference_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(weights.data() + weight_n_offset * k),
+            .c = reinterpret_cast<std::byte*>(reference_output.data()),
+            .m = m,
+            .n = output_n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = output_stride,
+            .c_n_stride = 1,
+    };
+
+    const Status packed_status = driver(packed_args);
+    ASSERT_TRUE(packed_status.ok()) << packed_status.ToString();
+    cpu::detail::RunGemmA32B32Reference(reference_args);
+    const float absolute_tolerance =
+            2.0e-4F + 2.0e-5F * std::sqrt(static_cast<float>(k));
+    for (int64_t row = 0; row < m; ++row) {
+        for (int64_t col = 0; col < output_n; ++col) {
+            const size_t index = static_cast<size_t>(row * output_stride + col);
+            const float absolute_error = std::fabs(packed_output[index] -
+                                                   reference_output[index]);
+            const float relative_error = absolute_error /
+                                         std::max(std::fabs(reference_output[index]), 1.0e-6F);
+            EXPECT_TRUE(absolute_error <= absolute_tolerance || relative_error <= 2.0e-4F)
+                    << "row=" << row << " col=" << col
+                    << " actual=" << packed_output[index]
+                    << " expected=" << reference_output[index];
+        }
+        for (int64_t col = output_n; col < output_stride; ++col) {
+            EXPECT_EQ(packed_output[static_cast<size_t>(row * output_stride + col)],
+                      -7.0F)
+                    << "output guard row=" << row << " col=" << col;
+        }
+    }
+}
+
+TEST(CPUKernelGemmPackedB, ScanSupportsUnalignedOutputSliceKPanelsAndNtail) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    ExpectPackedDriverMatchesReference(1, 30, 513, 37, 3, &cpu::detail::RunGemmA32B32PackedBScan);
+}
+
+TEST(CPUKernelGemmPackedB, ReferenceEntryMatchesUnpackedReference) {
+    ExpectPackedDriverMatchesReference(9, 16, 513, 32, 16, &cpu::detail::RunGemmA32B32PackedBReference);
+}
+
+TEST(CPUKernelGemmPackedB, BlockedHandlesMAndNTailsWithoutOverwritingEdges) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    ExpectPackedDriverMatchesReference(11, 19, 33, 35, 16, &cpu::detail::RunGemmA32B32PackedB);
+}
+
+TEST(CPUKernelGemmPackedB, SelectsScanWhenLargeMHasNoFullColumnTile) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    ExpectPackedDriverMatchesReference(9, 15, 513, 31, 16, &cpu::detail::RunGemmA32B32PackedB);
+}
+
+TEST(CPUKernelGemmPackedB, ZeroKWritesPositiveZeroToStridedOutput) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    constexpr int64_t m = 9;
+    constexpr int64_t n = 3;
+    constexpr int64_t output_stride = n * 2 + 1;
+    std::array<float, m * output_stride> output;
+    output.fill(-7.0F);
+    // Row-major output with padded rows: one unit stride, so the contract can
+    // express it. Padded columns must stay untouched by the zero-K write.
+    const cpu::detail::PackedGemmF32Args packed{
+            .gemm = cpu::detail::GemmArgs{
+                    .a = nullptr,
+                    .b = nullptr,
+                    .c = reinterpret_cast<std::byte*>(output.data()),
+                    .m = m,
+                    .n = n,
+                    .k = 0,
+                    .a_m_stride = 0,
+                    .a_k_stride = 0,
+                    .b_k_stride = 0,
+                    .b_n_stride = 0,
+                    .c_m_stride = output_stride,
+                    .c_n_stride = 1,
+            },
+            .logical_n = n,
+            .n_blocks = 1,
+    };
+    const Status status = cpu::detail::RunGemmA32B32PackedB(packed);
+    ASSERT_TRUE(status.ok()) << status.ToString();
+    for (int64_t row = 0; row < m; ++row) {
+        for (int64_t col = 0; col < output_stride; ++col) {
+            const float value = output[row * output_stride + col];
+            if (col < n) {
+                EXPECT_EQ(value, 0.0F);
+                EXPECT_FALSE(std::signbit(value));
+            } else {
+                EXPECT_EQ(value, -7.0F);
+            }
+        }
+    }
+}
+
+TEST(CPUKernelGemmPackedB, ValidatesMetadataEvenWithEmptyOutput) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    cpu::detail::PackedGemmF32Args packed{
+            .gemm = cpu::detail::GemmArgs{
+                    .a = nullptr,
+                    .b = nullptr,
+                    .c = nullptr,
+                    .m = 9,
+                    .n = 0,
+                    .k = 0,
+                    .a_m_stride = 0,
+                    .a_k_stride = 0,
+                    .b_k_stride = 0,
+                    .b_n_stride = 0,
+                    .c_m_stride = 0,
+                    .c_n_stride = 0,
+            },
+            .logical_n = 16,
+            .n_blocks = 1,
+    };
+    EXPECT_TRUE(cpu::detail::RunGemmA32B32PackedB(packed).ok());
+    EXPECT_TRUE(cpu::detail::RunGemmA32B32PackedBReference(packed).ok());
+    packed.n_blocks = 0;
+    EXPECT_EQ(cpu::detail::RunGemmA32B32PackedB(packed), StatusCode::kInvalidArgument);
+    EXPECT_EQ(cpu::detail::RunGemmA32B32PackedBReference(packed), StatusCode::kInvalidArgument);
+}
+
+TEST(CPUKernelGemmPackedB, RejectsInconsistentArtifactMetadata) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+
+    constexpr int64_t n = 33;
+    constexpr int64_t k = 129;
+    std::vector<float> lhs(static_cast<size_t>(k));
+    std::vector<float> weights(static_cast<size_t>(n * k));
+    std::vector<float> output(static_cast<size_t>(n), 3.0F);
+    FillValues(lhs);
+    FillValues(weights);
+
+    const KernelSelector selector{
+            .device_type = DeviceType::kCPU,
+            .act_dtype = DataType::Float32(),
+            .output_dtype = DataType::Float32(),
+            .weight_dtype = DataType::Float32(),
+            .weight_format = WeightFormat::kPacked,
+            .phase = ExecPhase::kBoth,
+    };
+    auto artifact = PackBpanel(n, k, weights, selector);
+    ASSERT_NE(artifact, nullptr);
+    const auto* const packed_data =
+            static_cast<const float*>(artifact->storage().data());
+    const int64_t n_blocks = n / cpu::kCpuBPanelF32Kc512Nr16NR +
+                             (n % cpu::kCpuBPanelF32Kc512Nr16NR != 0);
+    const cpu::detail::PackedGemmF32Args base{
+            .gemm = cpu::detail::GemmArgs{
+                    .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                    .b = nullptr,
+                    .c = reinterpret_cast<std::byte*>(output.data()),
+                    .m = 1,
+                    .n = n,
+                    .k = k,
+                    .a_m_stride = k,
+                    .a_k_stride = 1,
+                    .b_k_stride = 0,
+                    .b_n_stride = 0,
+                    .c_m_stride = n,
+                    .c_n_stride = 1,
+            },
+            .packed_b = reinterpret_cast<const std::byte*>(packed_data),
+            .packed_nbytes = artifact->storage().nbytes(),
+            .logical_n = n,
+            .logical_k = k,
+            .weight_n_offset = 0,
+            .n_blocks = n_blocks,
+    };
+    ASSERT_TRUE(cpu::detail::RunGemmA32B32PackedB(base).ok());
+
+    auto wrong_blocks = base;
+    wrong_blocks.n_blocks += 1;
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(wrong_blocks).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(wrong_blocks).ok());
+
+    auto wrong_bytes = base;
+    wrong_bytes.packed_nbytes += sizeof(float);
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(wrong_bytes).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(wrong_bytes).ok());
+
+    auto wrong_logical_k = base;
+    wrong_logical_k.logical_k += 1;
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(wrong_logical_k).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(wrong_logical_k).ok());
+
+    auto misaligned = base;
+    misaligned.packed_b = reinterpret_cast<const std::byte*>(packed_data + 1);
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedB(misaligned).ok());
+    EXPECT_FALSE(cpu::detail::RunGemmA32B32PackedBReference(misaligned).ok());
+}
+
+struct PackedBlockedShape {
+    int64_t m;
+    int64_t n;
+    int64_t k;
+};
+
+std::string PackedBlockedShapeName(const testing::TestParamInfo<PackedBlockedShape>& info) {
+    return "M" + std::to_string(info.param.m) + "K" +
+           std::to_string(info.param.k) + "N" + std::to_string(info.param.n);
+}
+
+class CPUKernelGemmPackedBBlockedBoundaries : public testing::TestWithParam<PackedBlockedShape> {};
+
+TEST_P(CPUKernelGemmPackedBBlockedBoundaries, MatchesReferenceAcrossTileAndBlockEdges) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    // weight_n_offset = 16 keeps the blocked admission (NR-aligned slice)
+    // while exercising a non-zero logical N offset into the artifact.
+    const PackedBlockedShape test_case = GetParam();
+    ExpectPackedDriverMatchesReference(test_case.m, test_case.n, test_case.k,
+                                       test_case.n + 16, 16,
+                                       &cpu::detail::RunGemmA32B32PackedBBlocked);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+        BlockedTileEdges, CPUKernelGemmPackedBBlockedBoundaries,
+        testing::Values(
+                // 6/4/2-row decomposition edges inside one 48-row M block plus
+                // the 48-row block boundary and the single odd scan row.
+                PackedBlockedShape{9, 17, 33},
+                PackedBlockedShape{15, 19, 33},
+                PackedBlockedShape{17, 33, 35},
+                PackedBlockedShape{47, 19, 33},
+                PackedBlockedShape{48, 33, 35},
+                PackedBlockedShape{49, 19, 33},
+                PackedBlockedShape{63, 33, 513},
+                PackedBlockedShape{65, 17, 513}),
+        PackedBlockedShapeName);
+
+StatusOr<const KernelDef*> FindRegisteredLinearBpanelCandidate() {
+    KernelRegistry& global = KernelRegistry::Global();
+    AM_RETURN_IF_ERROR(global.Freeze());
+    AM_ASSIGN_OR_RETURN(const auto registered, global.FindByOpType(OpType::kLinear));
+    const auto candidate = std::find_if(
+            registered.begin(), registered.end(), [](const KernelDef* descriptor) {
+                return descriptor->name == "cpu::linear_f32_w32_packed_bpanel_candidate";
+            });
+    if (candidate == registered.end()) {
+        return Status::NotFound("Packed-B Linear candidate descriptor is not registered");
+    }
+    return *candidate;
+}
+
+TEST(CPUKernelGemmPackedB, RegisteredLinearCandidateAcceptsZeroRows) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    const auto candidate = FindRegisteredLinearBpanelCandidate();
+    ASSERT_TRUE(candidate.ok()) << candidate.status().ToString();
+
+    constexpr int64_t k = cpu::kCpuBPanelF32Kc512Nr16KC;
+    constexpr int64_t n = cpu::kCpuBPanelF32Kc512Nr16NR;
+    constexpr size_t alignment = cpu::kCpuBPanelF32Kc512Nr16Alignment;
+    alignas(alignment) static constexpr std::array<float, k * n> panel{};
+    const int64_t weight_shape[] = {n, k};
+    const int64_t input_shape[] = {0, k};
+    const int64_t output_shape[] = {0, n};
+    const int64_t input_strides[] = {k, 1};
+    const int64_t output_strides[] = {n, 1};
+    const auto dtype = DataType::Float32();
+    const std::array inputs{TensorView(nullptr, dtype, input_shape, input_strides)};
+    const std::array outputs{MutableTensorView(nullptr, dtype, output_shape, output_strides)};
+    const KernelParamsBuildContext binding{
+            .inputs = inputs,
+            .outputs = outputs,
+            .packed_weight = PackedWeightView{
+                    .data = panel.data(),
+                    .nbytes = sizeof(panel),
+                    .logical_dtype = dtype,
+                    .logical_shape = weight_shape,
+                    .recipe_layout = cpu::kCpuBPanelF32Kc512Nr16Layout,
+                    .recipe_alignment = alignment,
+                    .alignment = alignment,
+            },
+    };
+
+    alignas(std::max_align_t) std::array<std::byte, kMaxKernelParamsSize> params{};
+    const Status bound = (*candidate)->params_builder(binding, params.data());
+    ASSERT_TRUE(bound.ok()) << bound.ToString();
+    const Status executed = (*candidate)->kernel_func(KernelContext{
+            .device_type = DeviceType::kCPU,
+            .kernel_params = params.data(),
+    });
+    EXPECT_TRUE(executed.ok()) << executed.ToString();
+}
+
+TEST(CPUKernelGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM candidate is unavailable on this host";
+    }
+    const auto capabilities = cpu::DetectCpuCapabilities();
+    ASSERT_TRUE(capabilities.ok()) << capabilities.status().ToString();
+    const auto candidate = FindRegisteredLinearBpanelCandidate();
+    ASSERT_TRUE(candidate.ok()) << candidate.status().ToString();
+
+    KernelRegistry isolated_registry;
+    ASSERT_TRUE(isolated_registry.Register(**candidate).ok());
+    ASSERT_TRUE(isolated_registry.Freeze().ok());
+    const KernelSelector selector{
+            .device_type = DeviceType::kCPU,
+            .act_dtype = DataType::Float32(),
+            .output_dtype = DataType::Float32(),
+            .weight_dtype = DataType::Float32(),
+            .weight_format = WeightFormat::kPacked,
+            .phase = ExecPhase::kBoth,
+    };
+    const auto resolved_descriptor = cpu::internal::ResolveEligibleDescriptor(
+            isolated_registry, OpType::kLinear, selector,
+            capabilities->effective_features);
+    ASSERT_TRUE(resolved_descriptor.ok()) << resolved_descriptor.status().ToString();
+    ASSERT_EQ((*resolved_descriptor)->name,
+              "cpu::linear_f32_w32_packed_bpanel_candidate");
+
+    const auto candidate_recipe = cpu::internal::ResolvePackingRecipeFromRegistry(
+            isolated_registry, OpType::kLinear, selector,
+            capabilities->effective_features);
+    ASSERT_TRUE(candidate_recipe.ok()) << candidate_recipe.status().ToString();
+    EXPECT_EQ(*candidate_recipe, (*resolved_descriptor)->packing_recipe);
+
+    constexpr int64_t m = 9;
+    constexpr int64_t n = 32;
+    constexpr int64_t k = 33;
+    const int64_t input_shape[] = {m, k};
+    const int64_t input_strides[] = {k, 1};
+    const int64_t weight_shape[] = {n, k};
+    const int64_t weight_strides[] = {k, 1};
+    const int64_t output_shape[] = {m, n};
+    const int64_t output_stride = n + 3;
+    const int64_t output_strides[] = {output_stride, 1};
+    std::vector<float> input(static_cast<size_t>(m * k));
+    std::vector<float> weights(static_cast<size_t>(n * k));
+    std::vector<float> output(static_cast<size_t>(m * output_stride), -9.0F);
+    std::vector<float> expected(static_cast<size_t>(m * output_stride), 17.0F);
+    FillValues(input);
+    FillValues(weights);
+    const TensorView input_view(
+            input.data(), DataType::Float32(), input_shape, input_strides);
+    const TensorView weight_view(
+            weights.data(), DataType::Float32(), weight_shape, weight_strides);
+    const std::array<TensorView, 1> components{weight_view};
+    auto packed = cpu::internal::PackWeightsWithRecipe(
+            OpType::kLinear, components, selector, *candidate_recipe, test::TestCpuAllocator());
+    ASSERT_TRUE(packed.ok()) << packed.status().ToString();
+    ASSERT_EQ((*packed)->recipe(), *candidate_recipe);
+    const PackedWeightView packed_view{
+            .data = (*packed)->storage().data(),
+            .nbytes = (*packed)->storage().nbytes(),
+            .logical_dtype = (*packed)->logical_dtype(),
+            .logical_shape = (*packed)->logical_shape(),
+            .recipe_layout = (*packed)->recipe().layout,
+            .recipe_alignment = (*packed)->recipe().alignment,
+            .alignment = (*packed)->storage().alignment(),
+    };
+    const std::array<MutableTensorView, 1> outputs{
+            MutableTensorView(output.data(), DataType::Float32(),
+                              output_shape, output_strides)};
+    alignas(std::max_align_t) std::array<std::byte, kMaxKernelParamsSize> params{};
+    ASSERT_TRUE((*resolved_descriptor)->params_builder(KernelParamsBuildContext{
+                                                               .inputs = std::span<const TensorView>(&input_view, 1),
+                                                               .outputs = outputs,
+                                                               .packed_weight = packed_view,
+                                                       },
+                                                       params.data())
+                        .ok());
+    ASSERT_TRUE((*resolved_descriptor)->kernel_func(KernelContext{
+                                                            .device_type = DeviceType::kCPU,
+                                                            .kernel_params = params.data(),
+                                                    })
+                        .ok());
+
+    const cpu::detail::GemmArgs reference = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(input.data()),
+            .b = reinterpret_cast<const std::byte*>(weights.data()),
+            .c = reinterpret_cast<std::byte*>(expected.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = output_stride,
+            .c_n_stride = 1,
+    };
+    cpu::detail::RunGemmA32B32Reference(reference);
+    for (int64_t row = 0; row < m; ++row) {
+        for (int64_t col = 0; col < n; ++col) {
+            const size_t index = static_cast<size_t>(row * output_stride + col);
+            EXPECT_NEAR(output[index], expected[index], 2.0e-3F)
+                    << "row=" << row << " col=" << col;
+        }
+        for (int64_t col = n; col < output_stride; ++col) {
+            EXPECT_EQ(output[static_cast<size_t>(row * output_stride + col)], -9.0F)
+                    << "output guard row=" << row << " col=" << col;
+        }
+    }
+}
+
+#endif
 
 cpu::detail::GemmArgs MakePlanArgs(int64_t m, int64_t n, int64_t k,
                                    int64_t rhs_k_stride, int64_t rhs_n_stride) {
@@ -707,7 +1274,7 @@ cpu::detail::GemmArgs MakePlanArgs(int64_t m, int64_t n, int64_t k,
     };
 }
 
-TEST(CPUKernelGemmAvx2Policy, RejectsZeroDimensionsAndNonUnitStrides) {
+TEST(CPUKernelGemmPolicy, RejectsZeroDimensionsAndNonUnitStrides) {
     using cpu::detail::F32RhsContiguity;
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(0, 8, 8, 1, 1)),
               F32RhsContiguity::kUnsupported);
@@ -725,7 +1292,7 @@ TEST(CPUKernelGemmAvx2Policy, RejectsZeroDimensionsAndNonUnitStrides) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kUnsupported);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedFullNForNarrowColumns) {
+TEST(CPUKernelGemmPolicy, SelectsUnpackedFullNForNarrowColumns) {
     using cpu::detail::F32Avx2Strategy;
     using cpu::detail::F32RhsContiguity;
     const cpu::detail::GemmArgs args = MakePlanArgs(9, 15, 128, 1, 1);
@@ -735,7 +1302,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedFullNForNarrowColumns) {
     EXPECT_EQ(plan.n_full, 15);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedNBlockedForSmallM) {
+TEST(CPUKernelGemmPolicy, SelectsUnpackedNBlockedForSmallM) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan boundary =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(3, 17, 128, 1, 1));
@@ -745,7 +1312,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsUnpackedNBlockedForSmallM) {
     EXPECT_EQ(upper.strategy, F32Avx2Strategy::kUnpackedNBlock16);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsNineRowStrategyAtColumnTileBoundary) {
+TEST(CPUKernelGemmPolicy, SelectsNineRowStrategyAtColumnTileBoundary) {
     using cpu::detail::F32Avx2Strategy;
     using cpu::detail::F32RhsContiguity;
     const cpu::detail::GemmArgs tile_args = MakePlanArgs(9, 16, 128, 1, 128);
@@ -761,7 +1328,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsNineRowStrategyAtColumnTileBoundary) {
     EXPECT_EQ(above.n_full, 17);
 }
 
-TEST(CPUKernelGemmAvx2Policy, KeepsUnpackedFullNForShortKOrTinyM) {
+TEST(CPUKernelGemmPolicy, KeepsUnpackedFullNForShortKOrTinyM) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan short_k =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(8, 17, 127, 1, 1));
@@ -771,7 +1338,7 @@ TEST(CPUKernelGemmAvx2Policy, KeepsUnpackedFullNForShortKOrTinyM) {
     EXPECT_EQ(tiny_m.strategy, F32Avx2Strategy::kUnpackedFullN);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
+TEST(CPUKernelGemmPolicy, SelectsPackedPanelTile6x16AboveSmallM) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan even =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(10, 64, 1024, 1, 1));
@@ -784,7 +1351,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedPanelTile6x16AboveSmallM) {
     EXPECT_EQ(odd.n_full, 64);
 }
 
-TEST(CPUKernelGemmAvx2Policy, AlignsBlockedRectangleToColumnTiles) {
+TEST(CPUKernelGemmPolicy, AlignsBlockedRectangleToColumnTiles) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1025, 2047, 1, 1));
@@ -792,7 +1359,7 @@ TEST(CPUKernelGemmAvx2Policy, AlignsBlockedRectangleToColumnTiles) {
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsPackedPlanForOddMWithSmallK) {
+TEST(CPUKernelGemmPolicy, SelectsPackedPlanForOddMWithSmallK) {
     using cpu::detail::F32Avx2Strategy;
     const cpu::detail::F32Avx2Plan plan =
             cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
@@ -800,7 +1367,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedPlanForOddMWithSmallK) {
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsNContiguousOnlyAboveGate) {
+TEST(CPUKernelGemmPolicy, SelectsNContiguousOnlyAboveGate) {
     using cpu::detail::F32RhsContiguity;
     const cpu::detail::GemmArgs args = MakePlanArgs(4, 64, 128, 7, 1);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kNContiguous);
@@ -818,12 +1385,12 @@ TEST(CPUKernelGemmAvx2Policy, SelectsNContiguousOnlyAboveGate) {
               F32RhsContiguity::kUnsupported);
 }
 
-TEST(CPUKernelGemmAvx2Policy, PrefersKContiguousWhenBothStridesAreUnit) {
+TEST(CPUKernelGemmPolicy, PrefersKContiguousWhenBothStridesAreUnit) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(4, 64, 128, 1, 1)),
               cpu::detail::F32RhsContiguity::kKContiguous);
 }
 
-TEST(CPUKernelGemmAvx2Policy, SelectsPackedBConsumerAtNineRows) {
+TEST(CPUKernelGemmPolicy, SelectsPackedBConsumerAtNineRows) {
     using cpu::detail::PackedBStrategy;
     using cpu::detail::PackedGemmF32Args;
     PackedGemmF32Args packed{
@@ -840,7 +1407,7 @@ TEST(CPUKernelGemmAvx2Policy, SelectsPackedBConsumerAtNineRows) {
     EXPECT_EQ(cpu::detail::PlanPackedB(packed), PackedBStrategy::kScan);
 }
 
-TEST(CPUKernelGemmAvx2Policy, PackedBScanHandlesUnalignedSlicesAndInputKStride) {
+TEST(CPUKernelGemmPolicy, PackedBScanHandlesUnalignedSlicesAndInputKStride) {
     using cpu::detail::PackedBStrategy;
     cpu::detail::PackedGemmF32Args packed{
             .gemm = MakePlanArgs(9, 16, 128, 0, 0),
@@ -855,7 +1422,7 @@ TEST(CPUKernelGemmAvx2Policy, PackedBScanHandlesUnalignedSlicesAndInputKStride) 
     EXPECT_EQ(cpu::detail::PlanPackedB(packed), PackedBStrategy::kScan);
 }
 
-TEST(CPUKernelGemmAvx2Policy, PackedBReferenceHandlesStridedOutputAndZeroK) {
+TEST(CPUKernelGemmPolicy, PackedBReferenceHandlesStridedOutputAndZeroK) {
     using cpu::detail::PackedBStrategy;
     cpu::detail::PackedGemmF32Args packed{
             .gemm = MakePlanArgs(9, 16, 128, 0, 0),

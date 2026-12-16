@@ -126,6 +126,7 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
         return Status::Ok();
     }
 
+    AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "QkvLinearKernelEntry"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis query_analysis,
                         AnalyzeRowwiseView(query, "QkvLinearKernelEntry q output"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis key_analysis,
@@ -530,6 +531,7 @@ Status BuildQkvLinearF32BpanelArgs(
             "QkvLinearKernelEntry"));
     AM_ASSIGN_OR_RETURN(const int64_t row_count,
                         ComputeFlattenedRowCount(input, "QkvLinearKernelEntry"));
+    AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "Packed QkvLinear"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis q_analysis,
                         AnalyzeRowwiseView(query, "QkvLinearKernelEntry q output"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis k_analysis,

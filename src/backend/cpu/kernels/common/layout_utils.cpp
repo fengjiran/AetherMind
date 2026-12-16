@@ -1,6 +1,7 @@
 #include "aethermind/backend/cpu/kernels/common/layout_utils.h"
 #include "utils/overflow_check.h"
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 
@@ -57,6 +58,40 @@ StatusOr<int64_t> ComputeFlattenedRowCountImpl(const TensorLike& tensor,
 }
 
 } // namespace
+
+Status ValidateF32GemmAlignment(std::span<const TensorView> inputs,
+                                std::span<const MutableTensorView> outputs,
+                                std::string_view kernel_name) noexcept {
+    const auto has_elements = [](const auto& tensor) {
+        const auto shape = tensor.shape();
+        return std::ranges::find(shape, 0) == shape.end();
+    };
+    const auto is_misaligned = [](const void* data) {
+        return reinterpret_cast<std::uintptr_t>(data) % alignof(float) != 0;
+    };
+
+    bool has_output = false;
+    for (const auto& output: outputs) {
+        if (!has_elements(output)) {
+            continue;
+        }
+        has_output = true;
+        if (is_misaligned(output.data())) {
+            return Status::InvalidArgument(std::string(kernel_name) +
+                                           " requires naturally aligned float32 output data");
+        }
+    }
+    if (!has_output) {
+        return Status::Ok();
+    }
+    for (const auto& input: inputs) {
+        if (has_elements(input) && is_misaligned(input.data())) {
+            return Status::InvalidArgument(std::string(kernel_name) +
+                                           " requires naturally aligned float32 input data");
+        }
+    }
+    return Status::Ok();
+}
 
 StatusOr<int64_t> ComputeFlattenedRowCount(const TensorView& tensor,
                                            std::string_view kernel_name) noexcept {

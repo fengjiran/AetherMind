@@ -2,20 +2,29 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_COMMON_LAYOUT_UTILS_H
 
 /// @file layout_utils.h
-/// @brief Shared row-wise layout validation helpers for CPU kernels.
+/// @brief Shared layout validation helpers for CPU kernels.
 ///
-/// Hosts pure metadata checks shared by row-wise kernels: collapsing leading
-/// dimensions of an arbitrary-rank view and validating positive strides. The
-/// checked element/address geometry and mutable-output policy belong to the
-/// complete row-wise analysis in alias_utils.
+/// The checked element/address geometry and mutable-output policy belong to
+/// the complete row-wise analysis in alias_utils.
 
 #include "aethermind/base/status.h"
 #include "aethermind/base/tensor_view.h"
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace aethermind::cpu::detail {
+
+/// @brief Checks natural float alignment for tensor storage accessed by an F32 GEMM consumer.
+///
+/// Empty output views and their unused input storage are exempt. A zero-K
+/// reduction still writes its nonempty outputs. Packed artifacts have their
+/// own alignment contract.
+/// @pre Views have valid metadata and mutually compatible F32 GEMM shapes.
+Status ValidateF32GemmAlignment(std::span<const TensorView> inputs,
+                                std::span<const MutableTensorView> outputs,
+                                std::string_view kernel_name) noexcept;
 
 /// @brief Flattens the leading `rank - 1` extents into a row count.
 ///

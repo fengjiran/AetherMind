@@ -139,6 +139,7 @@ Status BuildLinearF32Args(const KernelParamsBuildContext& context,
         return Status::Ok();
     }
 
+    AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(inputs, outputs, "LinearKernelEntry"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis output_analysis,
                         AnalyzeRowwiseView(output, "LinearKernelEntry output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout("LinearKernelEntry", output_analysis));
@@ -785,6 +786,7 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
         return args;
     }
 
+    AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "Packed Linear"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis output_analysis,
                         AnalyzeRowwiseView(output, "LinearKernelEntry output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout(

@@ -1,4 +1,5 @@
 #include "aethermind/backend/cpu/kernels/common/alias_utils.h"
+#include "aethermind/backend/cpu/kernels/common/layout_utils.h"
 #include "aethermind/backend/kernel_context.h"
 #include "aethermind/backend/kernel_static_registration.h"
 #include "aethermind/backend/kernel_types.h"
@@ -143,6 +144,10 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
     if (!has_output_elements) {
         ::new (params_buffer) MatMulArgs(built_args);
         return Status::Ok();
+    }
+
+    if (dtype == DataType::Float32()) {
+        AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "MatMulKernelEntry"));
     }
 
     // Only an invocation that actually computes needs one unit stride per

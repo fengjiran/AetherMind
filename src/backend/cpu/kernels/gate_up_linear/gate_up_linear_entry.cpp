@@ -120,6 +120,7 @@ Status BuildGateUpLinearF32IdentityArgs(const KernelParamsBuildContext& context,
         return Status::Ok();
     }
 
+    AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "GateUpLinearKernelEntry"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis gate_analysis,
                         AnalyzeRowwiseView(gate, "GateUpLinearKernelEntry gate output"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis up_analysis,
@@ -469,6 +470,7 @@ Status BuildGateUpLinearF32BpanelArgs(
             "GateUpLinearKernelEntry"));
     AM_ASSIGN_OR_RETURN(const int64_t row_count,
                         ComputeFlattenedRowCount(input, "GateUpLinearKernelEntry"));
+    AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "Packed GateUpLinear"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis gate_analysis,
                         AnalyzeRowwiseView(gate, "GateUpLinearKernelEntry gate output"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis up_analysis,

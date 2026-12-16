@@ -173,8 +173,8 @@ void RunGemmA32B32RhsKContiguousAvx2(const GemmArgs& args) noexcept;
 /// @brief Runs the N-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
 ///
 /// Requires positive M, N and K and unit lhs K, rhs N and output N strides.
-/// The 16-column aligned core runs in the N-contiguous driver and the
-/// remaining N columns are completed by the scalar driver.
+/// The 16-column aligned core and the remaining masked AVX2 tail both run in
+/// the N-contiguous driver.
 void RunGemmA32B32RhsNContiguousAvx2(const GemmArgs& args) noexcept;
 
 /// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.

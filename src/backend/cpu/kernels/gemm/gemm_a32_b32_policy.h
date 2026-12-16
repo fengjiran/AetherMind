@@ -83,7 +83,7 @@ constexpr bool CanUseF32NContiguousAvx2(int64_t m, int64_t k, int64_t n) noexcep
     return m >= 4 && k >= 128 && n >= 64;
 }
 
-/// @brief Columns the N-contiguous driver covers before the scalar tail.
+/// @brief Columns covered by the full-width N-contiguous core before the tail.
 ///
 /// The 16-column core alignment is an execution property of that driver; the
 /// benefit gate stays in CanUseF32NContiguousAvx2.

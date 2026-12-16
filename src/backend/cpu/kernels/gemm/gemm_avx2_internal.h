@@ -18,7 +18,8 @@
 
 namespace aethermind::cpu::detail {
 
-inline constexpr int64_t kGemmAvx2KC = 512;
+inline constexpr int64_t kGemmAvx2KContiguousKC = 512;
+inline constexpr int64_t kGemmAvx2NContiguousKC = 128;
 inline constexpr int64_t kGemmAvx2NR = 16;
 inline constexpr int64_t kGemmAvx2MR6 = 6;
 inline constexpr int64_t kGemmAvx2MB = 48;
@@ -234,6 +235,299 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     if constexpr (Rows >= 6) {
         store_row(s40, s41);
         store_row(s50, s51);
+    }
+}
+
+// Rows x 16 N-contiguous tile over one K panel. The first panel overwrites the
+// output; later panels accumulate into it. Rows=6 and Rows=4 unroll K by 2 so
+// several strided B rows overlap without spilling the accumulator chains;
+// smaller row counts unroll K by 4.
+template<int Rows, int KUnroll = 4>
+void AccumulateF32NContiguousTileNx16Avx2(const float* lhs, const float* rhs, float* output,
+                                          int64_t lhs_m_stride, int64_t rhs_k_stride,
+                                          int64_t output_m_stride, int64_t kc_len,
+                                          bool accumulate) noexcept {
+    static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
+    static_assert(KUnroll == 2 || KUnroll == 4);
+    const float* a0 = lhs;
+    const float* a1 = Rows >= 2 ? a0 + lhs_m_stride : a0;
+    const float* a2 = Rows >= 4 ? a1 + lhs_m_stride : a1;
+    const float* a3 = Rows >= 4 ? a2 + lhs_m_stride : a2;
+    const float* a4 = Rows >= 6 ? a3 + lhs_m_stride : a3;
+    const float* a5 = Rows >= 6 ? a4 + lhs_m_stride : a4;
+
+    __m256 s00 = _mm256_setzero_ps();
+    __m256 s01 = _mm256_setzero_ps();
+    __m256 s10 = _mm256_setzero_ps();
+    __m256 s11 = _mm256_setzero_ps();
+    __m256 s20 = _mm256_setzero_ps();
+    __m256 s21 = _mm256_setzero_ps();
+    __m256 s30 = _mm256_setzero_ps();
+    __m256 s31 = _mm256_setzero_ps();
+    __m256 s40 = _mm256_setzero_ps();
+    __m256 s41 = _mm256_setzero_ps();
+    __m256 s50 = _mm256_setzero_ps();
+    __m256 s51 = _mm256_setzero_ps();
+
+    float* out = output;
+    if (accumulate) {
+        s00 = _mm256_loadu_ps(out);
+        s01 = _mm256_loadu_ps(out + 8);
+        out += output_m_stride;
+        if constexpr (Rows >= 2) {
+            s10 = _mm256_loadu_ps(out);
+            s11 = _mm256_loadu_ps(out + 8);
+            out += output_m_stride;
+        }
+        if constexpr (Rows >= 4) {
+            s20 = _mm256_loadu_ps(out);
+            s21 = _mm256_loadu_ps(out + 8);
+            out += output_m_stride;
+            s30 = _mm256_loadu_ps(out);
+            s31 = _mm256_loadu_ps(out + 8);
+            out += output_m_stride;
+        }
+        if constexpr (Rows >= 6) {
+            s40 = _mm256_loadu_ps(out);
+            s41 = _mm256_loadu_ps(out + 8);
+            out += output_m_stride;
+            s50 = _mm256_loadu_ps(out);
+            s51 = _mm256_loadu_ps(out + 8);
+        }
+    }
+
+    auto update_row = [](const float* lhs_values, const __m256& b0, const __m256& b1,
+                         __m256& s0, __m256& s1) noexcept {
+        const __m256 a = _mm256_broadcast_ss(lhs_values);
+        s0 = _mm256_fmadd_ps(a, b0, s0);
+        s1 = _mm256_fmadd_ps(a, b1, s1);
+    };
+
+    const float* b_row = rhs;
+    int64_t kk = 0;
+    for (; kk + KUnroll <= kc_len; kk += KUnroll) {
+        for (int s = 0; s < KUnroll; ++s) {
+            const __m256 b0 = _mm256_loadu_ps(b_row);
+            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+            update_row(a0 + s, b0, b1, s00, s01);
+            if constexpr (Rows >= 2) {
+                update_row(a1 + s, b0, b1, s10, s11);
+            }
+            if constexpr (Rows >= 4) {
+                update_row(a2 + s, b0, b1, s20, s21);
+                update_row(a3 + s, b0, b1, s30, s31);
+            }
+            if constexpr (Rows >= 6) {
+                update_row(a4 + s, b0, b1, s40, s41);
+                update_row(a5 + s, b0, b1, s50, s51);
+            }
+            b_row += rhs_k_stride;
+        }
+        a0 += KUnroll;
+        if constexpr (Rows >= 2) {
+            a1 += KUnroll;
+        }
+        if constexpr (Rows >= 4) {
+            a2 += KUnroll;
+            a3 += KUnroll;
+        }
+        if constexpr (Rows >= 6) {
+            a4 += KUnroll;
+            a5 += KUnroll;
+        }
+    }
+
+    for (; kk < kc_len; ++kk) {
+        const __m256 b0 = _mm256_loadu_ps(b_row);
+        const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+        update_row(a0, b0, b1, s00, s01);
+        if constexpr (Rows >= 2) {
+            update_row(a1, b0, b1, s10, s11);
+        }
+        if constexpr (Rows >= 4) {
+            update_row(a2, b0, b1, s20, s21);
+            update_row(a3, b0, b1, s30, s31);
+        }
+        if constexpr (Rows >= 6) {
+            update_row(a4, b0, b1, s40, s41);
+            update_row(a5, b0, b1, s50, s51);
+        }
+        ++a0;
+        if constexpr (Rows >= 2) {
+            ++a1;
+        }
+        if constexpr (Rows >= 4) {
+            ++a2;
+            ++a3;
+        }
+        if constexpr (Rows >= 6) {
+            ++a4;
+            ++a5;
+        }
+        b_row += rhs_k_stride;
+    }
+
+    out = output;
+    _mm256_storeu_ps(out, s00);
+    _mm256_storeu_ps(out + 8, s01);
+    out += output_m_stride;
+    if constexpr (Rows >= 2) {
+        _mm256_storeu_ps(out, s10);
+        _mm256_storeu_ps(out + 8, s11);
+        out += output_m_stride;
+    }
+    if constexpr (Rows >= 4) {
+        _mm256_storeu_ps(out, s20);
+        _mm256_storeu_ps(out + 8, s21);
+        out += output_m_stride;
+        _mm256_storeu_ps(out, s30);
+        _mm256_storeu_ps(out + 8, s31);
+        out += output_m_stride;
+    }
+    if constexpr (Rows >= 6) {
+        _mm256_storeu_ps(out, s40);
+        _mm256_storeu_ps(out + 8, s41);
+        out += output_m_stride;
+        _mm256_storeu_ps(out, s50);
+        _mm256_storeu_ps(out + 8, s51);
+    }
+}
+
+// Rows x 8 N-contiguous tail tile over one K panel. Tail loads and stores use
+// the supplied column mask; a full 8-column block passes an all-active mask.
+// One accumulator per row keeps the 6-row tile and its mask inside YMM.
+template<int Rows, int KUnroll = 4>
+void AccumulateF32NContiguousTileNx8Avx2(const float* lhs, const float* rhs, float* output,
+                                         int64_t lhs_m_stride, int64_t rhs_k_stride,
+                                         int64_t output_m_stride, int64_t depth,
+                                         bool accumulate, __m256i mask) noexcept {
+    static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
+    static_assert(KUnroll == 2 || KUnroll == 4);
+    const float* a0 = lhs;
+    const float* a1 = Rows >= 2 ? a0 + lhs_m_stride : a0;
+    const float* a2 = Rows >= 4 ? a1 + lhs_m_stride : a1;
+    const float* a3 = Rows >= 4 ? a2 + lhs_m_stride : a2;
+    const float* a4 = Rows >= 6 ? a3 + lhs_m_stride : a3;
+    const float* a5 = Rows >= 6 ? a4 + lhs_m_stride : a4;
+
+    __m256 s0 = _mm256_setzero_ps();
+    __m256 s1 = _mm256_setzero_ps();
+    __m256 s2 = _mm256_setzero_ps();
+    __m256 s3 = _mm256_setzero_ps();
+    __m256 s4 = _mm256_setzero_ps();
+    __m256 s5 = _mm256_setzero_ps();
+
+    auto load_columns = [&](const float* source) noexcept -> __m256 {
+        return _mm256_maskload_ps(source, mask);
+    };
+    auto store_columns = [&](float* destination, const __m256& value) noexcept {
+        _mm256_maskstore_ps(destination, mask, value);
+    };
+    auto update_row = [](const float* lhs_values, const __m256& b, __m256& s) noexcept {
+        const __m256 a = _mm256_broadcast_ss(lhs_values);
+        s = _mm256_fmadd_ps(a, b, s);
+    };
+
+    float* out = output;
+    if (accumulate) {
+        s0 = load_columns(out);
+        out += output_m_stride;
+        if constexpr (Rows >= 2) {
+            s1 = load_columns(out);
+            out += output_m_stride;
+        }
+        if constexpr (Rows >= 4) {
+            s2 = load_columns(out);
+            out += output_m_stride;
+            s3 = load_columns(out);
+            out += output_m_stride;
+        }
+        if constexpr (Rows >= 6) {
+            s4 = load_columns(out);
+            out += output_m_stride;
+            s5 = load_columns(out);
+        }
+    }
+
+    const float* b_row = rhs;
+    int64_t kk = 0;
+    for (; kk + KUnroll <= depth; kk += KUnroll) {
+        for (int s = 0; s < KUnroll; ++s) {
+            const __m256 b = load_columns(b_row);
+            update_row(a0 + s, b, s0);
+            if constexpr (Rows >= 2) {
+                update_row(a1 + s, b, s1);
+            }
+            if constexpr (Rows >= 4) {
+                update_row(a2 + s, b, s2);
+                update_row(a3 + s, b, s3);
+            }
+            if constexpr (Rows >= 6) {
+                update_row(a4 + s, b, s4);
+                update_row(a5 + s, b, s5);
+            }
+            b_row += rhs_k_stride;
+        }
+        a0 += KUnroll;
+        if constexpr (Rows >= 2) {
+            a1 += KUnroll;
+        }
+        if constexpr (Rows >= 4) {
+            a2 += KUnroll;
+            a3 += KUnroll;
+        }
+        if constexpr (Rows >= 6) {
+            a4 += KUnroll;
+            a5 += KUnroll;
+        }
+    }
+
+    for (; kk < depth; ++kk) {
+        const __m256 b = load_columns(b_row);
+        update_row(a0, b, s0);
+        if constexpr (Rows >= 2) {
+            update_row(a1, b, s1);
+        }
+        if constexpr (Rows >= 4) {
+            update_row(a2, b, s2);
+            update_row(a3, b, s3);
+        }
+        if constexpr (Rows >= 6) {
+            update_row(a4, b, s4);
+            update_row(a5, b, s5);
+        }
+        ++a0;
+        if constexpr (Rows >= 2) {
+            ++a1;
+        }
+        if constexpr (Rows >= 4) {
+            ++a2;
+            ++a3;
+        }
+        if constexpr (Rows >= 6) {
+            ++a4;
+            ++a5;
+        }
+        b_row += rhs_k_stride;
+    }
+
+    out = output;
+    store_columns(out, s0);
+    out += output_m_stride;
+    if constexpr (Rows >= 2) {
+        store_columns(out, s1);
+        out += output_m_stride;
+    }
+    if constexpr (Rows >= 4) {
+        store_columns(out, s2);
+        out += output_m_stride;
+        store_columns(out, s3);
+        out += output_m_stride;
+    }
+    if constexpr (Rows >= 6) {
+        store_columns(out, s4);
+        out += output_m_stride;
+        store_columns(out, s5);
     }
 }
 

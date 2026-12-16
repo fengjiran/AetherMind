@@ -142,42 +142,43 @@ TEST(CPUKernelGemmAvx2, NContiguousPaddedRowsAndTailsMatchReference) {
 
     constexpr int64_t m = 7;
     constexpr int64_t k = 257;
-    constexpr int64_t n = 129;
     constexpr int64_t lhs_m_stride = k + 3;
-    constexpr int64_t output_m_stride = n + 2;
-    constexpr int64_t rhs_k_stride = n + 4;
-    std::vector<float> lhs(static_cast<size_t>(m * lhs_m_stride));
-    std::vector<float> rhs(static_cast<size_t>(k * rhs_k_stride));
-    std::vector<float> candidate_output(static_cast<size_t>(m * output_m_stride), 13.0F);
-    std::vector<float> reference_output(static_cast<size_t>(m * output_m_stride), -17.0F);
-    FillValues(lhs);
-    FillValues(rhs);
-    for (int64_t row = 0; row < m; ++row) {
-        std::fill_n(candidate_output.data() + row * output_m_stride, n,
-                    std::numeric_limits<float>::quiet_NaN());
-    }
+    for (const int64_t n: {79, 129}) {
+        const int64_t output_m_stride = n + 2;
+        const int64_t rhs_k_stride = n + 4;
+        std::vector<float> lhs(static_cast<size_t>(m * lhs_m_stride));
+        std::vector<float> rhs(static_cast<size_t>(k * rhs_k_stride));
+        std::vector<float> candidate_output(static_cast<size_t>(m * output_m_stride), 13.0F);
+        std::vector<float> reference_output(static_cast<size_t>(m * output_m_stride), -17.0F);
+        FillValues(lhs);
+        FillValues(rhs);
+        for (int64_t row = 0; row < m; ++row) {
+            std::fill_n(candidate_output.data() + row * output_m_stride, n,
+                        std::numeric_limits<float>::quiet_NaN());
+        }
 
-    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
-            .a = reinterpret_cast<const std::byte*>(lhs.data()),
-            .b = reinterpret_cast<const std::byte*>(rhs.data()),
-            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
-            .m = m,
-            .n = n,
-            .k = k,
-            .a_m_stride = lhs_m_stride,
-            .a_k_stride = 1,
-            .b_k_stride = rhs_k_stride,
-            .b_n_stride = 1,
-            .c_m_stride = output_m_stride,
-            .c_n_stride = 1,
-    };
-    auto reference_args = candidate_args;
-    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
-    ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsNContiguousAvx2);
-    for (int64_t row = 0; row < m; ++row) {
-        for (int64_t col = n; col < output_m_stride; ++col) {
-            EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + col)], 13.0F);
+        const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+                .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                .b = reinterpret_cast<const std::byte*>(rhs.data()),
+                .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+                .m = m,
+                .n = n,
+                .k = k,
+                .a_m_stride = lhs_m_stride,
+                .a_k_stride = 1,
+                .b_k_stride = rhs_k_stride,
+                .b_n_stride = 1,
+                .c_m_stride = output_m_stride,
+                .c_n_stride = 1,
+        };
+        auto reference_args = candidate_args;
+        reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
+        ExpectGemmNearReference(candidate_args, reference_args,
+                                &cpu::detail::RunGemmA32B32RhsNContiguousAvx2);
+        for (int64_t row = 0; row < m; ++row) {
+            for (int64_t col = n; col < output_m_stride; ++col) {
+                EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + col)], 13.0F);
+            }
         }
     }
 }
@@ -534,8 +535,8 @@ TEST(CPUKernelGemmAvx2, NContiguousEntryMatchesReference) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
 
-    for (const int64_t m: {4, 9}) {
-        for (const int64_t n: {64, 65}) {
+    for (const int64_t m: {4, 6, 9, 13}) {
+        for (const int64_t n: {64, 65, 71, 72, 73, 79}) {
             for (const int64_t k: {128, 129}) {
                 std::vector<float> lhs(static_cast<size_t>(m * k));
                 std::vector<float> rhs(static_cast<size_t>(k * n));

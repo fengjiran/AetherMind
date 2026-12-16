@@ -154,12 +154,12 @@ bool TryGemmB16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
     constexpr int64_t kDirectRows = 252;
     static_assert(kDirectRows % kGemmAvx2MR6 == 0);
     const int64_t row_block = PackA ? kGemmAvx2MB : kDirectRows;
-    const int64_t a_stride = PackA ? kGemmAvx2KC : lhs_m_stride;
-    alignas(32) float panel_a[PackA ? kGemmAvx2MB * kGemmAvx2KC : 1];
-    alignas(32) float panel_b[kGemmAvx2KC * kGemmAvx2NR];
+    const int64_t a_stride = PackA ? kGemmAvx2KContiguousKC : lhs_m_stride;
+    alignas(32) float panel_a[PackA ? kGemmAvx2MB * kGemmAvx2KContiguousKC : 1];
+    alignas(32) float panel_b[kGemmAvx2KContiguousKC * kGemmAvx2NR];
     const size_t rhs_row_bytes = static_cast<size_t>(rhs_n_stride) * sizeof(uint16_t);
-    for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
-        const int64_t kc = std::min(kGemmAvx2KC, args.k - kb);
+    for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KContiguousKC) {
+        const int64_t kc = std::min(kGemmAvx2KContiguousKC, args.k - kb);
         for (int64_t mb = 0; mb < m_full; mb += row_block) {
             // Both row_block candidates are even and m_full is rounded to an
             // even count, so every block decomposes into whole 6/4/2-row tiles.
@@ -169,7 +169,7 @@ bool TryGemmB16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
             for (int64_t row = 0; row < rows; ++row) {
                 const float* src = src_a + row * lhs_m_stride;
                 if constexpr (PackA) {
-                    std::copy_n(src, kc, panel_a + row * kGemmAvx2KC);
+                    std::copy_n(src, kc, panel_a + row * kGemmAvx2KContiguousKC);
                 }
                 max_a = std::max(max_a, GemmInputMagnitude(src, kc));
             }
@@ -228,7 +228,7 @@ bool TryGemmB16Blocked(const GemmArgs& args) noexcept {
 
     // A short K, such as the narrow-K LM head in the model fixture, has little
     // B-packing cost and benefits from the smaller C working set of packed A.
-    const bool reuse_b = m_full > kGemmAvx2MB && args.k >= kGemmAvx2KC;
+    const bool reuse_b = m_full > kGemmAvx2MB && args.k >= kGemmAvx2KContiguousKC;
     const bool computed = reuse_b
                                   ? TryGemmB16FullTiles<BOperandOps, false>(args, m_full, n_full)
                                   : TryGemmB16FullTiles<BOperandOps, true>(args, m_full, n_full);

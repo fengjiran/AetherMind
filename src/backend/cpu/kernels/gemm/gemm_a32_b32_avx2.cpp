@@ -357,37 +357,37 @@ void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
     }
 }
 
-// Rows x 16 N-contiguous tile over one K panel. The first panel overwrites the
-// output; later panels accumulate into it.
-template<int Rows>
-void AccumulateF32NContiguousTileAvx2(const float* lhs, const float* rhs, float* output,
-                                      int64_t lhs_m_stride, int64_t rhs_k_stride,
-                                      int64_t output_m_stride, int64_t depth,
-                                      bool first_panel) noexcept {
-    __m256 acc[Rows][2]{};
-    if (!first_panel) {
-        for (int row = 0; row < Rows; ++row) {
-            const float* dst = output + row * output_m_stride;
-            acc[row][0] = _mm256_loadu_ps(dst);
-            acc[row][1] = _mm256_loadu_ps(dst + 8);
-        }
-    }
+__m256i MakeNContiguousTailMask(int64_t active_lanes) noexcept {
+    const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    return _mm256_cmpgt_epi32(_mm256_set1_epi32(static_cast<int>(active_lanes)), lanes);
+}
 
-    for (int64_t k = 0; k < depth; ++k) {
-        const float* rhss = rhs + k * rhs_k_stride;
-        const __m256 low = _mm256_loadu_ps(rhss);
-        const __m256 high = _mm256_loadu_ps(rhss + 8);
-        for (int row = 0; row < Rows; ++row) {
-            const __m256 input = _mm256_broadcast_ss(lhs + row * lhs_m_stride + k);
-            acc[row][0] = _mm256_fmadd_ps(input, low, acc[row][0]);
-            acc[row][1] = _mm256_fmadd_ps(input, high, acc[row][1]);
+void RunNContiguousTailColumn8Avx2(const float* lhs, const float* rhs, float* output,
+                                   int64_t m, int64_t lhs_m_stride, int64_t rhs_k_stride,
+                                   int64_t output_m_stride, int64_t depth,
+                                   bool accumulate, __m256i mask) noexcept {
+    for (int64_t row = 0; row < m;) {
+        if (const int64_t remaining = m - row; remaining >= kGemmAvx2MR6) {
+            AccumulateF32NContiguousTileNx8Avx2<kGemmAvx2MR6, 4>(
+                    lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+            row += kGemmAvx2MR6;
+        } else if (remaining >= 4) {
+            AccumulateF32NContiguousTileNx8Avx2<4, 4>(
+                    lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+            row += 4;
+        } else if (remaining >= 2) {
+            AccumulateF32NContiguousTileNx8Avx2<2, 4>(
+                    lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+            row += 2;
+        } else {
+            AccumulateF32NContiguousTileNx8Avx2<1, 4>(
+                    lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+            row += 1;
         }
-    }
-
-    for (int row = 0; row < Rows; ++row) {
-        float* dst = output + row * output_m_stride;
-        _mm256_storeu_ps(dst, acc[row][0]);
-        _mm256_storeu_ps(dst + 8, acc[row][1]);
     }
 }
 
@@ -409,11 +409,11 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const int64_t output_m_stride = args.c_m_stride;
     const size_t rhs_row_bytes = static_cast<size_t>(rhs_n_stride) * sizeof(float);
 
-    alignas(32) float buf_b[kGemmAvx2KC * kGemmAvx2NR];
+    alignas(32) float buf_b[kGemmAvx2KContiguousKC * kGemmAvx2NR];
 
     for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
-        for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KC) {
-            const int64_t kc_len = std::min(kGemmAvx2KC, args.k - kb);
+        for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KContiguousKC) {
+            const int64_t kc_len = std::min(kGemmAvx2KContiguousKC, args.k - kb);
             const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
             PackGemmBPanelAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
@@ -520,36 +520,93 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const int64_t output_m_stride = args.c_m_stride;
     // Limit the number of strided rhs rows touched before advancing N.
     for (int64_t kb = 0; kb < args.k;) {
-        constexpr int64_t kKPanel = 128;
-        const int64_t depth = std::min(kKPanel, args.k - kb);
+        const int64_t kc_len = std::min(kGemmAvx2NContiguousKC, args.k - kb);
+        const bool accumulate = kb != 0;
         for (int64_t col = 0; col < n_full; col += kGemmAvx2NR) {
-            const float* rhss = rhs + kb * rhs_k_stride + col;
-            int64_t row = 0;
-            while (row + 4 <= args.m) {
-                AccumulateF32NContiguousTileAvx2<4>(
-                        lhs + row * lhs_m_stride + kb, rhss,
-                        output + row * output_m_stride + col,
-                        lhs_m_stride, rhs_k_stride,
-                        output_m_stride, depth, kb == 0);
-                row += 4;
+            const float* rhs_block = rhs + kb * rhs_k_stride + col;
+            for (int64_t row = 0; row < args.m;) {
+                if (const int64_t remaining = args.m - row; remaining >= kGemmAvx2MR6) {
+                    AccumulateF32NContiguousTileNx16Avx2<kGemmAvx2MR6, 2>(
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
+                    row += kGemmAvx2MR6;
+                } else if (remaining >= 4) {
+                    AccumulateF32NContiguousTileNx16Avx2<4, 2>(
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
+                    row += 4;
+                } else if (remaining >= 2) {
+                    AccumulateF32NContiguousTileNx16Avx2<2>(
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
+                    row += 2;
+                } else {
+                    AccumulateF32NContiguousTileNx16Avx2<1>(
+                            lhs + row * lhs_m_stride + kb,
+                            rhs_block,
+                            output + row * output_m_stride + col,
+                            lhs_m_stride,
+                            rhs_k_stride,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
+                    row += 1;
+                }
             }
+        }
+        kb += kc_len;
+    }
+}
 
-            if (row + 2 <= args.m) {
-                AccumulateF32NContiguousTileAvx2<2>(
-                        lhs + row * lhs_m_stride + kb, rhss,
-                        output + row * output_m_stride + col,
-                        lhs_m_stride, rhs_k_stride,
-                        output_m_stride, depth, kb == 0);
-                row += 2;
-            }
+AM_NOINLINE void RunNContiguousMaskedTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    const int64_t tail_columns = args.n - n_full;
+    AM_DCHECK(tail_columns > 0 && tail_columns < kGemmAvx2NR);
+    const auto* lhs = reinterpret_cast<const float*>(args.a);
+    const auto* rhs = reinterpret_cast<const float*>(args.b);
+    auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t first_tail_columns = std::min<int64_t>(tail_columns, 8);
+    const __m256i first_tail_mask = MakeNContiguousTailMask(first_tail_columns);
+    __m256i second_tail_mask = _mm256_setzero_si256();
+    if (tail_columns > 8) {
+        second_tail_mask = MakeNContiguousTailMask(tail_columns - 8);
+    }
 
-            if (row < args.m) {
-                AccumulateF32NContiguousTileAvx2<1>(
-                        lhs + row * lhs_m_stride + kb, rhss,
-                        output + row * output_m_stride + col,
-                        lhs_m_stride, rhs_k_stride,
-                        output_m_stride, depth, kb == 0);
-            }
+    for (int64_t kb = 0; kb < args.k;) {
+        const int64_t depth = std::min(kGemmAvx2NContiguousKC, args.k - kb);
+        const bool accumulate = kb != 0;
+        const float* tail_rhs = rhs + kb * rhs_k_stride + n_full;
+        float* tail_output = output + n_full;
+        const float* lhs_at_kb = lhs + kb;
+        RunNContiguousTailColumn8Avx2(
+                lhs_at_kb, tail_rhs, tail_output, args.m,
+                lhs_m_stride, rhs_k_stride, output_m_stride, depth,
+                accumulate, first_tail_mask);
+        if (tail_columns > 8) {
+            RunNContiguousTailColumn8Avx2(
+                    lhs_at_kb, tail_rhs + 8, tail_output + 8, args.m,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, depth,
+                    accumulate, second_tail_mask);
         }
         kb += depth;
     }
@@ -594,15 +651,9 @@ void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexc
 
 void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     RunNContiguousDriverAvx2(args, n_full);
-    if (n_full == args.n) {
-        return;
+    if (n_full < args.n) {
+        RunNContiguousMaskedTailAvx2(args, n_full);
     }
-
-    GemmArgs tail = args;
-    tail.n -= n_full;
-    tail.b = reinterpret_cast<const std::byte*>(reinterpret_cast<const float*>(args.b) + n_full);
-    tail.c = reinterpret_cast<std::byte*>(reinterpret_cast<float*>(args.c) + n_full);
-    RunGemmA32B32Scalar(tail);
 }
 
 // NOLINTEND(portability-simd-intrinsics)

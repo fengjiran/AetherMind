@@ -254,7 +254,7 @@ K 连续内部按以下路径分派：
 
 - `3 <= M <= 9 && K >= 128 && N > 16`：按 16 列分组复用原始权重，走不打包直连微核（3×4 主微核 + 2/1 行余数 kernel）；M=9 不再默认进入 blocked。
 - `M <= 8` 或 `N < 16`：按 full-N 的直连微核；M 按 3 行分块，余数 2/1 行分别走专用 2×4 / 1×4 kernel。
-- 其余：6×16 blocked；`K >= 2048 && N >= 1024` 时奇数尾行也并入 blocked，否则 `m_full` 取偶、M 尾最多 1 行。
+- 其余：6×16 blocked；所有 M 行都由 blocked 驱动覆盖，奇数 M 的最后一行由 1×16 core 在同一 B panel pass 内完成。
 
 N 连续路径要求 `b_n_stride == 1` 且满足 `CanUseF32NContiguousAvx2`，内部使用 KC=128、4/2/1 行和 16 列；N 尾不足 16 列时委托 scalar。
 
@@ -472,10 +472,10 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 
 blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 且 `N==16`，或 `M=9` 且 `K<128 && N>16` 的形状；同时要求 A 的 K stride、RHS 的 K stride 与输出 N stride 均为 1。`M=9` 且 `N<16` 仍走 full-N 直连微核。
 
-1. `m_full = m`，`n_full = n - n % 16`，奇数 M 的最后一行也由 blocked 内核完成。
-2. `RunPackedPanelWithUnpackedTailsAvx2` 直接调用 `RunPackedPanelDriverAvx2`；核心自行覆盖写完整的 `m_full × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
+1. `n_full = n - n % 16`，blocked 驱动覆盖全部 M 行，奇数 M 的最后一行也由 blocked 内核完成。
+2. `RunPackedPanelWithUnpackedTailsAvx2` 直接调用 `RunPackedPanelDriverAvx2`；核心自行覆盖写完整的 `m × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
 3. 外层 `nb` 以 16 切 N；内层 `kb` 以 512 切 K。每个 `(nb, kb)` 调用 `PackGemmBPanelAvx2`，把 16 个权重行的 `kc_len` 个 K 元素转成 `[kc][16]` 面板。
-4. 行循环按 `remaining = m_full - row` 贪心分解 6/4/2 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
+4. 行循环按 `remaining = m - row` 贪心分解 6/4/2 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
 5. K 面板之间的部分和通过输出读改写传递：首个 panel 直接 store 覆盖核心，后续 panel load-add-store。外部语义仍是覆盖写，不再预清零。
 6. N 尾（最多 15 列）交给 `RunKContiguousUnpackedDriverAvx2`，由 3/2/1 行块与 4/2/1 列余数 kernel 覆盖。尾块都不使用 blocked 内核。
 
@@ -483,7 +483,7 @@ blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 
 flowchart LR
     A["A 行（row-major）"] -->|"broadcast_ss"| Core["6/4/2 × 16 累加核心<br/>F32 6 行 direct K1"]
     W["W 行（row-major, N×K）"] --> Pack["PackGemmBPanelAvx2<br/>8×8 转置"] --> Panel["B panel [kc][16]"] -->|"_mm256_load_ps"| Core
-    Core -->|"首 panel 覆盖，后续 load-add-store"| C["C 核心 m_full × n_full"]
+    Core -->|"首 panel 覆盖，后续 load-add-store"| C["C 核心 m × n_full"]
     C -->|"N 尾 ≤15 列"| RP["RunKContiguousUnpackedDriverAvx2"]
     C -->|"奇数 M 最后 1 行"| Odd["1×16 core（同一 B panel pass）"]
 ```
@@ -547,9 +547,8 @@ F32 direct-A 与 packed-B 的首个 K panel 传 `accumulate=false`，直接覆�
 N 尾和 M 尾的语义：
 
 - 若 `N < 16`，生产入口直接用直连微核覆盖全部输出。
-- 默认 `m_full` 取偶，M 尾最多 1 行，用 1×4 余数 kernel（含 2/1 列余数 kernel）覆盖写全 N。
-- `K>=2048 && N>=1024` 时 `m_full = m`，奇数尾行由 blocked 内的 1×16 core 处理，不再走 M 尾。
-- 若同时有 N 尾和 M 尾，先对 `m_full` 行由 `RunKContiguousUnpackedDriverAvx2` 覆盖 N 尾，再由同一 driver 的 1 行余数路径覆盖 M 尾，互不重叠。
+- 所有 M 行走 blocked；奇数 M 的最后一行由 blocked 内的 1×16 core 在同一 B panel pass 内处理，不再保留 M 尾。
+- `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContiguousUnpackedDriverAvx2`（4/2/1 列余数 kernel）覆盖，与核心互不重叠。
 - M=9 是否进入本路径取决于 K/N：`K>=128 && N>16` 时走 16 列分组直连微核，不进入 blocked。
 
 直接 A 的测量使用生产入口 `RunGemmA32B32RhsKContiguousAvx2`。要测 blocked，可选 `M=16/64, K=N=4096`。
@@ -674,7 +673,7 @@ AVX-512：
 |---|---|---|---|---|---|---|
 | 1 | 6×16 微内核（统一模板 `<Rows, KUnroll>`） | F32 6 行实例化 `<6, 1>` 逐 K 推进；B16/A16/packed-B 及 F32 4/2/1 尾使用默认 K4 | F32 Prefill；B16/A16 blocked | F32 长 Prefill prepared Linear M=128/4096/4096 47.702→41.613 ms；B16/A16 以正确性门禁为主 | 12 acc + 2 B + 1 A = 15 YMM；K1 与 K4 是同一模板的不同展开实例，性能不可互推 | 生产 |
 | 2 | 4×16 / 2×16 变体 + 6/4/2 贪心 | 同一 panel 流覆盖偶数行 | M 尾、M=16/48/64/128 | M=16 1.01×、M=64 1.04×，8 个 Prefill 形状 ≥1.00× | 多两个模板实例，代码体积增加；仅尾部受益 | 生产 |
-| 3 | 奇数尾行并入 blocked + N 尾直连微核 | 偶数行/整 16 列进入 6×16；奇数 M 的 `m_full=m`，最后一行用 1×16 core；N 尾最多 15 列走直连微核 | 任意 M/N | 消除越界写；避免为最后一行重新读完整 RHS | 所有奇数 M 都经过 1×16 core | 生产 |
+| 3 | 奇数尾行并入 blocked + N 尾直连微核 | 整 16 列进入 6×16，blocked 覆盖全部 M 行；奇数 M 最后一行用 1×16 core；N 尾最多 15 列走直连微核 | 任意 M/N | 消除越界写；避免为最后一行重新读完整 RHS | 所有奇数 M 都经过 1×16 core | 生产 |
 | 4 | direct-A blocked | A 不打包，`broadcast_ss` 直接读行；F32 6 行使用 direct K1 | F32 Prefill | 省一次 A 打包遍历；不需要 A panel（对比 DupA 的 384 KiB） | 每个 K 每行一条 broadcast，占用 shuffle 端口；A 行按 N 块重复读 | 生产 |
 | 5 | B panel k-major 打包 | 8×8 寄存器转置，`[kc][16]` 连续 N lane | 所有 blocked | B 加载变成两条连续 32B load | 每个 `(kb,nb)` 一次完整 B 遍历；32 KiB 栈 | 生产 |
 | 6 | 8 行一组打包 | 限制同时活跃的源 cache line | 2 的幂 row stride | 降低同一 L1 set 冲突 | 组内仍有 8 行流式读取；组间不能复用 | 生产 |
@@ -697,7 +696,7 @@ AVX-512：
 | 23 | 旧小 M 路径 K-panel 分块 | 在小 M 直连路径内切 K 面板 | `M<=8` | 无稳定收益 | 面板级归约/累加器重建成本大于缓存收益 | 已移除 |
 | 24 | B-panel 全局 promotion | 用 packed-B 替代 identity | 全模型 | Prefill 局部收益 | Decode 回退与准备成本未通过门禁 | 拒绝 |
 | 25 | F32 N 连续 direct AVX2 | RHS `[K,N]` 行主序，16 列 × 4/2/1 行，KC=128 | `M>=4,K>=128,N>=64`；Linear weight N 连续 | prepared Linear N 连续 64/4096/4096 88.646→46.441 ms（仅观察）；M=8/512/512 0.10672→0.04369 ms | 仅 N 连续；N 尾 scalar；每 K panel 读改写 C | 生产 |
-| 26 | 奇数尾行并入 blocked | 所有奇数 M 的 `m_full=m`，最后一行用 1×16 core；已删除 `K/N` 阈值 | 任意奇数 M（`M>=10` 进入 packed） | 奇数 M 基准：11×4096×4096 快 10%–15%，11×1024×4096 快约 11%；仅 K/N 均 ≤512 的小形状 no-fold 略快 4%–6%（绝对差数微秒） | 小形状不再单独分支 | 生产 |
+| 26 | 奇数尾行并入 blocked | blocked 覆盖全部 M 行，奇数 M 最后一行用 1×16 core；已删除 `K/N` 阈值与 `m_full` 字段 | 任意奇数 M（`M>=10` 进入 packed） | 奇数 M 基准：11×4096×4096 快 10%–15%，11×1024×4096 快约 11%；仅 K/N 均 ≤512 的小形状 no-fold 略快 4%–6%（绝对差数微秒） | 小形状不再单独分支 | 生产 |
 
 表内 F32 的 11-26 数字来自 prepared Linear 对照，不是 direct microbench；11-24 的旧 M sweep 数字只作历史基线。
 
@@ -815,8 +814,7 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 
 GEMM 的性能回归通常发生在尾块，而不是主块：
 
-- 默认 `m_full = m - m%2`，保证 6/4/2 覆盖所有 blocked 行；最多只剩 1 行给 `ComputeF32UnpackedTile1x4Avx2`。
-- `K>=2048 && N>=1024` 时 `m_full = m`，奇数尾行由 blocked 内的 1×16 core 处理；这是为了避免重新读取完整 RHS。
+- 奇数 M 的最后一行由 blocked 内的 6/4/2 贪心分解加 1×16 core 覆盖，不再保留 M 尾。
 - `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContiguousUnpackedDriverAvx2`（4/2/1 列余数 kernel）。
 - M=9 在 `K>=128,N>16` 时走 16 列分组直连微核，不进入 blocked；只有 `N==16`，或 `N>16 && K<128` 的 M=9 才按 8 行 blocked + 1 行尾处理；`M=9,N<16` 仍走 full-N 直连微核。
 - 当 `N=17` 时，16 列走 blocked（M>8）或直连分组（M<=9），1 列走 2/1 列余数 kernel；此时尾列占比虽小，但仍会拉低总吞吐。
@@ -1153,7 +1151,7 @@ graph LR
 AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identity、packed-B、A32×B16 与同型 A16×B16 收敛到同一套参数合同和 reference fallback。生产路径的核心是：
 
 - K 连续时，M 按 3 行分块，走 3×4 直连主微核，余数 2/1 行走 2×4/1×4 余数 kernel；`3<=M<=9,K>=128,N>16` 用 16 列分组复用，其余 M<=8 或 N<16 走 full-N 直连；`M>=10`，以及 M=9 的 `N==16` 或 `K<128,N>16`，用 6/4/2 × 16 blocked；
-- F32 blocked 的 6 行使用 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1）；B16/A16 及 F32 4/2/1 尾使用默认 K4；K>=2048/N>=1024 时奇数尾行并入 blocked；
+- F32 blocked 的 6 行使用 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1）；B16/A16 及 F32 4/2/1 尾使用默认 K4；所有奇数 M 的尾行都并入 blocked；
 - RHS N 连续且 M>=4/K>=128/N>=64 时走 direct N AVX2：KC=128、4/2/1 行、16 列，N 尾委托 scalar；
 - 所有尾块都有显式的 6/4/2、直连 3/2/1 行块与 4/2/1 列余数 kernel 覆盖，不依赖越界写；
 - B16/A16 跟随同一 tile 结构，但按各自数值合同保留 widening、幅值门和 FP32 输出块；

@@ -195,7 +195,7 @@ GEMM 是 CPU 后端最复杂的 SIMD 内核之一，覆盖：
 - A32/B16 与 A16/B16：F16/BF16 widening、幅值安全域与同型 FP32 累加。
 - AVX-512 BF16/FP16：同型半精度或混合精度的原生点积扩展路径。
 
-K 连续路径的 `ComputeF32UnpackedTile3x4Avx2` 按 3 行 × 4 列 × K8 处理并覆盖输出；M 按 3 行分块，余数 2/1 行分别使用 `ComputeF32UnpackedTile2x4Avx2` / `ComputeF32UnpackedTile1x4Avx2`；N 余数 2/1 列使用 `ComputeF32UnpackedResidualTileAvx2`，不再逐列调用单目标点积。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+K 连续路径的 `ComputeF32UnpackedTile3x4Avx2` 按 3 行 × 4 列 × K8 处理并覆盖输出；M 按 3 行分块，余数 2/1 行分别使用 `ComputeF32UnpackedTile2x4Avx2` / `ComputeF32UnpackedTile1x4Avx2`；N 余数 2/1 列使用 `ComputeF32UnpackedRemainderTileAvx2`，不再逐列调用单目标点积。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 
 逐文件调用链、参数合同、性能数据与 trade-off 见 [GEMM 内核](算子实现详解/GEMM%20内核.md)。
 

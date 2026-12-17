@@ -464,7 +464,7 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 - `ComputeF32UnpackedTile3x4Avx2` 每次处理 3 行 A、4 列 B、8 个 K，12 个累加器保持独立；B 仅用 1 个临时向量逐列加载，3 个 A 向量复用该 B 向量。
 - 3×4 主微核使用 12 个累加器 + 3 个 A 向量 + 1 个 B 临时向量 = 16 个 YMM；2×4 余数 kernel 为 8 个累加器 + 2 个 A 向量 + 1 个 B 临时向量 = 11 个 YMM；1×4 余数 kernel 保留每列双累加链（K 展开 16）。
 - K 主循环结束后做水平归约，剩余 K 用标量补齐；输出直接覆盖写。
-- N 余数 1/2 列调用 `ComputeF32UnpackedResidualTileAvx2<Rows, 1/2>`，不再逐列回退到单目标点积。
+- N 余数 1/2 列调用 `ComputeF32UnpackedRemainderTileAvx2<Rows, 1/2>`，不再逐列回退到单目标点积。
 - K-panel cache blocking 曾在小 M 路径实现并测量，但面板级归约/累加器重建成本超过缓存复用收益，已移除。
 
 **章节来源**

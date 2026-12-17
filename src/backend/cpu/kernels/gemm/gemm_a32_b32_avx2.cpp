@@ -48,10 +48,21 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(Cols == 1 || Cols == 2);
     const float* const l0 = lhs;
-    const float* const l1 = Rows >= 2 ? l0 + lhs_m_stride : nullptr;
-    const float* const l2 = Rows >= 3 ? l1 + lhs_m_stride : nullptr;
+    const float* l1 = nullptr;
+    const float* l2 = nullptr;
+    if constexpr (Rows >= 2) {
+        l1 = l0 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 3) {
+        l2 = l1 + lhs_m_stride;
+    }
+
     const float* const r0 = rhs;
-    const float* const r1 = Cols == 2 ? r0 + rhs_n_stride : nullptr;
+    const float* r1 = nullptr;
+    if constexpr (Cols >= 2) {
+        r1 = r0 + rhs_n_stride;
+    }
 
     __m256 s00 = _mm256_setzero_ps();
     __m256 s01 = _mm256_setzero_ps();
@@ -63,207 +74,130 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
     int64_t inner = 0;
     for (; inner + 8 <= k; inner += 8) {
         const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-        const __m256 b1 = Cols == 2 ? _mm256_loadu_ps(r1 + inner) : _mm256_setzero_ps();
-        auto accumulate_row = [&](const float* row, __m256& s0, __m256& s1) noexcept {
-            const __m256 a = _mm256_loadu_ps(row + inner);
-            s0 = _mm256_fmadd_ps(a, b0, s0);
-            if constexpr (Cols == 2) {
-                s1 = _mm256_fmadd_ps(a, b1, s1);
-            }
-        };
-        accumulate_row(l0, s00, s01);
-        if constexpr (Rows >= 2) {
-            accumulate_row(l1, s10, s11);
+        __m256 b1 = _mm256_setzero_ps();
+        if constexpr (Cols >= 2) {
+            b1 = _mm256_loadu_ps(r1 + inner);
         }
-        if constexpr (Rows >= 3) {
-            accumulate_row(l2, s20, s21);
+
+        const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+        s00 = _mm256_fmadd_ps(a0, b0, s00);
+        if constexpr (Cols >= 2) {
+            s01 = _mm256_fmadd_ps(a0, b1, s01);
+        }
+
+        if constexpr (Rows == 3) {
+            const __m256 a1 = _mm256_loadu_ps(l1 + inner);
+            const __m256 a2 = _mm256_loadu_ps(l2 + inner);
+            s10 = _mm256_fmadd_ps(a1, b0, s10);
+            s20 = _mm256_fmadd_ps(a2, b0, s20);
+            if constexpr (Cols >= 2) {
+                s11 = _mm256_fmadd_ps(a1, b1, s11);
+                s21 = _mm256_fmadd_ps(a2, b1, s21);
+            }
+        } else if constexpr (Rows == 2) {
+            const __m256 a1 = _mm256_loadu_ps(l1 + inner);
+            s10 = _mm256_fmadd_ps(a1, b0, s10);
+            if constexpr (Cols >= 2) {
+                s11 = _mm256_fmadd_ps(a1, b1, s11);
+            }
         }
     }
 
     float o00 = HorizontalSumAvx2(s00);
-    float o01 = Cols == 2 ? HorizontalSumAvx2(s01) : 0.0F;
-    float o10 = Rows >= 2 ? HorizontalSumAvx2(s10) : 0.0F;
-    float o11 = Rows >= 2 && Cols == 2 ? HorizontalSumAvx2(s11) : 0.0F;
-    float o20 = Rows >= 3 ? HorizontalSumAvx2(s20) : 0.0F;
-    float o21 = Rows >= 3 && Cols == 2 ? HorizontalSumAvx2(s21) : 0.0F;
+    float o01 = 0.0f;
+    float o10 = 0.0f;
+    float o11 = 0.0f;
+    float o20 = 0.0f;
+    float o21 = 0.0f;
+    if constexpr (Cols >= 2) {
+        o01 = HorizontalSumAvx2(s01);
+    }
+
+    if constexpr (Rows >= 2) {
+        o10 = HorizontalSumAvx2(s10);
+        if constexpr (Cols >= 2) {
+            o11 = HorizontalSumAvx2(s11);
+        }
+    }
+
+    if constexpr (Rows >= 3) {
+        o20 = HorizontalSumAvx2(s20);
+        if constexpr (Cols >= 2) {
+            o21 = HorizontalSumAvx2(s21);
+        }
+    }
+
     for (; inner < k; ++inner) {
         const float y0 = r0[inner];
-        const float y1 = Cols == 2 ? r1[inner] : 0.0F;
-        auto accumulate_row = [&](const float* row, float& sum0, float& sum1) noexcept {
-            const float a = row[inner];
-            sum0 += a * y0;
-            if constexpr (Cols == 2) {
-                sum1 += a * y1;
+        float y1 = 0.0f;
+        if constexpr (Cols >= 2) {
+            y1 = r1[inner];
+        }
+
+        const float a0 = l0[inner];
+        o00 += a0 * y0;
+        if constexpr (Cols >= 2) {
+            o01 += a0 * y1;
+        }
+
+        if constexpr (Rows == 3) {
+            const float a1 = l1[inner];
+            const float a2 = l2[inner];
+            o10 += a1 * y0;
+            o20 += a2 * y0;
+            if constexpr (Cols >= 2) {
+                o11 += a1 * y1;
+                o21 += a2 * y1;
             }
-        };
-        accumulate_row(l0, o00, o01);
-        if constexpr (Rows >= 2) {
-            accumulate_row(l1, o10, o11);
+        } else if constexpr (Rows == 2) {
+            const float a1 = l1[inner];
+            o10 += a1 * y0;
+            if constexpr (Cols >= 2) {
+                o11 += a1 * y1;
+            }
         }
-        if constexpr (Rows >= 3) {
-            accumulate_row(l2, o20, o21);
-        }
-    }
-
-    auto store_row = [](float* row, float sum0, float sum1) noexcept {
-        row[0] = sum0;
-        if constexpr (Cols == 2) {
-            row[1] = sum1;
-        }
-    };
-    store_row(out, o00, o01);
-    if constexpr (Rows >= 2) {
-        float* const out1 = out + out_m_stride;
-        store_row(out1, o10, o11);
-        if constexpr (Rows >= 3) {
-            store_row(out1 + out_m_stride, o20, o21);
-        }
-    }
-}
-
-// Computes one 1-row x 4-column K-contiguous tile and overwrites the output.
-// Four outputs share the LHS vector loads with two accumulator chains each.
-void ComputeF32UnpackedTile1x4Avx2(const float* lhs, const float* rhs,
-                                   int64_t rhs_n_stride, int64_t k,
-                                   float* out) noexcept {
-    const float* const r0 = rhs;
-    const float* const r1 = r0 + rhs_n_stride;
-    const float* const r2 = r1 + rhs_n_stride;
-    const float* const r3 = r2 + rhs_n_stride;
-
-    __m256 sum00 = _mm256_setzero_ps();
-    __m256 sum01 = _mm256_setzero_ps();
-    __m256 sum10 = _mm256_setzero_ps();
-    __m256 sum11 = _mm256_setzero_ps();
-    __m256 sum20 = _mm256_setzero_ps();
-    __m256 sum21 = _mm256_setzero_ps();
-    __m256 sum30 = _mm256_setzero_ps();
-    __m256 sum31 = _mm256_setzero_ps();
-
-    int64_t inner = 0;
-    for (; inner + 16 <= k; inner += 16) {
-        const __m256 lhs0 = _mm256_loadu_ps(lhs + inner);
-        const __m256 lhs1 = _mm256_loadu_ps(lhs + inner + 8);
-        sum00 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r0 + inner), sum00);
-        sum01 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r0 + inner + 8), sum01);
-        sum10 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r1 + inner), sum10);
-        sum11 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r1 + inner + 8), sum11);
-        sum20 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r2 + inner), sum20);
-        sum21 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r2 + inner + 8), sum21);
-        sum30 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r3 + inner), sum30);
-        sum31 = _mm256_fmadd_ps(lhs1, _mm256_loadu_ps(r3 + inner + 8), sum31);
-    }
-
-    if (inner + 8 <= k) {
-        const __m256 lhs0 = _mm256_loadu_ps(lhs + inner);
-        sum00 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r0 + inner), sum00);
-        sum10 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r1 + inner), sum10);
-        sum20 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r2 + inner), sum20);
-        sum30 = _mm256_fmadd_ps(lhs0, _mm256_loadu_ps(r3 + inner), sum30);
-        inner += 8;
-    }
-
-    float o0 = HorizontalSumAvx2(_mm256_add_ps(sum00, sum01));
-    float o1 = HorizontalSumAvx2(_mm256_add_ps(sum10, sum11));
-    float o2 = HorizontalSumAvx2(_mm256_add_ps(sum20, sum21));
-    float o3 = HorizontalSumAvx2(_mm256_add_ps(sum30, sum31));
-
-    for (; inner < k; ++inner) {
-        const float input = lhs[inner];
-        o0 += input * r0[inner];
-        o1 += input * r1[inner];
-        o2 += input * r2[inner];
-        o3 += input * r3[inner];
-    }
-
-    out[0] = o0;
-    out[1] = o1;
-    out[2] = o2;
-    out[3] = o3;
-}
-
-// Computes a 2-row x 4-column K-contiguous tile and overwrites the output.
-// Two rows share each of four rhs vectors across eight independent sums.
-void ComputeF32UnpackedTile2x4Avx2(const float* lhs, int64_t lhs_m_stride,
-                                   const float* rhs, int64_t rhs_n_stride,
-                                   int64_t k, float* out,
-                                   int64_t out_m_stride) noexcept {
-    const float* const l0 = lhs;
-    const float* const l1 = l0 + lhs_m_stride;
-    const float* const r0 = rhs;
-    const float* const r1 = r0 + rhs_n_stride;
-    const float* const r2 = r1 + rhs_n_stride;
-    const float* const r3 = r2 + rhs_n_stride;
-
-    __m256 s00 = _mm256_setzero_ps();
-    __m256 s01 = _mm256_setzero_ps();
-    __m256 s02 = _mm256_setzero_ps();
-    __m256 s03 = _mm256_setzero_ps();
-    __m256 s10 = _mm256_setzero_ps();
-    __m256 s11 = _mm256_setzero_ps();
-    __m256 s12 = _mm256_setzero_ps();
-    __m256 s13 = _mm256_setzero_ps();
-
-    int64_t inner = 0;
-    for (; inner + 8 <= k; inner += 8) {
-        const __m256 x0 = _mm256_loadu_ps(l0 + inner);
-        const __m256 x1 = _mm256_loadu_ps(l1 + inner);
-        const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-        s00 = _mm256_fmadd_ps(x0, b0, s00);
-        s10 = _mm256_fmadd_ps(x1, b0, s10);
-        const __m256 b1 = _mm256_loadu_ps(r1 + inner);
-        s01 = _mm256_fmadd_ps(x0, b1, s01);
-        s11 = _mm256_fmadd_ps(x1, b1, s11);
-        const __m256 b2 = _mm256_loadu_ps(r2 + inner);
-        s02 = _mm256_fmadd_ps(x0, b2, s02);
-        s12 = _mm256_fmadd_ps(x1, b2, s12);
-        const __m256 b3 = _mm256_loadu_ps(r3 + inner);
-        s03 = _mm256_fmadd_ps(x0, b3, s03);
-        s13 = _mm256_fmadd_ps(x1, b3, s13);
-    }
-
-    float o00 = HorizontalSumAvx2(s00);
-    float o01 = HorizontalSumAvx2(s01);
-    float o02 = HorizontalSumAvx2(s02);
-    float o03 = HorizontalSumAvx2(s03);
-    float o10 = HorizontalSumAvx2(s10);
-    float o11 = HorizontalSumAvx2(s11);
-    float o12 = HorizontalSumAvx2(s12);
-    float o13 = HorizontalSumAvx2(s13);
-    for (; inner < k; ++inner) {
-        const float x0 = l0[inner];
-        const float x1 = l1[inner];
-        o00 += x0 * r0[inner];
-        o01 += x0 * r1[inner];
-        o02 += x0 * r2[inner];
-        o03 += x0 * r3[inner];
-        o10 += x1 * r0[inner];
-        o11 += x1 * r1[inner];
-        o12 += x1 * r2[inner];
-        o13 += x1 * r3[inner];
     }
 
     out[0] = o00;
-    out[1] = o01;
-    out[2] = o02;
-    out[3] = o03;
-    float* const out1 = out + out_m_stride;
-    out1[0] = o10;
-    out1[1] = o11;
-    out1[2] = o12;
-    out1[3] = o13;
+    if constexpr (Cols >= 2) {
+        out[1] = o01;
+    }
+
+    if constexpr (Rows >= 2) {
+        float* const out1 = out + out_m_stride;
+        out1[0] = o10;
+        if constexpr (Cols >= 2) {
+            out1[1] = o11;
+        }
+    }
+
+    if constexpr (Rows >= 3) {
+        float* const out2 = out + 2 * out_m_stride;
+        out2[0] = o20;
+        if constexpr (Cols >= 2) {
+            out2[1] = o21;
+        }
+    }
 }
 
-// Computes a 3-row x 4-column K-contiguous tile and overwrites the output.
-// Three rows keep twelve independent accumulator chains live while sharing
-// each loaded rhs vector across the three A rows (3 A vectors, 1 B temp).
-void ComputeF32UnpackedTile3x4Avx2(const float* lhs, int64_t lhs_m_stride,
+// Overwrites one Rows x 4 K-contiguous tile.
+template<int Rows>
+void ComputeF32UnpackedTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
                                    const float* rhs, int64_t rhs_n_stride,
                                    int64_t k, float* out,
                                    int64_t out_m_stride) noexcept {
+    static_assert(Rows >= 1 && Rows <= 3);
     const float* const l0 = lhs;
-    const float* const l1 = l0 + lhs_m_stride;
-    const float* const l2 = l1 + lhs_m_stride;
+    const float* l1 = nullptr;
+    const float* l2 = nullptr;
+    if constexpr (Rows >= 2) {
+        l1 = l0 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 3) {
+        l2 = l1 + lhs_m_stride;
+    }
+
     const float* const r0 = rhs;
     const float* const r1 = r0 + rhs_n_stride;
     const float* const r2 = r1 + rhs_n_stride;
@@ -283,44 +217,105 @@ void ComputeF32UnpackedTile3x4Avx2(const float* lhs, int64_t lhs_m_stride,
     __m256 s23 = _mm256_setzero_ps();
 
     int64_t inner = 0;
-    for (; inner + 8 <= k; inner += 8) {
-        const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-        const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-        const __m256 a2 = _mm256_loadu_ps(l2 + inner);
-        const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-        s00 = _mm256_fmadd_ps(a0, b0, s00);
-        s10 = _mm256_fmadd_ps(a1, b0, s10);
-        s20 = _mm256_fmadd_ps(a2, b0, s20);
-        const __m256 b1 = _mm256_loadu_ps(r1 + inner);
-        s01 = _mm256_fmadd_ps(a0, b1, s01);
-        s11 = _mm256_fmadd_ps(a1, b1, s11);
-        s21 = _mm256_fmadd_ps(a2, b1, s21);
-        const __m256 b2 = _mm256_loadu_ps(r2 + inner);
-        s02 = _mm256_fmadd_ps(a0, b2, s02);
-        s12 = _mm256_fmadd_ps(a1, b2, s12);
-        s22 = _mm256_fmadd_ps(a2, b2, s22);
-        const __m256 b3 = _mm256_loadu_ps(r3 + inner);
-        s03 = _mm256_fmadd_ps(a0, b3, s03);
-        s13 = _mm256_fmadd_ps(a1, b3, s13);
-        s23 = _mm256_fmadd_ps(a2, b3, s23);
+    if constexpr (Rows == 1) {
+        // Two independent chains per output cover the two K8 steps.
+        __m256 second0 = _mm256_setzero_ps();
+        __m256 second1 = _mm256_setzero_ps();
+        __m256 second2 = _mm256_setzero_ps();
+        __m256 second3 = _mm256_setzero_ps();
+        for (; inner + 16 <= k; inner += 16) {
+            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+            const __m256 a1 = _mm256_loadu_ps(l0 + inner + 8);
+            s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
+            second0 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r0 + inner + 8), second0);
+            s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
+            second1 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + inner + 8), second1);
+            s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
+            second2 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r2 + inner + 8), second2);
+            s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
+            second3 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r3 + inner + 8), second3);
+        }
+
+        if (inner + 8 <= k) {
+            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+            s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
+            s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
+            s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
+            s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
+            inner += 8;
+        }
+        s00 = _mm256_add_ps(s00, second0);
+        s01 = _mm256_add_ps(s01, second1);
+        s02 = _mm256_add_ps(s02, second2);
+        s03 = _mm256_add_ps(s03, second3);
+    } else {
+        // At three rows, 12 accumulators and 3 A vectors leave one B temporary.
+        for (; inner + 8 <= k; inner += 8) {
+            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+            const __m256 a1 = _mm256_loadu_ps(l1 + inner);
+            __m256 a2 = _mm256_setzero_ps();
+            if constexpr (Rows == 3) {
+                a2 = _mm256_loadu_ps(l2 + inner);
+            }
+
+            const __m256 b0 = _mm256_loadu_ps(r0 + inner);
+            s00 = _mm256_fmadd_ps(a0, b0, s00);
+            s10 = _mm256_fmadd_ps(a1, b0, s10);
+            if constexpr (Rows == 3) {
+                s20 = _mm256_fmadd_ps(a2, b0, s20);
+            }
+
+            const __m256 b1 = _mm256_loadu_ps(r1 + inner);
+            s01 = _mm256_fmadd_ps(a0, b1, s01);
+            s11 = _mm256_fmadd_ps(a1, b1, s11);
+            if constexpr (Rows == 3) {
+                s21 = _mm256_fmadd_ps(a2, b1, s21);
+            }
+
+            const __m256 b2 = _mm256_loadu_ps(r2 + inner);
+            s02 = _mm256_fmadd_ps(a0, b2, s02);
+            s12 = _mm256_fmadd_ps(a1, b2, s12);
+            if constexpr (Rows == 3) {
+                s22 = _mm256_fmadd_ps(a2, b2, s22);
+            }
+
+            const __m256 b3 = _mm256_loadu_ps(r3 + inner);
+            s03 = _mm256_fmadd_ps(a0, b3, s03);
+            s13 = _mm256_fmadd_ps(a1, b3, s13);
+            if constexpr (Rows == 3) {
+                s23 = _mm256_fmadd_ps(a2, b3, s23);
+            }
+        }
     }
 
     float o00 = HorizontalSumAvx2(s00);
     float o01 = HorizontalSumAvx2(s01);
     float o02 = HorizontalSumAvx2(s02);
     float o03 = HorizontalSumAvx2(s03);
-    float o10 = HorizontalSumAvx2(s10);
-    float o11 = HorizontalSumAvx2(s11);
-    float o12 = HorizontalSumAvx2(s12);
-    float o13 = HorizontalSumAvx2(s13);
-    float o20 = HorizontalSumAvx2(s20);
-    float o21 = HorizontalSumAvx2(s21);
-    float o22 = HorizontalSumAvx2(s22);
-    float o23 = HorizontalSumAvx2(s23);
+    float o10 = 0.0f;
+    float o11 = 0.0f;
+    float o12 = 0.0f;
+    float o13 = 0.0f;
+    float o20 = 0.0f;
+    float o21 = 0.0f;
+    float o22 = 0.0f;
+    float o23 = 0.0f;
+    if constexpr (Rows >= 2) {
+        o10 = HorizontalSumAvx2(s10);
+        o11 = HorizontalSumAvx2(s11);
+        o12 = HorizontalSumAvx2(s12);
+        o13 = HorizontalSumAvx2(s13);
+    }
+
+    if constexpr (Rows >= 3) {
+        o20 = HorizontalSumAvx2(s20);
+        o21 = HorizontalSumAvx2(s21);
+        o22 = HorizontalSumAvx2(s22);
+        o23 = HorizontalSumAvx2(s23);
+    }
+
     for (; inner < k; ++inner) {
         const float x0 = l0[inner];
-        const float x1 = l1[inner];
-        const float x2 = l2[inner];
         const float y0 = r0[inner];
         const float y1 = r1[inner];
         const float y2 = r2[inner];
@@ -329,30 +324,41 @@ void ComputeF32UnpackedTile3x4Avx2(const float* lhs, int64_t lhs_m_stride,
         o01 += x0 * y1;
         o02 += x0 * y2;
         o03 += x0 * y3;
-        o10 += x1 * y0;
-        o11 += x1 * y1;
-        o12 += x1 * y2;
-        o13 += x1 * y3;
-        o20 += x2 * y0;
-        o21 += x2 * y1;
-        o22 += x2 * y2;
-        o23 += x2 * y3;
+        if constexpr (Rows >= 2) {
+            const float x1 = l1[inner];
+            o10 += x1 * y0;
+            o11 += x1 * y1;
+            o12 += x1 * y2;
+            o13 += x1 * y3;
+        }
+
+        if constexpr (Rows >= 3) {
+            const float x2 = l2[inner];
+            o20 += x2 * y0;
+            o21 += x2 * y1;
+            o22 += x2 * y2;
+            o23 += x2 * y3;
+        }
     }
 
     out[0] = o00;
     out[1] = o01;
     out[2] = o02;
     out[3] = o03;
-    float* const out1 = out + out_m_stride;
-    out1[0] = o10;
-    out1[1] = o11;
-    out1[2] = o12;
-    out1[3] = o13;
-    float* const out2 = out1 + out_m_stride;
-    out2[0] = o20;
-    out2[1] = o21;
-    out2[2] = o22;
-    out2[3] = o23;
+    if constexpr (Rows >= 2) {
+        float* const out1 = out + out_m_stride;
+        out1[0] = o10;
+        out1[1] = o11;
+        out1[2] = o12;
+        out1[3] = o13;
+        if constexpr (Rows >= 3) {
+            float* const out2 = out1 + out_m_stride;
+            out2[0] = o20;
+            out2[1] = o21;
+            out2[2] = o22;
+            out2[3] = o23;
+        }
+    }
 }
 
 // Covers a Rows x cols unpacked rectangle using full 4-column tiles and
@@ -367,28 +373,34 @@ void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
     for (; col + kAvx2ColBlock <= cols; col += kAvx2ColBlock) {
         const float* const rhs_col = rhs + col * rhs_n_stride;
         float* const out_col = out + col;
-        if constexpr (Rows == 3) {
-            ComputeF32UnpackedTile3x4Avx2(
-                    lhs, lhs_m_stride, rhs_col, rhs_n_stride, k, out_col, out_m_stride);
-        } else if constexpr (Rows == 2) {
-            ComputeF32UnpackedTile2x4Avx2(
-                    lhs, lhs_m_stride, rhs_col, rhs_n_stride, k, out_col, out_m_stride);
-        } else {
-            ComputeF32UnpackedTile1x4Avx2(lhs, rhs_col, rhs_n_stride, k, out_col);
-        }
+        ComputeF32UnpackedTileNx4Avx2<Rows>(lhs,
+                                            lhs_m_stride,
+                                            rhs_col,
+                                            rhs_n_stride,
+                                            k,
+                                            out_col,
+                                            out_m_stride);
     }
 
     if (col + 2 <= cols) {
-        ComputeF32UnpackedRemainderTileAvx2<Rows, 2>(
-                lhs, lhs_m_stride, rhs + col * rhs_n_stride, rhs_n_stride,
-                k, out + col, out_m_stride);
+        ComputeF32UnpackedRemainderTileAvx2<Rows, 2>(lhs,
+                                                     lhs_m_stride,
+                                                     rhs + col * rhs_n_stride,
+                                                     rhs_n_stride,
+                                                     k,
+                                                     out + col,
+                                                     out_m_stride);
         col += 2;
     }
 
     if (col < cols) {
-        ComputeF32UnpackedRemainderTileAvx2<Rows, 1>(
-                lhs, lhs_m_stride, rhs + col * rhs_n_stride, rhs_n_stride,
-                k, out + col, out_m_stride);
+        ComputeF32UnpackedRemainderTileAvx2<Rows, 1>(lhs,
+                                                     lhs_m_stride,
+                                                     rhs + col * rhs_n_stride,
+                                                     rhs_n_stride,
+                                                     k,
+                                                     out + col,
+                                                     out_m_stride);
     }
 }
 

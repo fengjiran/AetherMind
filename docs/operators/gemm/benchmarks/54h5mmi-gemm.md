@@ -707,3 +707,22 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 - 移除 3×2 转发入口，基线为上一轮保留入口的库，重建后的候选与上一轮内联候选的共享库校验和一致。96 项相关单测通过，所有 A/B 对的全输出哈希一致。
 - 沿用上一轮 GCC 14.2 Release、WSL2 guest CPU 2 和 K 连续 prepared Linear 热缓存计时。用 `run_ab.py` 对 7 个形状各采集 8 对 AB/BA 和 4 对 A/A。`M/K/N=3/16/2` 与 `3/512/2` 的配对中位延迟分别增加 1.97% 和 1.96%，各自 A/A 最大波动为 20.37% 和 44.09%。`12/513/34` 和 `3/4096/4098` 的变化分别为 −1.59% 和 −0.85%。本轮全部变化均落在各自 A/A 波动内。
 - 原始记录位于 `benchmark-results/operators/gemm/20261217T072618Z_73476e39_54h5mmi_kcontig-residual-direct-call/`。结论为 **Accepted（删除转发入口）**，适用性能证据为本机聚焦对照。
+
+## FP32 AVX2 K 连续三行尾块按 B 列累加后两行
+
+- 在 `ComputeF32UnpackedRemainderTileAvx2` 的 K8 循环中，共享 B 向量加载和第一行计算。编译期选择三行或两行，三行分支按 B 列更新后两行。各输出沿用原来的 K 累加顺序。基线为 `2c6ff9c4` 加改动前的工作树差异，验收条件为独立 reference 对拍、3×2 K8 循环及归约无 YMM 栈读写、聚焦性能处于 A/A 波动范围。
+- 同机 GCC 14.2 Release、WSL2 guest CPU 2，复用热缓存 K 连续 prepared Linear 计时。9 个形状各采集 8 对 AB/BA 和 4 对 A/A，每进程取 5 个目标 20 ms 批次。96 项相关单测通过，所有配对的全输出哈希一致。两侧的 3×2 K8 循环均有 6 条向量 FMA，循环和水平归约均无 YMM 栈读写。
+- 配对中位延迟变化为 −2.96% 至 +2.88%，均在各自的 A/A 波动内。`M/K/N=3/16/2` 为 +2.64%（A/A 最大 4.71%），`3/512/2` 为 −2.96%（A/A 最大 10.18%）。原始记录位于 `benchmark-results/operators/gemm/20261217T084415Z_2c6ff9c4_54h5mmi_kcontig-remainder-row-branches/`。结论为 **Accepted（行数分支改造）**，提速结论为 **Needs More Data**。
+
+## FP32 AVX2 K 连续尾块统一标量与 K8 行数分支
+
+- 标量 K 尾共享 B 加载和第一行计算，三行分支按 B 列更新后两行，两行分支只更新第二行。每个输出沿用原来的 K 累加顺序。基线为上一条记录的候选库，候选以相同配置构建。
+- 同机 GCC 14.2 Release、WSL2 guest CPU 2，沿用 K 连续 prepared Linear 的热缓存计时。8 个形状各采集 8 对 AB/BA 和 4 对 A/A，每进程取 5 个目标 20 ms 批次。96 项相关单测通过，所有 A/B 对的全输出哈希一致。
+- 配对中位延迟变化为 −4.10% 至 +4.82%，均处于各自的 A/A 波动内。`M/K/N=3/15/2` 带 7 个标量 K 元素，变化为 −3.38%（A/A 最大 15.64%）。原始记录位于 `benchmark-results/operators/gemm/20261217T085947Z_2c6ff9c4_54h5mmi_kcontig-scalar-tail-row-branches/`。结论为 **Accepted（标量尾行数分支调整）**，提速结论为 **Needs More Data**。
+
+## FP32 AVX2 K 连续四列微核共用行数模板
+
+- 将 1×4、2×4、3×4 归并到 `ComputeF32UnpackedTileNx4Avx2<Rows>`。单行保留 K16 双累加链、可选的 K8 步和链合并顺序，双行和三行保留 K8 逐列复用 B。各实例共用归约、标量 K 尾和写回逻辑。验收条件为 reference 对拍和输出哈希一致，K 热循环无 YMM 栈读写，性能变化在相应 A/A 波动范围内。
+- 基线为上一条记录的候选库，使用同机 GCC 14.2 Release、WSL2 guest CPU 2。复用 K 连续热缓存的 prepared `cpu::linear_f32_w32_avx2_fma` 计时。20 个形状各 6 对 AB/BA 和 3 对 A/A，每进程取 5 个目标 20 ms 批次。
+- 96 项相关单测通过，所有 A/B 对的全输出哈希一致。1×4、2×4、3×4 热循环分别为 13、17、22 条指令，与基线一致，均无 YMM 栈读写。配对中位延迟变化为 −3.45% 至 +6.30%，均在各自 A/A 波动内。`M/K/N=3/4096/4096` 为 +0.09%（A/A 最大 2.17%），`3/8/4` 为 +6.30%（A/A 最大 9.37%）。
+- 原始记录位于 `benchmark-results/operators/gemm/20261217T091954Z_2c6ff9c4_54h5mmi_kcontig-nx4-template/`。结论为 **Accepted（四列微核模板归并）**，性能判断限于本机测量形状。

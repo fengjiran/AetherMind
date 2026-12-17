@@ -39,51 +39,84 @@ static_assert(kF32Avx2SmallMNBlock % 8 == 0);
 // ---- L2 primitives --------------------------------------------------------
 // Single-tile intrinsics; callers pass validated typed pointers and strides.
 
-// Covers 1/2-column N remainders for 1/2/3-row unpacked tiles. Low register
-// pressure lets the compiler keep all accumulators in YMM.
+// Named accumulators let the 1/2-column tiles reduce directly from registers.
 template<int Rows, int Cols>
-void ComputeF32UnpackedResidualTileAvx2(const float* lhs, int64_t lhs_m_stride,
-                                        const float* rhs, int64_t rhs_n_stride,
-                                        int64_t k, float* out,
-                                        int64_t out_m_stride) noexcept {
+void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
+                                         const float* rhs, int64_t rhs_n_stride,
+                                         int64_t k, float* out,
+                                         int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(Cols == 1 || Cols == 2);
-    __m256 acc[Rows][Cols]{};
+    const float* const l0 = lhs;
+    const float* const l1 = Rows >= 2 ? l0 + lhs_m_stride : nullptr;
+    const float* const l2 = Rows >= 3 ? l1 + lhs_m_stride : nullptr;
+    const float* const r0 = rhs;
+    const float* const r1 = Cols == 2 ? r0 + rhs_n_stride : nullptr;
+
+    __m256 s00 = _mm256_setzero_ps();
+    __m256 s01 = _mm256_setzero_ps();
+    __m256 s10 = _mm256_setzero_ps();
+    __m256 s11 = _mm256_setzero_ps();
+    __m256 s20 = _mm256_setzero_ps();
+    __m256 s21 = _mm256_setzero_ps();
 
     int64_t inner = 0;
     for (; inner + 8 <= k; inner += 8) {
-        __m256 a[Rows];
-        for (int row = 0; row < Rows; ++row) {
-            a[row] = _mm256_loadu_ps(lhs + row * lhs_m_stride + inner);
-        }
-
-        for (int col = 0; col < Cols; ++col) {
-            const __m256 b = _mm256_loadu_ps(rhs + col * rhs_n_stride + inner);
-            for (int row = 0; row < Rows; ++row) {
-                acc[row][col] = _mm256_fmadd_ps(a[row], b, acc[row][col]);
+        const __m256 b0 = _mm256_loadu_ps(r0 + inner);
+        const __m256 b1 = Cols == 2 ? _mm256_loadu_ps(r1 + inner) : _mm256_setzero_ps();
+        auto accumulate_row = [&](const float* row, __m256& s0, __m256& s1) noexcept {
+            const __m256 a = _mm256_loadu_ps(row + inner);
+            s0 = _mm256_fmadd_ps(a, b0, s0);
+            if constexpr (Cols == 2) {
+                s1 = _mm256_fmadd_ps(a, b1, s1);
             }
+        };
+        accumulate_row(l0, s00, s01);
+        if constexpr (Rows >= 2) {
+            accumulate_row(l1, s10, s11);
+        }
+        if constexpr (Rows >= 3) {
+            accumulate_row(l2, s20, s21);
         }
     }
 
-    float sums[Rows][Cols];
-    for (int row = 0; row < Rows; ++row) {
-        for (int col = 0; col < Cols; ++col) {
-            sums[row][col] = HorizontalSumAvx2(acc[row][col]);
-        }
-    }
-
+    float o00 = HorizontalSumAvx2(s00);
+    float o01 = Cols == 2 ? HorizontalSumAvx2(s01) : 0.0F;
+    float o10 = Rows >= 2 ? HorizontalSumAvx2(s10) : 0.0F;
+    float o11 = Rows >= 2 && Cols == 2 ? HorizontalSumAvx2(s11) : 0.0F;
+    float o20 = Rows >= 3 ? HorizontalSumAvx2(s20) : 0.0F;
+    float o21 = Rows >= 3 && Cols == 2 ? HorizontalSumAvx2(s21) : 0.0F;
     for (; inner < k; ++inner) {
-        for (int row = 0; row < Rows; ++row) {
-            const float input = lhs[row * lhs_m_stride + inner];
-            for (int col = 0; col < Cols; ++col) {
-                sums[row][col] += input * rhs[col * rhs_n_stride + inner];
+        const float y0 = r0[inner];
+        const float y1 = Cols == 2 ? r1[inner] : 0.0F;
+        auto accumulate_row = [&](const float* row, float& sum0, float& sum1) noexcept {
+            const float a = row[inner];
+            sum0 += a * y0;
+            if constexpr (Cols == 2) {
+                sum1 += a * y1;
             }
+        };
+        accumulate_row(l0, o00, o01);
+        if constexpr (Rows >= 2) {
+            accumulate_row(l1, o10, o11);
+        }
+        if constexpr (Rows >= 3) {
+            accumulate_row(l2, o20, o21);
         }
     }
 
-    for (int row = 0; row < Rows; ++row) {
-        for (int col = 0; col < Cols; ++col) {
-            out[row * out_m_stride + col] = sums[row][col];
+    auto store_row = [](float* row, float sum0, float sum1) noexcept {
+        row[0] = sum0;
+        if constexpr (Cols == 2) {
+            row[1] = sum1;
+        }
+    };
+    store_row(out, o00, o01);
+    if constexpr (Rows >= 2) {
+        float* const out1 = out + out_m_stride;
+        store_row(out1, o10, o11);
+        if constexpr (Rows >= 3) {
+            store_row(out1 + out_m_stride, o20, o21);
         }
     }
 }
@@ -323,7 +356,7 @@ void ComputeF32UnpackedTile3x4Avx2(const float* lhs, int64_t lhs_m_stride,
 }
 
 // Covers a Rows x cols unpacked rectangle using full 4-column tiles and
-// 2/1-column residual kernels for the N tail.
+// 2/1-column remainder kernels for the N tail.
 template<int Rows>
 void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
                                     const float* rhs, int64_t rhs_n_stride,
@@ -346,14 +379,14 @@ void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
     }
 
     if (col + 2 <= cols) {
-        ComputeF32UnpackedResidualTileAvx2<Rows, 2>(
+        ComputeF32UnpackedRemainderTileAvx2<Rows, 2>(
                 lhs, lhs_m_stride, rhs + col * rhs_n_stride, rhs_n_stride,
                 k, out + col, out_m_stride);
         col += 2;
     }
 
     if (col < cols) {
-        ComputeF32UnpackedResidualTileAvx2<Rows, 1>(
+        ComputeF32UnpackedRemainderTileAvx2<Rows, 1>(
                 lhs, lhs_m_stride, rhs + col * rhs_n_stride, rhs_n_stride,
                 k, out + col, out_m_stride);
     }
@@ -465,8 +498,10 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 // Overwrites a nonempty rectangle directly from K-contiguous rhs rows,
 // tiling M by 3 rows with specialized 2/1-row remainder kernels.
 void RunKContiguousUnpackedDriverAvx2(const GemmArgs& args,
-                                      int64_t row_begin, int64_t row_end,
-                                      int64_t col_begin, int64_t col_end) noexcept {
+                                      int64_t row_begin,
+                                      int64_t row_end,
+                                      int64_t col_begin,
+                                      int64_t col_end) noexcept {
     AM_DCHECK(row_begin < row_end);
     AM_DCHECK(col_begin < col_end);
     const int64_t cols = col_end - col_begin;

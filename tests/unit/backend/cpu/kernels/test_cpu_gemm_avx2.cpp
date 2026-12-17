@@ -635,6 +635,39 @@ void ExpectLayoutEntryMatchesReference(const cpu::detail::GemmArgs& args) {
     ExpectGemmNearReference(candidate_args, reference_args, runner);
 }
 
+TEST(CPUKernelGemmAvx2, KContiguousRemainderTilesMatchReference) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
+
+    for (const int64_t k: {7, 8, 9, 15, 16, 17, 129}) {
+        const int64_t lhs_stride = k + 3;
+        const int64_t rhs_stride = k + 5;
+        for (const int64_t m: {1, 2, 3}) {
+            std::vector<float> lhs(static_cast<size_t>((m - 1) * lhs_stride + k));
+            FillValues(lhs);
+            for (const int64_t n: {1, 2, 3, 6, 7}) {
+                std::vector<float> rhs(static_cast<size_t>((n - 1) * rhs_stride + k));
+                FillValues(rhs);
+                ExpectLayoutEntryMatchesReference(cpu::detail::GemmArgs{
+                        .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                        .b = reinterpret_cast<const std::byte*>(rhs.data()),
+                        .c = nullptr,
+                        .m = m,
+                        .n = n,
+                        .k = k,
+                        .a_m_stride = lhs_stride,
+                        .a_k_stride = 1,
+                        .b_k_stride = 1,
+                        .b_n_stride = rhs_stride,
+                        .c_m_stride = n + 2,
+                        .c_n_stride = 1,
+                });
+            }
+        }
+    }
+}
+
 TEST(CPUKernelGemmAvx2, KContiguousEntryMatchesReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";

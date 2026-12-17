@@ -84,10 +84,10 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 |---|---|---|
 | `gemm_internal.h` | `GemmArgs`、`PackedGemmF32Args`、`GemmA16B16Args` 与所有入口声明 | 必须保持 ISA 中立，不能包含 intrinsics；byte 指针不放宽对齐/对象访问规则 |
 | `gemm_a32_b32_policy.h` | A32B32 AVX2 的 `F32KContiguousPlan`/`PlanF32KContiguousAvx2`、`F32NContiguousPlan`/`PlanF32NContiguousAvx2`、`PlanPackedB` 与 `CanUseF32NContiguousAvx2` | 纯函数、ISA 中立；分派阈值只在此处维护 |
-| `gemm_avx2_internal.h` | AVX2/FMA 常量、F32 B-operand adapter、B panel 打包、共享 Nx16 累加 tile（支持 panel 固定 stride 与 N 连续运行期 stride）、N 连续 8 列 masked 尾 tile | 只能被 `-mavx2 -mfma` 翻译单元包含；函数为 inline，会编译进每个消费者 |
+| `gemm_avx2_internal.h` | AVX2/FMA 常量、F32 B-operand adapter、B panel 打包、共享 Nx16 累加 tile（支持 panel 固定 stride 与 N 连续运行期 stride）、N 连续小 M 32 列 tile、N 连续 8 列 masked 尾 tile | 只能被 `-mavx2 -mfma` 翻译单元包含；函数为 inline，会编译进每个消费者 |
 | `gemm_a32_b32_reference.cpp` | 双精度累加 oracle | 不参与性能结论；是所有 fallback 的最终语义基线 |
 | `gemm_a32_b32_scalar.cpp` | 可移植标量优化 driver | 无 intrinsics、零堆分配；允许编译器 auto-vectorization |
-| `gemm_a32_b32_avx2.cpp` | F32 AVX2 小 M 直连微核（3×4 + 2/1 行余数）、K 连续 16 列复用、N 连续 wide/blocked/masked 策略、6×16 blocked/direct | 仅 F32 plain/identity；不处理 packed artifact |
+| `gemm_a32_b32_avx2.cpp` | F32 AVX2 小 M 直连微核（3×4 + 2/1 行余数）、K 连续 16 列复用、N 连续 small-M/blocked/masked 策略、6×16 blocked/direct | 仅 F32 plain/identity；不处理 packed artifact |
 | `gemm_a32_b32_packed_b_reference.cpp` | packed-B 共享参数校验与双精度 oracle | 按 B-panel 逻辑索引逐元素求和；校验规则与 checked 入口一致 |
 | `gemm_a32_b32_packed_b_avx2.cpp` | packed-B checked 入口、scan 与 blocked 消费者 | 消费 exact `cpu_bpanel_f32_kc512_nr16` 字节 |
 | `gemm_b16_avx2_internal.h` | F16/BF16 B-operand widening policy 与 B16 panel 打包 | F16 需要 F16C；BF16 用整数移位 widening |
@@ -102,7 +102,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `linear_a32_optimized.cpp` | B16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 
-6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4>` 实现（Rows 为 1/2/4/6，KUnroll 为 1/2/4），通过 `rhs_k_stride` 同时支持 packed panel（默认 NR=16）与 N 连续原始 RHS 行距。核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；F32 N 连续的 6/4 行使用 `<..., 2>`、2/1 行使用 K4；4/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6/4/2 行块使用默认 K 展开 4 的实例。K1/K2/K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。N 连续小 M 策略另在 `gemm_a32_b32_avx2.cpp` 中使用 32 列 × 1/2/3 行的显式累加器 tile `AccumulateF32SmallMTileNx32Avx2`，不改变共享 Nx16 消费者。
+6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4>` 实现（Rows 为 1/2/4/6，KUnroll 为 1/2/4），通过 `rhs_k_stride` 同时支持 packed panel（默认 NR=16）与 N 连续原始 RHS 行距。核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；F32 N 连续的 6/4 行使用 `<..., 2>`、2/1 行使用 K4；4/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6/4/2 行块使用默认 K 展开 4 的实例。K1/K2/K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。N 连续小 M 策略在 `gemm_avx2_internal.h` 中使用 32 列 × 1/2/3 行的显式累加器模板 `AccumulateF32SmallMTileNx32Avx2`，不改变共享 Nx16 消费者。
 
 ```mermaid
 graph TB
@@ -577,9 +577,9 @@ N 尾和 M 尾的语义：
 **章节来源**
 - [gemm_a32_b32_policy.h:18-160](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L18-L160)
 - [gemm_avx2_internal.h:125-241](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L125-L241)
-- [gemm_avx2_internal.h:243-346](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L243-L346)
+- [gemm_avx2_internal.h:243-463](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L243-L463)
 - [gemm_a32_b32_avx2.cpp:362-520](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L362-L520)
-- [gemm_a32_b32_avx2.cpp:633-925](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L633-L925)
+- [gemm_a32_b32_avx2.cpp:540-845](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L540-L845)
 - [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)
 
 ### F32 packed-B

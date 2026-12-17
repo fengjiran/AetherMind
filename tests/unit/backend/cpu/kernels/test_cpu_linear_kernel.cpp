@@ -565,44 +565,49 @@ TEST(CPUKernelLinear, ReferenceExecutesPositiveColumnStrides) {
 }
 
 TEST(CPUKernelLinear, BindsNContiguousWeightsForAvailableIsa) {
-    constexpr int64_t m = 4;
     constexpr int64_t k = 128;
     constexpr int64_t n = 65;
     constexpr int64_t pitch = n + 3;
-    const std::array<int64_t, 2> input_shape{m, k}, input_strides{k, 1};
-    const std::array<int64_t, 2> weight_shape{n, k}, weight_strides{1, pitch};
-    const std::array<int64_t, 2> output_shape{m, n}, output_strides{n, 1};
-    const std::vector<float> input(m * k, 0.5F);
+    constexpr std::array<int64_t, 2> input_strides{k, 1};
+    constexpr std::array<int64_t, 2> weight_shape{n, k};
+    constexpr std::array<int64_t, 2> weight_strides{1, pitch};
+    constexpr std::array<int64_t, 2> output_strides{n, 1};
     const std::vector<float> weight(k * pitch, 0.25F);
-    std::vector<float> output(m * n, std::numeric_limits<float>::quiet_NaN());
-    const LinearTestViews views{
-            .input_tensor = TensorView{input.data(), DataType::Float32(), input_shape, input_strides},
-            .weight_tensor = TensorView{weight.data(), DataType::Float32(), weight_shape, weight_strides},
-            .output_tensor = MutableTensorView{output.data(), DataType::Float32(), output_shape, output_strides},
-    };
     const auto avx2 = CpuFeatureSet::From({CpuFeature::kAvx2});
     const auto fma = CpuFeatureSet::From({CpuFeature::kFma});
-    for (const auto policy: {CpuFeaturePolicy{}, CpuFeaturePolicy{.disabled_features = avx2},
-                             CpuFeaturePolicy{.disabled_features = fma}}) {
-        const auto kernel = PrepareLinearKernel(policy);
-        ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
-        const auto prepared = BuildLinearPreparedParams(*kernel, views);
-        ASSERT_TRUE(prepared.ok()) << prepared.status().ToString();
-        using namespace cpu::detail;
-        LinearA32W32PreparedArgs bound;
-        std::memcpy(&bound, prepared->storage.data(), sizeof(bound));
-        auto expected_driver = &RunLinearF32Scalar;
+    for (const int64_t m: {1, 2, 3, 4}) {
+        const std::array<int64_t, 2> input_shape{m, k};
+        const std::array<int64_t, 2> output_shape{m, n};
+        const std::vector<float> input(static_cast<size_t>(m * k), 0.5F);
+        std::vector<float> output(static_cast<size_t>(m * n),
+                                  std::numeric_limits<float>::quiet_NaN());
+        const LinearTestViews views{
+                .input_tensor = TensorView{input.data(), DataType::Float32(), input_shape, input_strides},
+                .weight_tensor = TensorView{weight.data(), DataType::Float32(), weight_shape, weight_strides},
+                .output_tensor = MutableTensorView{output.data(), DataType::Float32(), output_shape, output_strides},
+        };
+        for (const auto policy: {CpuFeaturePolicy{}, CpuFeaturePolicy{.disabled_features = avx2},
+                                 CpuFeaturePolicy{.disabled_features = fma}}) {
+            const auto kernel = PrepareLinearKernel(policy);
+            ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
+            const auto prepared = BuildLinearPreparedParams(*kernel, views);
+            ASSERT_TRUE(prepared.ok()) << prepared.status().ToString();
+            using namespace cpu::detail;
+            LinearA32W32PreparedArgs bound;
+            std::memcpy(&bound, prepared->storage.data(), sizeof(bound));
+            auto expected_driver = &RunLinearF32Scalar;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-        if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(
-                    CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}))) {
-            expected_driver = &RunLinearF32Avx2RhsNContiguous;
-        }
+            if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(
+                        CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}))) {
+                expected_driver = &RunLinearF32Avx2RhsNContiguous;
+            }
 #endif
-        EXPECT_EQ(bound.driver, expected_driver);
-        std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
-        const Status status = RunLinearEntry(*kernel, *prepared);
-        ASSERT_TRUE(status.ok()) << status.ToString();
-        ExpectLinearRowsNear(input.data(), weight.data(), output.data(), m, k, n, k, 1, 1, pitch, n, 1);
+            EXPECT_EQ(bound.driver, expected_driver);
+            std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
+            const Status status = RunLinearEntry(*kernel, *prepared);
+            ASSERT_TRUE(status.ok()) << status.ToString();
+            ExpectLinearRowsNear(input.data(), weight.data(), output.data(), m, k, n, k, 1, 1, pitch, n, 1);
+        }
     }
 }
 

@@ -10,8 +10,8 @@
 ///      scalar or reference fallbacks.
 ///   L2 primitives: single-tile intrinsics; no Status, allocation or fallback.
 ///   L1 policy: SelectF32Avx2RhsContiguity, PlanF32KContiguousAvx2 and
-///      AlignedF32NContiguousColumnsAvx2 in gemm_a32_b32_policy.h; F32Avx2Plan
-///      carries the selected K-contiguous strategy and extents.
+///      PlanF32NContiguousAvx2 in gemm_a32_b32_policy.h; plan structs carry the
+///      selected strategy and extents.
 ///   L0 contract: GemmArgs in gemm_internal.h.
 
 #include "aethermind/backend/cpu/kernels/common/simd_utils.h"
@@ -29,8 +29,10 @@ namespace {
 
 constexpr int64_t kAvx2UnpackedMR = 3;
 constexpr int64_t kAvx2ColBlock = 4;
+constexpr int64_t kNContiguousSmallMKC = 64;
 
-static_assert(kF32Avx2NBlock == kGemmAvx2NR);
+static_assert(kF32Avx2PanelNBlock == kGemmAvx2NR);
+static_assert(kF32Avx2SmallMNBlock % 8 == 0);
 
 // NOLINTBEGIN(portability-simd-intrinsics)
 
@@ -391,6 +393,135 @@ void RunNContiguousTailColumn8Avx2(const float* lhs, const float* rhs, float* ou
     }
 }
 
+// Exact 1/2/3-row x 32-column N-contiguous tiles for the small-M strategy.
+// Four 8-wide vectors per row replace the 2/1-row split, so each B stripe is
+// read once and the wider contiguous row access amortizes bounded K panels.
+// `accumulate=false` overwrites the first panel; later panels add at store time.
+template<int Rows, int KUnroll = 2>
+void AccumulateF32SmallMTileNx32Avx2(const float* buf_a,
+                                     const float* buf_b,
+                                     float* output,
+                                     int64_t lhs_m_stride,
+                                     int64_t rhs_k_stride,
+                                     int64_t output_m_stride,
+                                     int64_t kc_len,
+                                     bool accumulate) noexcept {
+    static_assert(Rows >= 1 && Rows <= 3);
+    static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
+    const float* const r0 = buf_a;
+    const float* r1 = nullptr;
+    const float* r2 = nullptr;
+    if constexpr (Rows >= 2) {
+        r1 = r0 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 3) {
+        r2 = r1 + lhs_m_stride;
+    }
+
+    __m256 s00 = _mm256_setzero_ps();
+    __m256 s01 = _mm256_setzero_ps();
+    __m256 s02 = _mm256_setzero_ps();
+    __m256 s03 = _mm256_setzero_ps();
+    __m256 s10 = _mm256_setzero_ps();
+    __m256 s11 = _mm256_setzero_ps();
+    __m256 s12 = _mm256_setzero_ps();
+    __m256 s13 = _mm256_setzero_ps();
+    __m256 s20 = _mm256_setzero_ps();
+    __m256 s21 = _mm256_setzero_ps();
+    __m256 s22 = _mm256_setzero_ps();
+    __m256 s23 = _mm256_setzero_ps();
+
+    auto update_row = [](const float* lhs, const __m256& b0, const __m256& b1,
+                         const __m256& b2, const __m256& b3, __m256& s0, __m256& s1,
+                         __m256& s2, __m256& s3) noexcept {
+        const __m256 a = _mm256_broadcast_ss(lhs);
+        s0 = _mm256_fmadd_ps(a, b0, s0);
+        s1 = _mm256_fmadd_ps(a, b1, s1);
+        s2 = _mm256_fmadd_ps(a, b2, s2);
+        s3 = _mm256_fmadd_ps(a, b3, s3);
+    };
+
+    auto update_accumulator = [](const float* lhs, const __m256& b,
+                                 __m256& s) noexcept {
+        const __m256 a = _mm256_broadcast_ss(lhs);
+        s = _mm256_fmadd_ps(a, b, s);
+    };
+
+    const float* b_row = buf_b;
+    auto process_k = [&](int64_t inner_k) noexcept {
+        if constexpr (Rows == 3) {
+            const __m256 b0 = _mm256_loadu_ps(b_row);
+            update_accumulator(r0 + inner_k, b0, s00);
+            update_accumulator(r1 + inner_k, b0, s10);
+            update_accumulator(r2 + inner_k, b0, s20);
+            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+            update_accumulator(r0 + inner_k, b1, s01);
+            update_accumulator(r1 + inner_k, b1, s11);
+            update_accumulator(r2 + inner_k, b1, s21);
+            const __m256 b2 = _mm256_loadu_ps(b_row + 16);
+            update_accumulator(r0 + inner_k, b2, s02);
+            update_accumulator(r1 + inner_k, b2, s12);
+            update_accumulator(r2 + inner_k, b2, s22);
+            const __m256 b3 = _mm256_loadu_ps(b_row + 24);
+            update_accumulator(r0 + inner_k, b3, s03);
+            update_accumulator(r1 + inner_k, b3, s13);
+            update_accumulator(r2 + inner_k, b3, s23);
+        } else {
+            const __m256 b0 = _mm256_loadu_ps(b_row);
+            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+            const __m256 b2 = _mm256_loadu_ps(b_row + 16);
+            const __m256 b3 = _mm256_loadu_ps(b_row + 24);
+            update_row(r0 + inner_k, b0, b1, b2, b3, s00, s01, s02, s03);
+            if constexpr (Rows >= 2) {
+                update_row(r1 + inner_k, b0, b1, b2, b3, s10, s11, s12, s13);
+            }
+        }
+        b_row += rhs_k_stride;
+    };
+
+    int64_t k = 0;
+    for (; k + KUnroll <= kc_len; k += KUnroll) {
+        process_k(k);
+        if constexpr (KUnroll >= 2) {
+            process_k(k + 1);
+        }
+
+        if constexpr (KUnroll >= 4) {
+            process_k(k + 2);
+            process_k(k + 3);
+        }
+    }
+
+    for (; k < kc_len; ++k) {
+        process_k(k);
+    }
+
+    float* out = output;
+    auto store_row = [&](__m256 s0, __m256 s1, __m256 s2, __m256 s3) noexcept {
+        if (accumulate) {
+            s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);
+            s1 = _mm256_add_ps(_mm256_loadu_ps(out + 8), s1);
+            s2 = _mm256_add_ps(_mm256_loadu_ps(out + 16), s2);
+            s3 = _mm256_add_ps(_mm256_loadu_ps(out + 24), s3);
+        }
+        _mm256_storeu_ps(out, s0);
+        _mm256_storeu_ps(out + 8, s1);
+        _mm256_storeu_ps(out + 16, s2);
+        _mm256_storeu_ps(out + 24, s3);
+        out += output_m_stride;
+    };
+
+    store_row(s00, s01, s02, s03);
+    if constexpr (Rows >= 2) {
+        store_row(s10, s11, s12, s13);
+    }
+
+    if constexpr (Rows == 3) {
+        store_row(s20, s21, s22, s23);
+    }
+}
+
 // ---- L3 drivers -----------------------------------------------------------
 // Blocking over K/N/M extents. No scalar/reference fallback and no capability
 // checks; the entry or an L4 helper owns both.
@@ -579,38 +710,38 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 }
 
 AM_NOINLINE void RunNContiguousMaskedTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    const int64_t tail_columns = args.n - n_full;
-    AM_DCHECK(tail_columns > 0 && tail_columns < kGemmAvx2NR);
+    const int64_t tail_cols = args.n - n_full;
+    AM_DCHECK(tail_cols > 0 && tail_cols < kGemmAvx2NR);
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
     const int64_t lhs_m_stride = args.a_m_stride;
     const int64_t rhs_k_stride = args.b_k_stride;
     const int64_t output_m_stride = args.c_m_stride;
-    const int64_t first_tail_columns = std::min<int64_t>(tail_columns, 8);
-    const __m256i first_tail_mask = MakeNContiguousTailMask(first_tail_columns);
+    const int64_t first_tail_cols = std::min<int64_t>(tail_cols, 8);
+    const __m256i first_tail_mask = MakeNContiguousTailMask(first_tail_cols);
     __m256i second_tail_mask = _mm256_setzero_si256();
-    if (tail_columns > 8) {
-        second_tail_mask = MakeNContiguousTailMask(tail_columns - 8);
+    if (tail_cols > 8) {
+        second_tail_mask = MakeNContiguousTailMask(tail_cols - 8);
     }
 
     for (int64_t kb = 0; kb < args.k;) {
-        const int64_t depth = std::min(kGemmAvx2NContiguousKC, args.k - kb);
+        const int64_t kc_len = std::min(kGemmAvx2NContiguousKC, args.k - kb);
         const bool accumulate = kb != 0;
         const float* tail_rhs = rhs + kb * rhs_k_stride + n_full;
         float* tail_output = output + n_full;
         const float* lhs_at_kb = lhs + kb;
         RunNContiguousTailColumn8Avx2(
                 lhs_at_kb, tail_rhs, tail_output, args.m,
-                lhs_m_stride, rhs_k_stride, output_m_stride, depth,
+                lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
                 accumulate, first_tail_mask);
-        if (tail_columns > 8) {
+        if (tail_cols > 8) {
             RunNContiguousTailColumn8Avx2(
                     lhs_at_kb, tail_rhs + 8, tail_output + 8, args.m,
-                    lhs_m_stride, rhs_k_stride, output_m_stride, depth,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
                     accumulate, second_tail_mask);
         }
-        kb += depth;
+        kb += kc_len;
     }
 }
 
@@ -631,30 +762,159 @@ AM_NOINLINE void RunPackedPanelWithUnpackedTailsAvx2(const GemmArgs& args,
     }
 }
 
-void RunKContiguousPlanAvx2(const GemmArgs& args, const F32Avx2Plan& plan) noexcept {
-    if (plan.strategy == F32Avx2Strategy::kUnpackedFullN) {
+void RunKContiguousPlanAvx2(const GemmArgs& args, const F32KContiguousPlan& plan) noexcept {
+    if (plan.strategy == F32KContiguousStrategy::kUnpackedFullN) {
         RunKContiguousUnpackedDriverAvx2(args, 0, args.m, 0, args.n);
         return;
     }
 
-    if (plan.strategy == F32Avx2Strategy::kUnpackedNBlock16) {
+    if (plan.strategy == F32KContiguousStrategy::kUnpackedNBlock16) {
         int64_t col = 0;
         while (col < args.n) {
-            const int64_t col_end = col + std::min(kF32Avx2NBlock, args.n - col);
+            const int64_t col_end = col + std::min(kF32Avx2PanelNBlock, args.n - col);
             RunKContiguousUnpackedDriverAvx2(args, 0, args.m, col, col_end);
             col = col_end;
         }
         return;
     }
 
-    AM_DCHECK(plan.strategy == F32Avx2Strategy::kPackedPanel);
+    AM_DCHECK(plan.strategy == F32KContiguousStrategy::kPackedPanel);
     RunPackedPanelWithUnpackedTailsAvx2(args, plan.n_full);
 }
 
-void RunNContiguousPlanAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    RunNContiguousDriverAvx2(args, n_full);
-    if (n_full < args.n) {
-        RunNContiguousMaskedTailAvx2(args, n_full);
+// Covers the 32-column aligned N core of the small-M strategy; the caller owns
+// the remainder.
+AM_NOINLINE void RunNContiguousSmallMDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2SmallMMaxM);
+    AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kF32Avx2SmallMNBlock == 0);
+    const auto* lhs = reinterpret_cast<const float*>(args.a);
+    const auto* rhs = reinterpret_cast<const float*>(args.b);
+    auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+
+    for (int64_t kb = 0; kb < args.k;) {
+        const int64_t kc_len = std::min(kNContiguousSmallMKC, args.k - kb);
+        const bool accumulate = kb != 0;
+        for (int64_t col = 0; col < n_full; col += kF32Avx2SmallMNBlock) {
+            const float* const lhs_row = lhs + kb;
+            const float* const rhs_block = rhs + kb * rhs_k_stride + col;
+            float* const output_block = output + col;
+            if (args.m == 1) {
+                AccumulateF32SmallMTileNx32Avx2<1, 2>(lhs_row,
+                                                      rhs_block,
+                                                      output_block,
+                                                      lhs_m_stride,
+                                                      rhs_k_stride,
+                                                      output_m_stride,
+                                                      kc_len,
+                                                      accumulate);
+            } else if (args.m == 2) {
+                AccumulateF32SmallMTileNx32Avx2<2, 2>(lhs_row,
+                                                      rhs_block,
+                                                      output_block,
+                                                      lhs_m_stride,
+                                                      rhs_k_stride,
+                                                      output_m_stride,
+                                                      kc_len,
+                                                      accumulate);
+            } else {
+                AccumulateF32SmallMTileNx32Avx2<3, 2>(lhs_row,
+                                                      rhs_block,
+                                                      output_block,
+                                                      lhs_m_stride,
+                                                      rhs_k_stride,
+                                                      output_m_stride,
+                                                      kc_len,
+                                                      accumulate);
+            }
+        }
+        kb += kc_len;
+    }
+}
+
+// Covers the 16-column core block of a small-M strategy remainder without
+// adding another caller to the blocked driver, keeping that driver's inline
+// shape unchanged for the general M path.
+AM_NOINLINE void RunNContiguousSmallMRemainderCoreAvx2(const GemmArgs& args,
+                                                       int64_t col_offset) noexcept {
+    const auto* lhs = reinterpret_cast<const float*>(args.a);
+    const auto* rhs = reinterpret_cast<const float*>(args.b);
+    auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+
+    for (int64_t kb = 0; kb < args.k;) {
+        const int64_t kc_len = std::min(kGemmAvx2NContiguousKC, args.k - kb);
+        const bool accumulate = kb != 0;
+        const float* const lhs_block = lhs + kb;
+        const float* const rhs_block = rhs + kb * rhs_k_stride + col_offset;
+        float* const output_block = output + col_offset;
+        if (args.m == 1) {
+            AccumulateF32TileNx16Avx2<1>(
+                    lhs_block, rhs_block, kc_len, output_m_stride, output_block,
+                    lhs_m_stride, rhs_k_stride, accumulate);
+        } else if (args.m == 2) {
+            AccumulateF32TileNx16Avx2<2>(
+                    lhs_block, rhs_block, kc_len, output_m_stride, output_block,
+                    lhs_m_stride, rhs_k_stride, accumulate);
+        } else {
+            AccumulateF32TileNx16Avx2<2>(
+                    lhs_block, rhs_block, kc_len, output_m_stride, output_block,
+                    lhs_m_stride, rhs_k_stride, accumulate);
+            AccumulateF32TileNx16Avx2<1>(
+                    lhs_block + 2 * lhs_m_stride, rhs_block, kc_len, output_m_stride,
+                    output_block + 2 * output_m_stride, lhs_m_stride, rhs_k_stride,
+                    accumulate);
+        }
+        kb += kc_len;
+    }
+}
+
+// Covers fewer than 32 remainder columns left by the small-M strategy: one
+// 16-column core block when present, then the masked 8-column tail tile.
+AM_NOINLINE void RunNContiguousSmallMRemainderAvx2(const GemmArgs& args,
+                                                   int64_t covered_cols) noexcept {
+    const int64_t tail_cols = args.n - covered_cols;
+    AM_DCHECK(tail_cols > 0 && tail_cols < kF32Avx2SmallMNBlock);
+    const int64_t tail_core = tail_cols - tail_cols % kGemmAvx2NR;
+    if (tail_core > 0) {
+        RunNContiguousSmallMRemainderCoreAvx2(args, covered_cols);
+    }
+    if (tail_core < tail_cols) {
+        GemmArgs tail = args;
+        tail.n = tail_cols - tail_core;
+        tail.b = reinterpret_cast<const std::byte*>(
+                reinterpret_cast<const float*>(args.b) + covered_cols + tail_core);
+        tail.c = reinterpret_cast<std::byte*>(
+                reinterpret_cast<float*>(args.c) + covered_cols + tail_core);
+        RunNContiguousMaskedTailAvx2(tail, 0);
+    }
+}
+
+void RunNContiguousPlanAvx2(const GemmArgs& args, const F32NContiguousPlan& plan) noexcept {
+    switch (plan.strategy) {
+        case F32NContiguousStrategy::kSmallM:
+            if (plan.n_full > 0) {
+                RunNContiguousSmallMDriverAvx2(args, plan.n_full);
+            }
+
+            if (plan.n_full < args.n) {
+                RunNContiguousSmallMRemainderAvx2(args, plan.n_full);
+            }
+            return;
+        case F32NContiguousStrategy::kBlockedPanel:
+            RunNContiguousDriverAvx2(args, plan.n_full);
+            if (plan.n_full < args.n) {
+                RunNContiguousMaskedTailAvx2(args, plan.n_full);
+            }
+            return;
+        case F32NContiguousStrategy::kMaskedTailOnly:
+            AM_DCHECK(plan.n_full == 0);
+            RunNContiguousMaskedTailAvx2(args, 0);
+            return;
     }
 }
 
@@ -681,7 +941,7 @@ AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 void RunGemmA32B32RhsNContiguousAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
     AM_DCHECK(args.a_k_stride == 1 && args.b_n_stride == 1 && args.c_n_stride == 1);
-    RunNContiguousPlanAvx2(args, AlignedF32NContiguousColumnsAvx2(args));
+    RunNContiguousPlanAvx2(args, PlanF32NContiguousAvx2(args));
 }
 
 #undef AM_GEMM_AVX2_KEEP_CALL_BOUNDARY

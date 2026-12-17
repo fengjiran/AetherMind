@@ -270,7 +270,7 @@ TEST_F(CPUKernelMatMulAvx2, MatchesReferenceWithBroadcastBatchesAndPaddedRows) {
     ExpectReferenceMatchForBroadcastBatches(&cpu::detail::RunMatMulA32B32Avx2Fma, 11, 129, 65);
 }
 
-TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContiguousGate) {
+TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContiguousShapesBelowFormerGate) {
     constexpr int64_t m = 4;
     constexpr int64_t k = 128;
     constexpr int64_t n = 64;
@@ -303,7 +303,7 @@ TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContiguousGate) {
 
     args.k = k - 1;
     ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2Fma(args).ok());
-    EXPECT_EQ(output.front(), 0.0F);
+    EXPECT_EQ(output.front(), -0x1p-46F);
 }
 
 TEST_F(CPUKernelMatMulAvx2, StridedReductionFallsBackToDoubleAccumulation) {

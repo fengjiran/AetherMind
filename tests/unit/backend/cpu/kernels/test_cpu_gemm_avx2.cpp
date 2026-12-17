@@ -190,7 +190,7 @@ TEST(CPUKernelGemmAvx2, NContiguousSmallMAndMaskedRemaindersMatchReference) {
 
     constexpr int64_t k = 129;
     constexpr int64_t lhs_m_stride = k + 3;
-    const std::array<int64_t, 10> columns{1, 8, 15, 16, 17, 31, 32, 33, 48, 65};
+    const std::array<int64_t, 14> columns{1, 8, 15, 16, 17, 31, 32, 33, 48, 49, 56, 57, 63, 65};
     for (const int64_t m: {1, 2, 3}) {
         for (const int64_t n: columns) {
             const int64_t output_m_stride = n + 2;

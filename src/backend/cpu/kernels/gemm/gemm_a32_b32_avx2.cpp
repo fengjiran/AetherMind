@@ -39,147 +39,6 @@ static_assert(kF32Avx2SmallMNBlock % 8 == 0);
 // ---- L2 primitives --------------------------------------------------------
 // Single-tile intrinsics; callers pass validated typed pointers and strides.
 
-// Named accumulators let the 1/2-column tiles reduce directly from registers.
-template<int Rows, int Cols>
-void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
-                                         const float* rhs, int64_t rhs_n_stride,
-                                         int64_t k, float* out,
-                                         int64_t out_m_stride) noexcept {
-    static_assert(Rows >= 1 && Rows <= 3);
-    static_assert(Cols == 1 || Cols == 2);
-    const float* const l0 = lhs;
-    const float* l1 = nullptr;
-    const float* l2 = nullptr;
-    if constexpr (Rows >= 2) {
-        l1 = l0 + lhs_m_stride;
-    }
-
-    if constexpr (Rows >= 3) {
-        l2 = l1 + lhs_m_stride;
-    }
-
-    const float* const r0 = rhs;
-    const float* r1 = nullptr;
-    if constexpr (Cols >= 2) {
-        r1 = r0 + rhs_n_stride;
-    }
-
-    __m256 s00 = _mm256_setzero_ps();
-    __m256 s01 = _mm256_setzero_ps();
-    __m256 s10 = _mm256_setzero_ps();
-    __m256 s11 = _mm256_setzero_ps();
-    __m256 s20 = _mm256_setzero_ps();
-    __m256 s21 = _mm256_setzero_ps();
-
-    int64_t inner = 0;
-    for (; inner + 8 <= k; inner += 8) {
-        const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-        __m256 b1 = _mm256_setzero_ps();
-        if constexpr (Cols >= 2) {
-            b1 = _mm256_loadu_ps(r1 + inner);
-        }
-
-        const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-        s00 = _mm256_fmadd_ps(a0, b0, s00);
-        if constexpr (Cols >= 2) {
-            s01 = _mm256_fmadd_ps(a0, b1, s01);
-        }
-
-        if constexpr (Rows == 3) {
-            const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-            const __m256 a2 = _mm256_loadu_ps(l2 + inner);
-            s10 = _mm256_fmadd_ps(a1, b0, s10);
-            s20 = _mm256_fmadd_ps(a2, b0, s20);
-            if constexpr (Cols >= 2) {
-                s11 = _mm256_fmadd_ps(a1, b1, s11);
-                s21 = _mm256_fmadd_ps(a2, b1, s21);
-            }
-        } else if constexpr (Rows == 2) {
-            const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-            s10 = _mm256_fmadd_ps(a1, b0, s10);
-            if constexpr (Cols >= 2) {
-                s11 = _mm256_fmadd_ps(a1, b1, s11);
-            }
-        }
-    }
-
-    float o00 = HorizontalSumAvx2(s00);
-    float o01 = 0.0f;
-    float o10 = 0.0f;
-    float o11 = 0.0f;
-    float o20 = 0.0f;
-    float o21 = 0.0f;
-    if constexpr (Cols >= 2) {
-        o01 = HorizontalSumAvx2(s01);
-    }
-
-    if constexpr (Rows >= 2) {
-        o10 = HorizontalSumAvx2(s10);
-        if constexpr (Cols >= 2) {
-            o11 = HorizontalSumAvx2(s11);
-        }
-    }
-
-    if constexpr (Rows >= 3) {
-        o20 = HorizontalSumAvx2(s20);
-        if constexpr (Cols >= 2) {
-            o21 = HorizontalSumAvx2(s21);
-        }
-    }
-
-    for (; inner < k; ++inner) {
-        const float y0 = r0[inner];
-        float y1 = 0.0f;
-        if constexpr (Cols >= 2) {
-            y1 = r1[inner];
-        }
-
-        const float a0 = l0[inner];
-        o00 += a0 * y0;
-        if constexpr (Cols >= 2) {
-            o01 += a0 * y1;
-        }
-
-        if constexpr (Rows == 3) {
-            const float a1 = l1[inner];
-            const float a2 = l2[inner];
-            o10 += a1 * y0;
-            o20 += a2 * y0;
-            if constexpr (Cols >= 2) {
-                o11 += a1 * y1;
-                o21 += a2 * y1;
-            }
-        } else if constexpr (Rows == 2) {
-            const float a1 = l1[inner];
-            o10 += a1 * y0;
-            if constexpr (Cols >= 2) {
-                o11 += a1 * y1;
-            }
-        }
-    }
-
-    out[0] = o00;
-    if constexpr (Cols >= 2) {
-        out[1] = o01;
-    }
-
-    if constexpr (Rows >= 2) {
-        float* const out1 = out + out_m_stride;
-        out1[0] = o10;
-        if constexpr (Cols >= 2) {
-            out1[1] = o11;
-        }
-    }
-
-    if constexpr (Rows >= 3) {
-        float* const out2 = out + 2 * out_m_stride;
-        out2[0] = o20;
-        if constexpr (Cols >= 2) {
-            out2[1] = o21;
-        }
-    }
-}
-
 // Covers a Rows x cols unpacked rectangle using full 4-column tiles and
 // 2/1-column remainder kernels for the N tail.
 template<int Rows>
@@ -190,14 +49,12 @@ void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
     static_assert(Rows >= 1 && Rows <= 3);
     int64_t col = 0;
     for (; col + kAvx2ColBlock <= cols; col += kAvx2ColBlock) {
-        const float* const rhs_col = rhs + col * rhs_n_stride;
-        float* const out_col = out + col;
         ComputeF32UnpackedTileNx4Avx2<Rows>(lhs,
                                             lhs_m_stride,
-                                            rhs_col,
+                                            rhs + col * rhs_n_stride,
                                             rhs_n_stride,
                                             k,
-                                            out_col,
+                                            out + col,
                                             out_m_stride);
     }
 
@@ -343,7 +200,7 @@ void RunKContiguousUnpackedDriverAvx2(const GemmArgs& args,
     const auto* rhs = reinterpret_cast<const float*>(args.b) + col_begin * rhs_n_stride;
     auto* output = reinterpret_cast<float*>(args.c) + col_begin;
     int64_t row = row_begin;
-    while (row + kAvx2UnpackedMR <= row_end) {
+    for (; row + kAvx2UnpackedMR <= row_end; row += kAvx2UnpackedMR) {
         ComputeF32UnpackedRowBlockAvx2<kAvx2UnpackedMR>(lhs + row * lhs_m_stride,
                                                         lhs_m_stride,
                                                         rhs,
@@ -352,7 +209,6 @@ void RunKContiguousUnpackedDriverAvx2(const GemmArgs& args,
                                                         cols,
                                                         output + row * output_m_stride,
                                                         output_m_stride);
-        row += kAvx2UnpackedMR;
     }
 
     if (row + 2 <= row_end) {
@@ -630,11 +486,11 @@ void RunKContiguousPlanAvx2(const GemmArgs& args, const F32KContiguousPlan& plan
     }
 
     if (plan.strategy == F32KContiguousStrategy::kUnpackedNBlock16) {
-        int64_t col = 0;
-        while (col < args.n) {
-            const int64_t col_end = col + std::min(kF32Avx2PanelNBlock, args.n - col);
-            RunKContiguousUnpackedDriverAvx2(args, 0, args.m, col, col_end);
-            col = col_end;
+        int64_t col_begin = 0;
+        while (col_begin < args.n) {
+            const int64_t col_len = std::min(kF32Avx2PanelNBlock, args.n - col_begin);
+            RunKContiguousUnpackedDriverAvx2(args, 0, args.m, col_begin, col_begin + col_len);
+            col_begin += col_len;
         }
         return;
     }

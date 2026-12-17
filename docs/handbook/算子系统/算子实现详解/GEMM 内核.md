@@ -468,9 +468,9 @@ K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调�
 - K-panel cache blocking 曾在小 M 路径实现并测量，但面板级归约/累加器重建成本超过缓存复用收益，已移除。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:85-405](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L85-L405)
-- [gemm_a32_b32_avx2.cpp:508-540](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L508-L540)
-- [gemm_a32_b32_avx2.cpp:614-632](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L614-L632)
+- [gemm_avx2_internal.h 中的四列微内核](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L129-L306)
+- [gemm_a32_b32_avx2.cpp 中的尾列微内核与行块分派](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L42-L224)
+- [gemm_a32_b32_avx2.cpp 中的 K 连续策略执行](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L626-L644)
 
 ### F32 AVX2 blocked 6×16（F32 direct K1）
 

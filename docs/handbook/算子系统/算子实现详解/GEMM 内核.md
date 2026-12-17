@@ -453,7 +453,7 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 
 ### F32 AVX2 小 M 直连微核与 K 连续 16 列复用
 
-`ComputeF32UnpackedTile3x4Avx2` 按 3 行 A、4 列 B、8 个 K 计算并覆盖输出；M 按 3 行分块，余数 2/1 行分别走 `ComputeF32UnpackedTile2x4Avx2` 与 `ComputeF32UnpackedTile1x4Avx2`。K 连续 driver 在它之上按以下路径分派：
+K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调用 `ComputeF32UnpackedTileNx4Avx2<3>`、`<2>` 和 `<1>`。每个实例每次覆盖 4 个输出列。
 
 - `3 <= M <= 9 && K >= 128 && N > 16`：外层按 16 列分组调用 `RunKContiguousUnpackedDriverAvx2`，每组权重行服务全部 3 行块与 2/1 行余数；M=9 长形状走这里，不再进 blocked。
 - `M <= 8` 或 `N < 16`：按 full-N 的直连微核；`M=1` 由 1×4 余数 kernel 覆盖，`M=2` 由 2×4 余数 kernel 覆盖。
@@ -461,7 +461,7 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 
 基本直连微核的行为：
 
-- `ComputeF32UnpackedTile3x4Avx2` 每次处理 3 行 A、4 列 B、8 个 K，12 个累加器保持独立；B 仅用 1 个临时向量逐列加载，3 个 A 向量复用该 B 向量。
+- `ComputeF32UnpackedTileNx4Avx2<3>` 每次处理 3 行 A、4 列 B、8 个 K，12 个累加器保持独立。B 逐列加载，3 个 A 向量共用同一个 B 向量。
 - 3×4 主微核使用 12 个累加器 + 3 个 A 向量 + 1 个 B 临时向量 = 16 个 YMM；2×4 余数 kernel 为 8 个累加器 + 2 个 A 向量 + 1 个 B 临时向量 = 11 个 YMM；1×4 余数 kernel 保留每列双累加链（K 展开 16）。
 - K 主循环结束后做水平归约，剩余 K 用标量补齐；输出直接覆盖写。
 - N 余数 1/2 列调用 `ComputeF32UnpackedRemainderTileAvx2<Rows, 1/2>`，不再逐列回退到单目标点积。
@@ -1223,8 +1223,8 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 |---|---|---|---|---|
 | `M=0` 或 `N=0` | no-op | no-op | reference | reference |
 | `K=0` | reference `+0` | reference `+0` | reference `+0` | reference `+0` |
-| F32：`M=1`，K 连续 | `ComputeF32UnpackedTile1x4Avx2` 单行 4 列余数 kernel | scan | — | — |
-| F32：`M=2`，K 连续 | `ComputeF32UnpackedTile2x4Avx2` 2×4 余数 kernel | scan | — | — |
+| F32：`M=1`，K 连续 | `ComputeF32UnpackedTileNx4Avx2<1>` | scan | — | — |
+| F32：`M=2`，K 连续 | `ComputeF32UnpackedTileNx4Avx2<2>` | scan | — | — |
 | F32：`M=3..9`，K 连续，`K>=128,N>16` | 16 列分组直连：3×4 主微核 + 2/1 行余数 | scan | — | — |
 | F32：`M=3..9`，`N<16` | full-N 直连：3×4 主微核 + 2/1 行余数 | scan | — | — |
 | F32：`M=9`（`N==16`，或 `K<128 && N>16`）或 `M>=10`，K/N 单位 stride | 6/4/2 blocked；宽形状含 1×16 奇数尾行 | blocked（对齐时），否则 scan | — | — |

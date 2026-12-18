@@ -38,35 +38,42 @@ static_assert(kF32Avx2SmallMNBlock % 8 == 0);
 // ---- L2 primitives --------------------------------------------------------
 // Single-tile intrinsics; callers pass validated typed pointers and strides.
 
-__m256i MakeNContiguousTailMask(int64_t active_lanes) noexcept {
+__m256i MakeTailMaskAvx2(int64_t active_lanes) noexcept {
     const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     return _mm256_cmpgt_epi32(_mm256_set1_epi32(static_cast<int>(active_lanes)), lanes);
 }
 
-void RunNContiguousTailColumn8Avx2(const float* lhs, const float* rhs, float* output,
-                                   int64_t m, int64_t lhs_m_stride, int64_t rhs_k_stride,
-                                   int64_t output_m_stride, int64_t depth,
-                                   bool accumulate, __m256i mask) noexcept {
+template<bool Masked>
+void RunNContiguousTailColumn8Avx2(const float* lhs,
+                                   const float* rhs,
+                                   float* output,
+                                   int64_t m,
+                                   int64_t lhs_m_stride,
+                                   int64_t rhs_k_stride,
+                                   int64_t output_m_stride,
+                                   int64_t kc_len,
+                                   __m256i mask,
+                                   bool accumulate) noexcept {
     for (int64_t row = 0; row < m;) {
         if (const int64_t remaining = m - row; remaining >= kGemmAvx2MR6) {
-            AccumulateF32NContiguousTileNx8Avx2<kGemmAvx2MR6, 4>(
+            AccumulateF32NContiguousTileNx8Avx2<kGemmAvx2MR6, 4, Masked>(
                     lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
-                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len, mask, accumulate);
             row += kGemmAvx2MR6;
         } else if (remaining >= 4) {
-            AccumulateF32NContiguousTileNx8Avx2<4, 4>(
+            AccumulateF32NContiguousTileNx8Avx2<4, 4, Masked>(
                     lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
-                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len, mask, accumulate);
             row += 4;
         } else if (remaining >= 2) {
-            AccumulateF32NContiguousTileNx8Avx2<2, 4>(
+            AccumulateF32NContiguousTileNx8Avx2<2, 4, Masked>(
                     lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
-                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len, mask, accumulate);
             row += 2;
         } else {
-            AccumulateF32NContiguousTileNx8Avx2<1, 4>(
+            AccumulateF32NContiguousTileNx8Avx2<1, 4, Masked>(
                     lhs + row * lhs_m_stride, rhs, output + row * output_m_stride,
-                    lhs_m_stride, rhs_k_stride, output_m_stride, depth, accumulate, mask);
+                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len, mask, accumulate);
             row += 1;
         }
     }
@@ -260,7 +267,7 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     }
 }
 
-AM_NOINLINE void RunNContiguousMaskedTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+AM_NOINLINE void RunNContiguousTailPanelsAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const int64_t tail_cols = args.n - n_full;
     AM_DCHECK(tail_cols > 0 && tail_cols < kGemmAvx2NR);
     const auto* lhs = reinterpret_cast<const float*>(args.a);
@@ -269,29 +276,46 @@ AM_NOINLINE void RunNContiguousMaskedTailAvx2(const GemmArgs& args, int64_t n_fu
     const int64_t lhs_m_stride = args.a_m_stride;
     const int64_t rhs_k_stride = args.b_k_stride;
     const int64_t output_m_stride = args.c_m_stride;
-    const int64_t first_tail_cols = std::min<int64_t>(tail_cols, 8);
-    const __m256i first_tail_mask = MakeNContiguousTailMask(first_tail_cols);
-    __m256i second_tail_mask = _mm256_setzero_si256();
-    if (tail_cols > 8) {
-        second_tail_mask = MakeNContiguousTailMask(tail_cols - 8);
+
+    if (tail_cols >= 8) {
+        const __m256i first_tail_mask = _mm256_setzero_si256();
+        __m256i second_tail_mask = _mm256_setzero_si256();
+        if (tail_cols > 8) {
+            second_tail_mask = MakeTailMaskAvx2(tail_cols - 8);
+        }
+
+        for (int64_t kb = 0; kb < args.k;) {
+            const int64_t kc_len = std::min(kGemmAvx2NContiguousKC, args.k - kb);
+            const bool accumulate = kb != 0;
+            const float* tail_rhs = rhs + kb * rhs_k_stride + n_full;
+            float* tail_output = output + n_full;
+            const float* lhs_at_kb = lhs + kb;
+            RunNContiguousTailColumn8Avx2<false>(
+                    lhs_at_kb, tail_rhs, tail_output, args.m,
+                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
+                    first_tail_mask, accumulate);
+            if (tail_cols > 8) {
+                RunNContiguousTailColumn8Avx2<true>(
+                        lhs_at_kb, tail_rhs + 8, tail_output + 8, args.m,
+                        lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
+                        second_tail_mask, accumulate);
+            }
+            kb += kc_len;
+        }
+        return;
     }
 
+    const __m256i first_tail_mask = MakeTailMaskAvx2(tail_cols);
     for (int64_t kb = 0; kb < args.k;) {
         const int64_t kc_len = std::min(kGemmAvx2NContiguousKC, args.k - kb);
         const bool accumulate = kb != 0;
         const float* tail_rhs = rhs + kb * rhs_k_stride + n_full;
         float* tail_output = output + n_full;
         const float* lhs_at_kb = lhs + kb;
-        RunNContiguousTailColumn8Avx2(
+        RunNContiguousTailColumn8Avx2<true>(
                 lhs_at_kb, tail_rhs, tail_output, args.m,
                 lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
-                accumulate, first_tail_mask);
-        if (tail_cols > 8) {
-            RunNContiguousTailColumn8Avx2(
-                    lhs_at_kb, tail_rhs + 8, tail_output + 8, args.m,
-                    lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
-                    accumulate, second_tail_mask);
-        }
+                first_tail_mask, accumulate);
         kb += kc_len;
     }
 }
@@ -367,16 +391,16 @@ AM_NOINLINE void RunNContiguousSmallMDriverAvx2(const GemmArgs& args, int64_t n_
 
 // Process the 16-column block and masked columns together in each K panel.
 template<bool HasMaskedTail>
-AM_NOINLINE void RunNContiguousSmallMRemainderPanelsAvx2(const GemmArgs& args,
-                                                         int64_t n_full) noexcept {
+AM_NOINLINE void RunNContiguousSmallMRemainder16WithTailAvx2(const GemmArgs& args,
+                                                             int64_t n_full) noexcept {
     const int64_t masked_cols = args.n - n_full - kGemmAvx2NR;
     const __m256i first_tail_mask =
             HasMaskedTail
-                    ? MakeNContiguousTailMask(std::min<int64_t>(masked_cols, 8))
+                    ? MakeTailMaskAvx2(std::min<int64_t>(masked_cols, 8))
                     : _mm256_setzero_si256();
     const __m256i second_tail_mask =
             HasMaskedTail
-                    ? MakeNContiguousTailMask(std::max<int64_t>(masked_cols - 8, 0))
+                    ? MakeTailMaskAvx2(std::max<int64_t>(masked_cols - 8, 0))
                     : _mm256_setzero_si256();
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
@@ -409,15 +433,15 @@ AM_NOINLINE void RunNContiguousSmallMRemainderPanelsAvx2(const GemmArgs& args,
         }
 
         if constexpr (HasMaskedTail) {
-            RunNContiguousTailColumn8Avx2(
+            RunNContiguousTailColumn8Avx2<true>(
                     lhs_block, rhs_block + kGemmAvx2NR, output_block + kGemmAvx2NR, args.m,
                     lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
-                    accumulate, first_tail_mask);
+                    first_tail_mask, accumulate);
             if (masked_cols > 8) {
-                RunNContiguousTailColumn8Avx2(
+                RunNContiguousTailColumn8Avx2<true>(
                         lhs_block, rhs_block + kGemmAvx2NR + 8, output_block + kGemmAvx2NR + 8, args.m,
                         lhs_m_stride, rhs_k_stride, output_m_stride, kc_len,
-                        accumulate, second_tail_mask);
+                        second_tail_mask, accumulate);
             }
         }
         kb += kc_len;
@@ -429,11 +453,11 @@ AM_NOINLINE void RunNContiguousSmallMRemainderAvx2(const GemmArgs& args,
     const int64_t remainder_cols = args.n - n_full;
     AM_DCHECK(remainder_cols > 0 && remainder_cols < kF32Avx2SmallMNBlock);
     if (remainder_cols < kGemmAvx2NR) {
-        RunNContiguousMaskedTailAvx2(args, n_full);
+        RunNContiguousTailPanelsAvx2(args, n_full);
     } else if (remainder_cols == kGemmAvx2NR) {
-        RunNContiguousSmallMRemainderPanelsAvx2<false>(args, n_full);
+        RunNContiguousSmallMRemainder16WithTailAvx2<false>(args, n_full);
     } else {
-        RunNContiguousSmallMRemainderPanelsAvx2<true>(args, n_full);
+        RunNContiguousSmallMRemainder16WithTailAvx2<true>(args, n_full);
     }
 }
 
@@ -471,12 +495,12 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, const F32NContiguousPlan& plan
         case F32NContiguousStrategy::kBlockedPanel:
             RunNContiguousDriverAvx2(args, plan.n_full);
             if (plan.n_full < args.n) {
-                RunNContiguousMaskedTailAvx2(args, plan.n_full);
+                RunNContiguousTailPanelsAvx2(args, plan.n_full);
             }
             return;
         case F32NContiguousStrategy::kMaskedTailOnly:
             AM_DCHECK(plan.n_full == 0);
-            RunNContiguousMaskedTailAvx2(args, 0);
+            RunNContiguousTailPanelsAvx2(args, 0);
             return;
     }
 }

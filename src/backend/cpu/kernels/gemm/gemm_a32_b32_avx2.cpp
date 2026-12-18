@@ -267,7 +267,7 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     }
 }
 
-AM_NOINLINE void RunNContiguousTailPanelsAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+AM_NOINLINE void RunNContiguousTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const int64_t tail_cols = args.n - n_full;
     AM_DCHECK(tail_cols > 0 && tail_cols < kGemmAvx2NR);
     const auto* lhs = reinterpret_cast<const float*>(args.a);
@@ -453,7 +453,7 @@ AM_NOINLINE void RunNContiguousSmallMRemainderAvx2(const GemmArgs& args,
     const int64_t remainder_cols = args.n - n_full;
     AM_DCHECK(remainder_cols > 0 && remainder_cols < kF32Avx2SmallMNBlock);
     if (remainder_cols < kGemmAvx2NR) {
-        RunNContiguousTailPanelsAvx2(args, n_full);
+        RunNContiguousTailAvx2(args, n_full);
     } else if (remainder_cols == kGemmAvx2NR) {
         RunNContiguousSmallMRemainder16WithTailAvx2<false>(args, n_full);
     } else {
@@ -495,12 +495,12 @@ void RunNContiguousPlanAvx2(const GemmArgs& args, const F32NContiguousPlan& plan
         case F32NContiguousStrategy::kBlockedPanel:
             RunNContiguousDriverAvx2(args, plan.n_full);
             if (plan.n_full < args.n) {
-                RunNContiguousTailPanelsAvx2(args, plan.n_full);
+                RunNContiguousTailAvx2(args, plan.n_full);
             }
             return;
         case F32NContiguousStrategy::kMaskedTailOnly:
             AM_DCHECK(plan.n_full == 0);
-            RunNContiguousTailPanelsAvx2(args, 0);
+            RunNContiguousTailAvx2(args, 0);
             return;
     }
 }

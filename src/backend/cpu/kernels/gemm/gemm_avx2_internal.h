@@ -589,30 +589,35 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     __m256 s50 = _mm256_setzero_ps();
     __m256 s51 = _mm256_setzero_ps();
 
-    auto update_row = [](const float* lhs, const __m256& b0, const __m256& b1,
-                         __m256& s0, __m256& s1) noexcept {
-        const __m256 a = _mm256_broadcast_ss(lhs);
-        s0 = _mm256_fmadd_ps(a, b0, s0);
-        s1 = _mm256_fmadd_ps(a, b1, s1);
-    };
-
     const float* b_row = buf_b;
     auto process_k = [&](int64_t inner_k) noexcept {
         const __m256 b0 = _mm256_loadu_ps(b_row);
         const __m256 b1 = _mm256_loadu_ps(b_row + 8);
-        update_row(r0 + inner_k, b0, b1, s00, s01);
+        const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
+        s00 = _mm256_fmadd_ps(a0, b0, s00);
+        s01 = _mm256_fmadd_ps(a0, b1, s01);
         if constexpr (Rows >= 2) {
-            update_row(r1 + inner_k, b0, b1, s10, s11);
+            const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
+            s10 = _mm256_fmadd_ps(a1, b0, s10);
+            s11 = _mm256_fmadd_ps(a1, b1, s11);
         }
 
         if constexpr (Rows >= 4) {
-            update_row(r2 + inner_k, b0, b1, s20, s21);
-            update_row(r3 + inner_k, b0, b1, s30, s31);
+            const __m256 a2 = _mm256_broadcast_ss(r2 + inner_k);
+            s20 = _mm256_fmadd_ps(a2, b0, s20);
+            s21 = _mm256_fmadd_ps(a2, b1, s21);
+            const __m256 a3 = _mm256_broadcast_ss(r3 + inner_k);
+            s30 = _mm256_fmadd_ps(a3, b0, s30);
+            s31 = _mm256_fmadd_ps(a3, b1, s31);
         }
 
         if constexpr (Rows >= 6) {
-            update_row(r4 + inner_k, b0, b1, s40, s41);
-            update_row(r5 + inner_k, b0, b1, s50, s51);
+            const __m256 a4 = _mm256_broadcast_ss(r4 + inner_k);
+            s40 = _mm256_fmadd_ps(a4, b0, s40);
+            s41 = _mm256_fmadd_ps(a4, b1, s41);
+            const __m256 a5 = _mm256_broadcast_ss(r5 + inner_k);
+            s50 = _mm256_fmadd_ps(a5, b0, s50);
+            s51 = _mm256_fmadd_ps(a5, b1, s51);
         }
         b_row += rhs_k_stride;
     };

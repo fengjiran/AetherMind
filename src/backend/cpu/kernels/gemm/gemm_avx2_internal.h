@@ -358,26 +358,6 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
             }
         }
     } else {
-        const auto accumulate8 = [&](int64_t offset, __m256& acc00, __m256& acc01,
-                                     __m256& acc10, __m256& acc11) noexcept {
-            const __m256 a0 = _mm256_loadu_ps(l0 + offset);
-            const __m256 b0 = _mm256_loadu_ps(r0 + offset);
-            acc00 = _mm256_fmadd_ps(a0, b0, acc00);
-            __m256 b1 = _mm256_setzero_ps();
-            if constexpr (Cols == 2) {
-                b1 = _mm256_loadu_ps(r1 + offset);
-                acc01 = _mm256_fmadd_ps(a0, b1, acc01);
-            }
-
-            if constexpr (Rows == 2) {
-                const __m256 a1 = _mm256_loadu_ps(l1 + offset);
-                acc10 = _mm256_fmadd_ps(a1, b0, acc10);
-                if constexpr (Cols == 2) {
-                    acc11 = _mm256_fmadd_ps(a1, b1, acc11);
-                }
-            }
-        };
-
         // Amortize the merge over at least two K16 steps.
         if (k >= 32) {
             // Two independent chains per output cover the two K8 steps.
@@ -386,8 +366,35 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
             __m256 second10 = _mm256_setzero_ps();
             __m256 second11 = _mm256_setzero_ps();
             for (; inner + 16 <= k; inner += 16) {
-                accumulate8(inner, s00, s01, s10, s11);
-                accumulate8(inner + 8, second00, second01, second10, second11);
+                const int64_t next_inner = inner + 8;
+                const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+                const __m256 a0_next = _mm256_loadu_ps(l0 + next_inner);
+                const __m256 b0 = _mm256_loadu_ps(r0 + inner);
+                const __m256 b0_next = _mm256_loadu_ps(r0 + next_inner);
+
+                s00 = _mm256_fmadd_ps(a0, b0, s00);
+                second00 = _mm256_fmadd_ps(a0_next, b0_next, second00);
+
+                __m256 b1 = _mm256_setzero_ps();
+                __m256 b1_next = _mm256_setzero_ps();
+                if constexpr (Cols == 2) {
+                    b1 = _mm256_loadu_ps(r1 + inner);
+                    b1_next = _mm256_loadu_ps(r1 + next_inner);
+                    s01 = _mm256_fmadd_ps(a0, b1, s01);
+                    second01 = _mm256_fmadd_ps(a0_next, b1_next, second01);
+                }
+
+                if constexpr (Rows == 2) {
+                    const __m256 a1 = _mm256_loadu_ps(l1 + inner);
+                    const __m256 a1_next = _mm256_loadu_ps(l1 + next_inner);
+                    s10 = _mm256_fmadd_ps(a1, b0, s10);
+                    second10 = _mm256_fmadd_ps(a1_next, b0_next, second10);
+
+                    if constexpr (Cols == 2) {
+                        s11 = _mm256_fmadd_ps(a1, b1, s11);
+                        second11 = _mm256_fmadd_ps(a1_next, b1_next, second11);
+                    }
+                }
             }
 
             s00 = _mm256_add_ps(s00, second00);
@@ -404,7 +411,22 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
         }
 
         for (; inner + 8 <= k; inner += 8) {
-            accumulate8(inner, s00, s01, s10, s11);
+            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+            const __m256 b0 = _mm256_loadu_ps(r0 + inner);
+            s00 = _mm256_fmadd_ps(a0, b0, s00);
+            __m256 b1 = _mm256_setzero_ps();
+            if constexpr (Cols == 2) {
+                b1 = _mm256_loadu_ps(r1 + inner);
+                s01 = _mm256_fmadd_ps(a0, b1, s01);
+            }
+
+            if constexpr (Rows == 2) {
+                const __m256 a1 = _mm256_loadu_ps(l1 + inner);
+                s10 = _mm256_fmadd_ps(a1, b0, s10);
+                if constexpr (Cols == 2) {
+                    s11 = _mm256_fmadd_ps(a1, b1, s11);
+                }
+            }
         }
     }
 
@@ -433,32 +455,34 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
     }
 
     for (; inner < k; ++inner) {
-        const float y0 = r0[inner];
-        float y1 = 0.0f;
-        if constexpr (Cols >= 2) {
-            y1 = r1[inner];
-        }
-
         const float a0 = l0[inner];
-        o00 += a0 * y0;
-        if constexpr (Cols >= 2) {
-            o01 += a0 * y1;
-        }
+        const float b0 = r0[inner];
+        o00 += a0 * b0;
 
         if constexpr (Rows == 3) {
             const float a1 = l1[inner];
+            o10 += a1 * b0;
             const float a2 = l2[inner];
-            o10 += a1 * y0;
-            o20 += a2 * y0;
-            if constexpr (Cols >= 2) {
-                o11 += a1 * y1;
-                o21 += a2 * y1;
+            o20 += a2 * b0;
+
+            if constexpr (Cols == 2) {
+                const float b1 = r1[inner];
+                o01 += a0 * b1;
+                o11 += a1 * b1;
+                o21 += a2 * b1;
             }
         } else if constexpr (Rows == 2) {
             const float a1 = l1[inner];
-            o10 += a1 * y0;
-            if constexpr (Cols >= 2) {
-                o11 += a1 * y1;
+            o10 += a1 * b0;
+
+            if constexpr (Cols == 2) {
+                const float b1 = r1[inner];
+                o01 += a0 * b1;
+                o11 += a1 * b1;
+            }
+        } else {
+            if constexpr (Cols == 2) {
+                o01 += a0 * r1[inner];
             }
         }
     }

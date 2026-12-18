@@ -28,7 +28,6 @@ namespace aethermind::cpu::detail {
 namespace {
 
 constexpr int64_t kAvx2UnpackedMR = 3;
-constexpr int64_t kAvx2ColBlock = 4;
 constexpr int64_t kNContiguousSmallMKC = 64;
 
 static_assert(kF32Avx2PanelNBlock == kGemmAvx2NR);
@@ -38,47 +37,6 @@ static_assert(kF32Avx2SmallMNBlock % 8 == 0);
 
 // ---- L2 primitives --------------------------------------------------------
 // Single-tile intrinsics; callers pass validated typed pointers and strides.
-
-// Covers a Rows x cols unpacked rectangle using full 4-column tiles and
-// 2/1-column remainder kernels for the N tail.
-template<int Rows>
-void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
-                                    const float* rhs, int64_t rhs_n_stride,
-                                    int64_t k, int64_t cols,
-                                    float* out, int64_t out_m_stride) noexcept {
-    static_assert(Rows >= 1 && Rows <= 3);
-    int64_t col = 0;
-    for (; col + kAvx2ColBlock <= cols; col += kAvx2ColBlock) {
-        ComputeF32UnpackedTileNx4Avx2<Rows>(lhs,
-                                            lhs_m_stride,
-                                            rhs + col * rhs_n_stride,
-                                            rhs_n_stride,
-                                            k,
-                                            out + col,
-                                            out_m_stride);
-    }
-
-    if (col + 2 <= cols) {
-        ComputeF32UnpackedRemainderTileAvx2<Rows, 2>(lhs,
-                                                     lhs_m_stride,
-                                                     rhs + col * rhs_n_stride,
-                                                     rhs_n_stride,
-                                                     k,
-                                                     out + col,
-                                                     out_m_stride);
-        col += 2;
-    }
-
-    if (col < cols) {
-        ComputeF32UnpackedRemainderTileAvx2<Rows, 1>(lhs,
-                                                     lhs_m_stride,
-                                                     rhs + col * rhs_n_stride,
-                                                     rhs_n_stride,
-                                                     k,
-                                                     out + col,
-                                                     out_m_stride);
-    }
-}
 
 __m256i MakeNContiguousTailMask(int64_t active_lanes) noexcept {
     const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);

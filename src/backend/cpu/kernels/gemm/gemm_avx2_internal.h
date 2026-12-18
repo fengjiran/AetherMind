@@ -126,10 +126,10 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
 
 // Overwrites one Rows x 4 K-contiguous tile.
 template<int Rows>
-static void ComputeF32UnpackedTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
-                                          const float* rhs, int64_t rhs_n_stride,
-                                          int64_t k, float* out,
-                                          int64_t out_m_stride) noexcept {
+void ComputeF32UnpackedTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
+                                   const float* rhs, int64_t rhs_n_stride,
+                                   int64_t k, float* out,
+                                   int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     const float* const l0 = lhs;
     const float* l1 = nullptr;
@@ -295,22 +295,23 @@ static void ComputeF32UnpackedTileNx4Avx2(const float* lhs, int64_t lhs_m_stride
         out1[1] = o11;
         out1[2] = o12;
         out1[3] = o13;
-        if constexpr (Rows >= 3) {
-            float* const out2 = out1 + out_m_stride;
-            out2[0] = o20;
-            out2[1] = o21;
-            out2[2] = o22;
-            out2[3] = o23;
-        }
+    }
+
+    if constexpr (Rows >= 3) {
+        float* const out2 = out + 2 * out_m_stride;
+        out2[0] = o20;
+        out2[1] = o21;
+        out2[2] = o22;
+        out2[3] = o23;
     }
 }
 
 // Named accumulators let the 1/2-column tiles reduce directly from registers.
 template<int Rows, int Cols>
-static void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
-                                                const float* rhs, int64_t rhs_n_stride,
-                                                int64_t k, float* out,
-                                                int64_t out_m_stride) noexcept {
+void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
+                                         const float* rhs, int64_t rhs_n_stride,
+                                         int64_t k, float* out,
+                                         int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(Cols == 1 || Cols == 2);
     const float* const l0 = lhs;
@@ -338,34 +339,72 @@ static void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_
     __m256 s21 = _mm256_setzero_ps();
 
     int64_t inner = 0;
-    for (; inner + 8 <= k; inner += 8) {
-        const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-        __m256 b1 = _mm256_setzero_ps();
-        if constexpr (Cols >= 2) {
-            b1 = _mm256_loadu_ps(r1 + inner);
-        }
-
-        const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-        s00 = _mm256_fmadd_ps(a0, b0, s00);
-        if constexpr (Cols >= 2) {
-            s01 = _mm256_fmadd_ps(a0, b1, s01);
-        }
-
-        if constexpr (Rows == 3) {
+    if constexpr (Rows == 3) {
+        for (; inner + 8 <= k; inner += 8) {
+            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
             const __m256 a1 = _mm256_loadu_ps(l1 + inner);
             const __m256 a2 = _mm256_loadu_ps(l2 + inner);
+            const __m256 b0 = _mm256_loadu_ps(r0 + inner);
+
+            s00 = _mm256_fmadd_ps(a0, b0, s00);
             s10 = _mm256_fmadd_ps(a1, b0, s10);
             s20 = _mm256_fmadd_ps(a2, b0, s20);
-            if constexpr (Cols >= 2) {
+
+            if constexpr (Cols == 2) {
+                const __m256 b1 = _mm256_loadu_ps(r1 + inner);
+                s01 = _mm256_fmadd_ps(a0, b1, s01);
                 s11 = _mm256_fmadd_ps(a1, b1, s11);
                 s21 = _mm256_fmadd_ps(a2, b1, s21);
             }
-        } else if constexpr (Rows == 2) {
-            const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-            s10 = _mm256_fmadd_ps(a1, b0, s10);
-            if constexpr (Cols >= 2) {
-                s11 = _mm256_fmadd_ps(a1, b1, s11);
+        }
+    } else {
+        const auto accumulate8 = [&](int64_t offset, __m256& acc00, __m256& acc01,
+                                     __m256& acc10, __m256& acc11) noexcept {
+            const __m256 a0 = _mm256_loadu_ps(l0 + offset);
+            const __m256 b0 = _mm256_loadu_ps(r0 + offset);
+            acc00 = _mm256_fmadd_ps(a0, b0, acc00);
+            __m256 b1 = _mm256_setzero_ps();
+            if constexpr (Cols == 2) {
+                b1 = _mm256_loadu_ps(r1 + offset);
+                acc01 = _mm256_fmadd_ps(a0, b1, acc01);
             }
+
+            if constexpr (Rows == 2) {
+                const __m256 a1 = _mm256_loadu_ps(l1 + offset);
+                acc10 = _mm256_fmadd_ps(a1, b0, acc10);
+                if constexpr (Cols == 2) {
+                    acc11 = _mm256_fmadd_ps(a1, b1, acc11);
+                }
+            }
+        };
+
+        // Amortize the merge over at least two K16 steps.
+        if (k >= 32) {
+            // Two independent chains per output cover the two K8 steps.
+            __m256 second00 = _mm256_setzero_ps();
+            __m256 second01 = _mm256_setzero_ps();
+            __m256 second10 = _mm256_setzero_ps();
+            __m256 second11 = _mm256_setzero_ps();
+            for (; inner + 16 <= k; inner += 16) {
+                accumulate8(inner, s00, s01, s10, s11);
+                accumulate8(inner + 8, second00, second01, second10, second11);
+            }
+
+            s00 = _mm256_add_ps(s00, second00);
+            if constexpr (Cols == 2) {
+                s01 = _mm256_add_ps(s01, second01);
+            }
+
+            if constexpr (Rows == 2) {
+                s10 = _mm256_add_ps(s10, second10);
+                if constexpr (Cols == 2) {
+                    s11 = _mm256_add_ps(s11, second11);
+                }
+            }
+        }
+
+        for (; inner + 8 <= k; inner += 8) {
+            accumulate8(inner, s00, s01, s10, s11);
         }
     }
 
@@ -443,6 +482,47 @@ static void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_
         if constexpr (Cols >= 2) {
             out2[1] = o21;
         }
+    }
+}
+
+// Covers a Rows x cols unpacked rectangle using full 4-column tiles and
+// 2/1-column remainder kernels for the N tail.
+template<int Rows>
+void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
+                                    const float* rhs, int64_t rhs_n_stride,
+                                    int64_t k, int64_t cols,
+                                    float* out, int64_t out_m_stride) noexcept {
+    static_assert(Rows >= 1 && Rows <= 3);
+    int64_t col = 0;
+    for (constexpr int64_t kColBlock = 4; col + kColBlock <= cols; col += kColBlock) {
+        ComputeF32UnpackedTileNx4Avx2<Rows>(lhs,
+                                            lhs_m_stride,
+                                            rhs + col * rhs_n_stride,
+                                            rhs_n_stride,
+                                            k,
+                                            out + col,
+                                            out_m_stride);
+    }
+
+    if (col + 2 <= cols) {
+        ComputeF32UnpackedRemainderTileAvx2<Rows, 2>(lhs,
+                                                     lhs_m_stride,
+                                                     rhs + col * rhs_n_stride,
+                                                     rhs_n_stride,
+                                                     k,
+                                                     out + col,
+                                                     out_m_stride);
+        col += 2;
+    }
+
+    if (col < cols) {
+        ComputeF32UnpackedRemainderTileAvx2<Rows, 1>(lhs,
+                                                     lhs_m_stride,
+                                                     rhs + col * rhs_n_stride,
+                                                     rhs_n_stride,
+                                                     k,
+                                                     out + col,
+                                                     out_m_stride);
     }
 }
 

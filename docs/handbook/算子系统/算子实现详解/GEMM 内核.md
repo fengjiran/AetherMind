@@ -567,11 +567,11 @@ N 尾和 M 尾的语义：
 
 当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1）且满足 `CanUseF32NContiguousAvx2`（`K>=8`；`M==1` 要求 `N>=64`，`M>=2` 要求 `N>=8`）时，调用方选择 `RunGemmA32B32RhsNContiguousAvx2`。入口先调用 `PlanF32NContiguousAvx2`，按形状选择 `kMaskedTailOnly`、`kSmallM` 或 `kBlockedPanel`，再由 `RunNContiguousPlanAvx2` 分发；计划只含纯策略与 `n_full`，没有运行期 autotune。
 
-- `kMaskedTailOnly`（`N<16`）：主体不运行，`RunNContiguousMaskedTailAvx2` 用 8 列 masked 尾块覆盖全部列。
+- `kMaskedTailOnly`（`N<16`）：主体不运行，`RunNContiguousTailPanelsAvx2` 用 8 列尾块覆盖全部列；8～15 列的首个 8 列块走满宽路径。
 - `kSmallM`（`M<=3`、`N>=16`）：`RunNContiguousSmallMDriverAvx2` 以 `n_full = N - N%32` 覆盖 32 列对齐区，使用 KC=64 和精确 1/2/3 行 tile `AccumulateF32SmallMTileNx32Avx2<Rows, 2>`。每个 K 步加载四个 8-wide B 向量并广播 A 行（Rows=3 按单向量更新累加器，避免 12 个累加器与临时向量溢出）；`kb==0` 覆盖写输出，后续 panel 在 store 时累加。余下不足 32 列由 `RunNContiguousSmallMRemainderAvx2` 处理：若余量 >=16 先走独立的 16 列共享 Nx16 内核块，再对余下不足 16 列调用 masked 尾块。16 列余块使用独立 helper，避免给 `RunNContiguousDriverAvx2` 增加调用者而改变 blocked 入口的内联与寄存器分配。
-- `kBlockedPanel`（`M>=4`、`N>=16`）：核心 `RunNContiguousDriverAvx2` 覆盖 `n_full = N - N%16`，`RunNContiguousMaskedTailAvx2` 以独立函数覆盖不足 16 列的 N 尾，保持主体内联代码生成不变。
+- `kBlockedPanel`（`M>=4`、`N>=16`）：核心 `RunNContiguousDriverAvx2` 覆盖 `n_full = N - N%16`，`RunNContiguousTailPanelsAvx2` 以独立函数覆盖不足 16 列的 N 尾，保持主体内联代码生成不变。
 - 16 列主体与 F32 blocked、packed-B、A32×B16、A16×B16 共用模板 `AccumulateF32TileNx16Avx2`，通过 `rhs_k_stride` 访问原始 RHS 行距；每列块内用两个 8-wide load 读取 16 个权重，A 行广播，按 6/4/2/1 行贪心累加（6/4 行 K 展开 2，2/1 行 K 展开 4）。每个 K panel 深度 128；`kb == 0` 的首个 panel 覆盖写输出，后续 panel 先计算本 panel 的 K 归约，在写回时加到已有输出部分和上。
-- 不足 16 列的 N 尾由 `RunNContiguousMaskedTailAvx2` 调用独立的 8 列 `AccumulateF32NContiguousTileNx8Avx2`：按 8 列分块，满 8 列使用全 active mask，余下 1..7 列使用对应列 mask，均走 `maskload` / `maskstore` 8 列尾块。尾块同样按 6/4/2/1 行与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
+- 不足 16 列的 N 尾由 `RunNContiguousTailPanelsAvx2` 调用独立的 8 列 `AccumulateF32NContiguousTileNx8Avx2`：按 8 列分块；8～15 列时在 K 循环外分派到 `Masked=false` 的满宽版本，首个 8 列块用 `_mm256_loadu_ps` / `_mm256_storeu_ps`，剩余 1..7 列仍走对应列 mask 的 `maskload` / `maskstore`；1～7 列直接走 masked 尾块。尾块同样按 6/4/2/1 行与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足 `CanUseF32NContiguousAvx2`，或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。该阈值的来源：`N<8` 或单行 `N<64` 的窄形状在 prepared Linear 对照中仍由 scalar 更快，多行与单行大 N 的小 M 形状改用 `kSmallM` 后稳定领先。
 
 **章节来源**
@@ -1192,7 +1192,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 | `kPackedBNR` | 16 | packed-B 的 N block |
 | `kPackedBKC` | 512 | packed-B 的 K panel |
 | packed-B blocked 最小 M | 9 | `PlanPackedB` |
-| `kGemmAvx2NContiguousKC` | 128 | `RunNContiguousDriverAvx2` / `RunNContiguousMaskedTailAvx2` 的 K panel |
+| `kGemmAvx2NContiguousKC` | 128 | `RunNContiguousDriverAvx2` / `RunNContiguousTailPanelsAvx2` 的 K panel |
 | `kNContiguousSmallMKC` | 64 | `RunNContiguousSmallMDriverAvx2` 的 K panel（文件内常量） |
 | F32 N 连续阈值 | `K>=8`；`M==1?N>=64:N>=8` | `CanUseF32NContiguousAvx2` |
 | F32 N 连续策略 | `kMaskedTailOnly`/`kSmallM`/`kBlockedPanel` | `PlanF32NContiguousAvx2` |

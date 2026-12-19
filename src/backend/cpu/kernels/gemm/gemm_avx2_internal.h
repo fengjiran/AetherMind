@@ -550,9 +550,9 @@ void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
     }
 }
 
-// Nx16 F32 accumulation tile (Rows in {1, 2, 4, 6}): two independent 8-wide
+// Nx16 F32 accumulation tile (Rows in {1, 2, 3, 4, 6}): two independent 8-wide
 // accumulator chains per row span the 16 output columns. Rows=6/4 unroll K by 2
-// (blocked callers may use K1/K4) and Rows=2/1 use K4. A is read directly from
+// (blocked callers may use K1/K4) and Rows=3/2/1 use K4. A is read directly from
 // strided rows via scalar broadcast; B rows are read via `_mm256_loadu_ps`
 // with `rhs_k_stride` (default NR=16 for packed panels). `accumulate=false`
 // overwrites the output tile and is used by the first K panel; later panels add
@@ -567,7 +567,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                                int64_t lhs_m_stride,
                                int64_t rhs_k_stride = kGemmAvx2NR,
                                bool accumulate = true) noexcept {
-    static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
+    static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     const float* const r0 = buf_a;
     const float* const r1 = r0 + lhs_m_stride;
@@ -602,10 +602,13 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             s11 = _mm256_fmadd_ps(a1, b1, s11);
         }
 
-        if constexpr (Rows >= 4) {
+        if constexpr (Rows >= 3) {
             const __m256 a2 = _mm256_broadcast_ss(r2 + inner_k);
             s20 = _mm256_fmadd_ps(a2, b0, s20);
             s21 = _mm256_fmadd_ps(a2, b1, s21);
+        }
+
+        if constexpr (Rows >= 4) {
             const __m256 a3 = _mm256_broadcast_ss(r3 + inner_k);
             s30 = _mm256_fmadd_ps(a3, b0, s30);
             s31 = _mm256_fmadd_ps(a3, b1, s31);
@@ -655,8 +658,11 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         store_row(s10, s11);
     }
 
-    if constexpr (Rows >= 4) {
+    if constexpr (Rows >= 3) {
         store_row(s20, s21);
+    }
+
+    if constexpr (Rows >= 4) {
         store_row(s30, s31);
     }
 
@@ -668,8 +674,8 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
 
 // Rows x 8 N-contiguous tail tile over one K panel. Masked tiles use the
 // supplied column mask for loads and stores; unmasked full-width tiles use
-// unaligned 8-wide vector loads/stores. One accumulator per row keeps the
-// 6-row tile and its mask inside YMM.
+// unaligned 8-wide vector loads/stores. Each row keeps independent even/odd K
+// accumulator chains and merges them before the store.
 template<int Rows, int KUnroll = 4, bool Masked = true>
 void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
                                          const float* rhs,
@@ -680,7 +686,7 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
                                          int64_t kc_len,
                                          __m256i mask,
                                          bool accumulate) noexcept {
-    static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
+    static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 2 || KUnroll == 4);
     if constexpr (!Masked) {
         UNUSED(mask);
@@ -696,8 +702,11 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
         r1 = r0 + lhs_m_stride;
     }
 
-    if constexpr (Rows >= 4) {
+    if constexpr (Rows >= 3) {
         r2 = r1 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 4) {
         r3 = r2 + lhs_m_stride;
     }
 
@@ -706,12 +715,18 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
         r5 = r4 + lhs_m_stride;
     }
 
-    __m256 s0 = _mm256_setzero_ps();
-    __m256 s1 = _mm256_setzero_ps();
-    __m256 s2 = _mm256_setzero_ps();
-    __m256 s3 = _mm256_setzero_ps();
-    __m256 s4 = _mm256_setzero_ps();
-    __m256 s5 = _mm256_setzero_ps();
+    __m256 even0 = _mm256_setzero_ps();
+    __m256 even1 = _mm256_setzero_ps();
+    __m256 even2 = _mm256_setzero_ps();
+    __m256 even3 = _mm256_setzero_ps();
+    __m256 even4 = _mm256_setzero_ps();
+    __m256 even5 = _mm256_setzero_ps();
+    __m256 odd0 = _mm256_setzero_ps();
+    __m256 odd1 = _mm256_setzero_ps();
+    __m256 odd2 = _mm256_setzero_ps();
+    __m256 odd3 = _mm256_setzero_ps();
+    __m256 odd4 = _mm256_setzero_ps();
+    __m256 odd5 = _mm256_setzero_ps();
 
     auto load = [&](const float* src) noexcept -> __m256 {
         if constexpr (Masked) {
@@ -736,55 +751,115 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
     };
 
     const float* b_row = rhs;
-    auto process_k = [&](int64_t inner_k) noexcept {
+    auto process_even_k = [&](int64_t inner_k) noexcept {
         const __m256 b = load(b_row);
-        s0 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b, s0);
+        even0 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b, even0);
         if constexpr (Rows >= 2) {
-            s1 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b, s1);
+            even1 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b, even1);
+        }
+
+        if constexpr (Rows >= 3) {
+            even2 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b, even2);
         }
 
         if constexpr (Rows >= 4) {
-            s2 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b, s2);
-            s3 = _mm256_fmadd_ps(_mm256_broadcast_ss(r3 + inner_k), b, s3);
+            even3 = _mm256_fmadd_ps(_mm256_broadcast_ss(r3 + inner_k), b, even3);
         }
 
         if constexpr (Rows >= 6) {
-            s4 = _mm256_fmadd_ps(_mm256_broadcast_ss(r4 + inner_k), b, s4);
-            s5 = _mm256_fmadd_ps(_mm256_broadcast_ss(r5 + inner_k), b, s5);
+            even4 = _mm256_fmadd_ps(_mm256_broadcast_ss(r4 + inner_k), b, even4);
+            even5 = _mm256_fmadd_ps(_mm256_broadcast_ss(r5 + inner_k), b, even5);
+        }
+        b_row += rhs_k_stride;
+    };
+
+    auto process_odd_k = [&](int64_t inner_k) noexcept {
+        const __m256 b = load(b_row);
+        odd0 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b, odd0);
+        if constexpr (Rows >= 2) {
+            odd1 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b, odd1);
+        }
+
+        if constexpr (Rows >= 3) {
+            odd2 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b, odd2);
+        }
+
+        if constexpr (Rows >= 4) {
+            odd3 = _mm256_fmadd_ps(_mm256_broadcast_ss(r3 + inner_k), b, odd3);
+        }
+
+        if constexpr (Rows >= 6) {
+            odd4 = _mm256_fmadd_ps(_mm256_broadcast_ss(r4 + inner_k), b, odd4);
+            odd5 = _mm256_fmadd_ps(_mm256_broadcast_ss(r5 + inner_k), b, odd5);
         }
         b_row += rhs_k_stride;
     };
 
     int64_t k = 0;
     for (; k + KUnroll <= kc_len; k += KUnroll) {
-        process_k(k);
+        process_even_k(k);
         if constexpr (KUnroll >= 2) {
-            process_k(k + 1);
+            process_odd_k(k + 1);
         }
 
         if constexpr (KUnroll >= 4) {
-            process_k(k + 2);
-            process_k(k + 3);
+            process_even_k(k + 2);
+            process_odd_k(k + 3);
         }
     }
 
-    for (; k < kc_len; ++k) {
-        process_k(k);
+    if constexpr (KUnroll == 2) {
+        if (k < kc_len) {
+            process_even_k(k);
+        }
+    } else {
+        if (k < kc_len) {
+            process_even_k(k);
+            ++k;
+        }
+        if (k < kc_len) {
+            process_odd_k(k);
+            ++k;
+        }
+        if (k < kc_len) {
+            process_even_k(k);
+        }
     }
 
-    store_row(s0);
+    even0 = _mm256_add_ps(even0, odd0);
     if constexpr (Rows >= 2) {
-        store_row(s1);
+        even1 = _mm256_add_ps(even1, odd1);
+    }
+
+    if constexpr (Rows >= 3) {
+        even2 = _mm256_add_ps(even2, odd2);
     }
 
     if constexpr (Rows >= 4) {
-        store_row(s2);
-        store_row(s3);
+        even3 = _mm256_add_ps(even3, odd3);
     }
 
     if constexpr (Rows >= 6) {
-        store_row(s4);
-        store_row(s5);
+        even4 = _mm256_add_ps(even4, odd4);
+        even5 = _mm256_add_ps(even5, odd5);
+    }
+
+    store_row(even0);
+    if constexpr (Rows >= 2) {
+        store_row(even1);
+    }
+
+    if constexpr (Rows >= 3) {
+        store_row(even2);
+    }
+
+    if constexpr (Rows >= 4) {
+        store_row(even3);
+    }
+
+    if constexpr (Rows >= 6) {
+        store_row(even4);
+        store_row(even5);
     }
 }
 

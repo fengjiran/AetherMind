@@ -248,7 +248,7 @@ TEST(CPUKernelGemmAvx2, NContiguousSmallMHandlesSmallKAndShortKRuns) {
     constexpr int64_t n = 65;
     constexpr int64_t output_m_stride = n + 2;
     constexpr int64_t rhs_k_stride = n + 3;
-    for (const int64_t k: {1, 7, 63, 64, 65}) {
+    for (const int64_t k: {1, 2, 3, 6, 7, 63, 64, 65}) {
         std::vector<float> lhs(static_cast<size_t>(m * k));
         std::vector<float> rhs(static_cast<size_t>(k * rhs_k_stride));
         std::vector<float> candidate_output(static_cast<size_t>(m * output_m_stride),

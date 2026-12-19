@@ -79,6 +79,18 @@ void RunNContiguousTailCol8Avx2(const float* lhs,
                     mask,
                     accumulate);
             row += 4;
+        } else if (remaining >= 3) {
+            AccumulateF32NContiguousTileNx8Avx2<3, 4, Masked>(
+                    lhs + row * lhs_m_stride,
+                    rhs,
+                    output + row * output_m_stride,
+                    lhs_m_stride,
+                    rhs_k_stride,
+                    output_m_stride,
+                    kc_len,
+                    mask,
+                    accumulate);
+            row += 3;
         } else if (remaining >= 2) {
             AccumulateF32NContiguousTileNx8Avx2<2, 4, Masked>(
                     lhs + row * lhs_m_stride,
@@ -411,6 +423,7 @@ AM_NOINLINE void RunNContiguousSmallMDriverAvx2(const GemmArgs& args, int64_t n_
 template<bool HasTail>
 AM_NOINLINE void RunNContiguousSmallMRemainder16WithTailAvx2(const GemmArgs& args,
                                                              int64_t n_full) noexcept {
+    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2SmallMMaxM);
     const int64_t tail_cols = HasTail ? args.n - n_full - kGemmAvx2NR : 0;
     const int64_t full_cols = tail_cols >= 8 ? 8 : 0;
     const int64_t remaining_cols = tail_cols - full_cols;
@@ -443,19 +456,11 @@ AM_NOINLINE void RunNContiguousSmallMRemainder16WithTailAvx2(const GemmArgs& arg
                                          args.b_k_stride,
                                          accumulate);
         } else {
-            AccumulateF32TileNx16Avx2<2>(lhs_block,
+            AccumulateF32TileNx16Avx2<3>(lhs_block,
                                          rhs_block,
                                          kc_len,
                                          args.c_m_stride,
                                          output_block,
-                                         args.a_m_stride,
-                                         args.b_k_stride,
-                                         accumulate);
-            AccumulateF32TileNx16Avx2<1>(lhs_block + 2 * args.a_m_stride,
-                                         rhs_block,
-                                         kc_len,
-                                         args.c_m_stride,
-                                         output_block + 2 * args.c_m_stride,
                                          args.a_m_stride,
                                          args.b_k_stride,
                                          accumulate);

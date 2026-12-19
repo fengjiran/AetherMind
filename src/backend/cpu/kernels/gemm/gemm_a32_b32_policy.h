@@ -89,11 +89,12 @@ constexpr F32KContiguousPlan PlanF32KContiguousAvx2(const GemmArgs& args) noexce
 enum class F32NContiguousStrategy {
     /// Small M: exact 1/2/3-row tiles over 32-column N blocks with bounded K
     /// panels. When `n_full` is zero the remainder path still covers all
-    /// columns through a 16-column block and the masked tail.
+    /// columns through 16-column blocks and tail tiles.
     kSmallM,
-    /// 16-column 6/4/2/1-row panel core.
+    /// 16-column 6/4/2/1-row panel core; the caller owns the remaining N tail.
     kBlockedPanel,
-    /// Fewer than 16 columns: masked 8-column tail only.
+    /// Fewer than 16 columns: tail tiles only. A full 8-column block uses
+    /// unmasked vector loads/stores and the remaining columns use masks.
     kMaskedTailOnly
 };
 
@@ -101,9 +102,10 @@ enum class F32NContiguousStrategy {
 ///
 /// `n_full` is a multiple of the selected strategy's N block width. The caller
 /// owns the remaining columns below that alignment: the small-M strategy leaves
-/// fewer than 32 columns (or all columns when `n_full == 0`), the blocked
-/// strategy fewer than 16, and the masked-tail-only strategy covers all columns
-/// through the tail tile.
+/// fewer than 32 columns (or all columns when `n_full == 0`) for 16-column
+/// blocks and tail tiles; the blocked strategy leaves fewer than 16 columns for
+/// tail tiles; and the tail-only strategy sets `n_full` to zero so tail tiles
+/// cover all columns.
 struct F32NContiguousPlan {
     F32NContiguousStrategy strategy;
     int64_t n_full;

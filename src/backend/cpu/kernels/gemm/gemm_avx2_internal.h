@@ -683,7 +683,7 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
     static_assert(Rows == 1 || Rows == 2 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 2 || KUnroll == 4);
     if constexpr (!Masked) {
-        static_cast<void>(mask);
+        UNUSED(mask);
     }
 
     const float* const r0 = lhs;
@@ -713,7 +713,7 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
     __m256 s4 = _mm256_setzero_ps();
     __m256 s5 = _mm256_setzero_ps();
 
-    auto load_col = [&](const float* src) noexcept -> __m256 {
+    auto load = [&](const float* src) noexcept -> __m256 {
         if constexpr (Masked) {
             return _mm256_maskload_ps(src, mask);
         } else {
@@ -721,17 +721,23 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
         }
     };
 
-    auto store_col = [&](float* dst, const __m256& value) noexcept {
-        if constexpr (Masked) {
-            _mm256_maskstore_ps(dst, mask, value);
-        } else {
-            _mm256_storeu_ps(dst, value);
+    float* out = output;
+    auto store_row = [&](__m256 s) noexcept {
+        if (accumulate) {
+            s = _mm256_add_ps(load(out), s);
         }
+
+        if constexpr (Masked) {
+            _mm256_maskstore_ps(out, mask, s);
+        } else {
+            _mm256_storeu_ps(out, s);
+        }
+        out += output_m_stride;
     };
 
     const float* b_row = rhs;
     auto process_k = [&](int64_t inner_k) noexcept {
-        const __m256 b = load_col(b_row);
+        const __m256 b = load(b_row);
         s0 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b, s0);
         if constexpr (Rows >= 2) {
             s1 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b, s1);
@@ -765,15 +771,6 @@ void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
     for (; k < kc_len; ++k) {
         process_k(k);
     }
-
-    float* out = output;
-    auto store_row = [&](__m256 s) noexcept {
-        if (accumulate) {
-            s = _mm256_add_ps(load_col(out), s);
-        }
-        store_col(out, s);
-        out += output_m_stride;
-    };
 
     store_row(s0);
     if constexpr (Rows >= 2) {

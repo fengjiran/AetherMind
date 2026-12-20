@@ -63,20 +63,22 @@ struct F32KContigPlan {
 
 /// @brief Selects the ordered K-contiguous strategy for pre-validated args.
 constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
-    // Split-N is the more specific strategy and must be checked before the
-    // full-N fallback.
+    // Split-N: 3 <= M <= 9, K >= 128, N > 16; raw rows in 16-column N blocks.
+    // Takes precedence at the M=9, N>16 boundary.
     if (args.m >= kF32Avx2SplitNMinM && args.m <= kF32Avx2SplitNMaxM &&
         args.k >= kF32Avx2SplitNMinK && args.n > kF32Avx2NBlock) {
         return {.strategy = F32KContigStrategy::kSplitN, .n_full = args.n};
     }
 
-    if (args.n < kF32Avx2NBlock || args.m <= kF32Avx2FullNMaxM) {
-        return {.strategy = F32KContigStrategy::kFullN, .n_full = args.n};
+    // Split-NK: M >= 10 with N >= 16, plus M == 9 with N >= 16 when Split-N
+    // did not take it (K < 128 or N == 16).
+    if (args.m > kF32Avx2FullNMaxM && args.n >= kF32Avx2NBlock) {
+        return {.strategy = F32KContigStrategy::kSplitNK,
+                .n_full = args.n - args.n % kF32Avx2NBlock};
     }
 
-    // The blocked driver folds an odd final M row through its 1x16 core in the
-    // same B-panel pass, avoiding a second raw-RHS traversal for the tail row.
-    return {.strategy = F32KContigStrategy::kSplitNK, .n_full = args.n - args.n % kF32Avx2NBlock};
+    // Full-N: N < 16 for any M, or M <= 8 outside the Split-N shape.
+    return {.strategy = F32KContigStrategy::kFullN, .n_full = args.n};
 }
 
 /// @brief Compute strategy for the selected N-contiguous RHS.

@@ -177,7 +177,7 @@ bool TryGemmB16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
             const float* a = PackA ? panel_a : src_a;
             for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NR) {
                 const auto* src = args.b + (nb * rhs_n_stride + kb) * sizeof(uint16_t);
-                if (const float max_b = PackGemmB16PanelAvx2<BOperandOps>(
+                if (const float max_b = BuildGemmB16KMajorAvx2<BOperandOps>(
                             src, rhs_row_bytes, kc, panel_b);
                     !GemmReductionMagnitudeIsSafe(max_a, max_b, args.k)) {
                     return false;

@@ -55,7 +55,7 @@ enum class F32KContigStrategy {
 /// @brief Pure K-contiguous strategy decision and its covered N extent.
 ///
 /// The selected driver covers all M rows; `n_full` is the N extent covered by
-/// the packed-panel core, with the caller owning the remaining N tail.
+/// the k-major core, with the caller owning the remaining N tail.
 struct F32KContigPlan {
     F32KContigStrategy strategy;
     int64_t n_full;

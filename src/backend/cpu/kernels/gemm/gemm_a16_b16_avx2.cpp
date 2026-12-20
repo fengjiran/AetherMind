@@ -110,7 +110,7 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
                 for (int64_t col = 0; col < cols; col += kGemmAvx2NR) {
                     const auto* rhs = args.b + (nb + col) * rhs_row_bytes + k_offset;
                     const float max_b = cols - col >= kGemmAvx2NR
-                                                ? PackGemmB16PanelAvx2<Widen>(rhs, rhs_row_bytes, kc, panel_b)
+                                                ? BuildGemmB16KMajorAvx2<Widen>(rhs, rhs_row_bytes, kc, panel_b)
                                                 : PackB16Tail<Widen>(rhs, rhs_row_bytes, cols - col, kc, panel_b);
                     if (!GemmReductionMagnitudeIsSafe(max_a, max_b, args.k)) {
                         return false;

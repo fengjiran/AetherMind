@@ -195,7 +195,7 @@ GEMM 是 CPU 后端最复杂的 SIMD 内核之一，覆盖：
 - A32/B16 与 A16/B16：F16/BF16 widening、幅值安全域与同型 FP32 累加。
 - AVX-512 BF16/FP16：同型半精度或混合精度的原生点积扩展路径。
 
-K 连续路径按 3 行分块，完整行块和 2/1 行余数共用 `ComputeF32UnpackedTileNx4Avx2<Rows>`。单行每轮处理 16 个 K，双行和三行每轮处理 8 个 K。N 余数 2/1 列由 `ComputeF32UnpackedRemainderTileAvx2` 处理。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+K 连续路径按 3 行分块，完整行块和 2/1 行余数共用 `ComputeF32KContigTileNx4Avx2<Rows>`。单行每轮处理 16 个 K，双行和三行每轮处理 8 个 K。N 余数 2/1 列由 `ComputeF32KContigRemainderTileAvx2` 处理。[AVX2 GEMM 实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 
 逐文件调用链、参数合同、性能数据与 trade-off 见 [GEMM 内核](算子实现详解/GEMM%20内核.md)。
 
@@ -231,18 +231,18 @@ classDiagram
     class RunGemmA32B32RhsKContigAvx2
     class RunGemmA32B32RhsNContigAvx2
     class RunGemmA32B32PackedB
-    class PackGemmBPanelAvx2
-    class ComputeF32UnpackedTileNx4Avx2
-    class RunPackedPanelDriverAvx2
+    class BuildGemmBKMajorAvx2
+    class ComputeF32KContigTileNx4Avx2
+    class RunKContigSplitNKDriverAvx2
 
     RunGemmA32B32Reference --> GemmArgs : "消费"
     RunGemmA32B32Scalar --> GemmArgs : "消费"
     RunGemmA32B32RhsKContigAvx2 --> GemmArgs : "消费"
     RunGemmA32B32RhsNContigAvx2 --> GemmArgs : "消费"
     RunGemmA32B32PackedB --> PackedGemmF32Args : "消费"
-    RunPackedPanelDriverAvx2 --> GemmArgs : "消费"
-    PackGemmBPanelAvx2 --> GemmArgs : "生成 B panel"
-    ComputeF32UnpackedTileNx4Avx2 --> GemmArgs : "小 M 直连路径"
+    RunKContigSplitNKDriverAvx2 --> GemmArgs : "消费"
+    BuildGemmBKMajorAvx2 --> GemmArgs : "生成 B panel"
+    ComputeF32KContigTileNx4Avx2 --> GemmArgs : "小 M 直连路径"
 ```
 
 **图示来源**

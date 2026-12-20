@@ -2,8 +2,8 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_AVX2_INTERNAL_H
 
 /// @file gemm_avx2_internal.h
-/// @brief Shared dtype-agnostic AVX2 GEMM constants, B-operand adapters, B-panel
-///        packing and F32 tile kernels.
+/// @brief Shared dtype-agnostic AVX2 GEMM constants, B-operand adapters, k-major
+///        B block construction and F32 tile kernels.
 ///
 /// Only translation units compiled with AVX2 and FMA enabled (`-mavx2 -mfma`)
 /// may include this header: it exposes `<immintrin.h>` types and intrinsics
@@ -26,7 +26,7 @@ inline constexpr int64_t kGemmAvx2NR = 16;
 inline constexpr int64_t kGemmAvx2MR6 = 6;
 inline constexpr int64_t kGemmAvx2MB = 48;
 
-/// @brief B-operand adapter for plain F32 rows consumed by PackGemmBPanelAvx2.
+/// @brief B-operand adapter for plain F32 rows consumed by BuildGemmBKMajorAvx2.
 struct F32GemmBOperandOps {
     static constexpr size_t kElementBytes = sizeof(float);
 
@@ -45,7 +45,7 @@ struct F32GemmBOperandOps {
 // This microkernel is intentionally AVX2-specific; per-ISA kernels are the
 // backend's design, so the portability check does not apply.
 // A source row holds eight consecutive K values from one B row. Write
-// each transposed row to eight adjacent N lanes of the F32 compute panel.
+// each transposed row to eight adjacent N lanes of the F32 compute block.
 inline void TransposeGemmBBlock8x8Avx2(const __m256 (&rows)[8], float* out) noexcept {
     const __m256 pair01_lo = _mm256_unpacklo_ps(rows[0], rows[1]);
     const __m256 pair01_hi = _mm256_unpackhi_ps(rows[0], rows[1]);
@@ -72,17 +72,17 @@ inline void TransposeGemmBBlock8x8Avx2(const __m256 (&rows)[8], float* out) noex
     }
 }
 
-// Packs NR full B rows (row stride in bytes) into the k-major panel layout
-// used by the F32 tile kernels: full 8x8 K blocks are transposed with
+// Builds an NR-column k-major block (row stride in bytes) from full B rows for
+// the F32 tile kernels: full 8x8 K blocks are transposed with
 // TransposeGemmBBlock8x8Avx2, the K remainder is scalar. With TrackMagnitude the
 // largest finite |B element| is returned; otherwise the return value is 0.
 template<class BOperandOps, bool TrackMagnitude>
-float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
-                         int64_t kc, float* panel) noexcept {
+float BuildGemmBKMajorAvx2(const std::byte* rhs, size_t row_bytes,
+                           int64_t kc, float* block) noexcept {
     static_assert(kGemmAvx2NR % 8 == 0);
     __m256 max_vector = _mm256_setzero_ps();
     float max_tail = 0.0f;
-    // Pack eight B rows at a time to limit active source lines when
+    // Load eight B rows at a time to limit active source lines when
     // power-of-two row strides map the rows to the same L1 cache sets.
     for (int64_t col = 0; col < kGemmAvx2NR; col += 8) {
         const auto* stripe = rhs + col * row_bytes;
@@ -99,14 +99,14 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
                     max_vector = _mm256_max_ps(magnitude, max_vector);
                 }
             }
-            TransposeGemmBBlock8x8Avx2(rows, panel + k * kGemmAvx2NR + col);
+            TransposeGemmBBlock8x8Avx2(rows, block + k * kGemmAvx2NR + col);
         }
 
         for (; k < kc; ++k) {
             const auto* src = stripe + k * BOperandOps::kElementBytes;
             for (size_t lane = 0; lane < 8; ++lane) {
                 const float value = BOperandOps::LoadOne(src + lane * row_bytes);
-                panel[k * kGemmAvx2NR + col + lane] = value;
+                block[k * kGemmAvx2NR + col + lane] = value;
                 if constexpr (TrackMagnitude) {
                     max_tail = std::max(max_tail, std::fabs(value));
                 }
@@ -126,10 +126,10 @@ float PackGemmBPanelAvx2(const std::byte* rhs, size_t row_bytes,
 
 // Overwrites one Rows x 4 K-contiguous tile.
 template<int Rows>
-void ComputeF32UnpackedTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
-                                   const float* rhs, int64_t rhs_n_stride,
-                                   int64_t k, float* out,
-                                   int64_t out_m_stride) noexcept {
+void ComputeF32KContigTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
+                                  const float* rhs, int64_t rhs_n_stride,
+                                  int64_t k, float* out,
+                                  int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     const float* const l0 = lhs;
     const float* l1 = nullptr;
@@ -308,10 +308,10 @@ void ComputeF32UnpackedTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
 
 // Named accumulators let the 1/2-column tiles reduce directly from registers.
 template<int Rows, int Cols>
-void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
-                                         const float* rhs, int64_t rhs_n_stride,
-                                         int64_t k, float* out,
-                                         int64_t out_m_stride) noexcept {
+void ComputeF32KContigRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
+                                        const float* rhs, int64_t rhs_n_stride,
+                                        int64_t k, float* out,
+                                        int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(Cols == 1 || Cols == 2);
     const float* const l0 = lhs;
@@ -509,44 +509,44 @@ void ComputeF32UnpackedRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
     }
 }
 
-// Covers a Rows x cols unpacked rectangle using full 4-column tiles and
+// Covers a Rows x cols raw-row rectangle using full 4-column tiles and
 // 2/1-column remainder kernels for the N tail.
 template<int Rows>
-void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
-                                    const float* rhs, int64_t rhs_n_stride,
-                                    int64_t k, int64_t cols,
-                                    float* out, int64_t out_m_stride) noexcept {
+void ComputeF32KContigBlockAvx2(const float* lhs, int64_t lhs_m_stride,
+                                const float* rhs, int64_t rhs_n_stride,
+                                int64_t k, int64_t cols,
+                                float* out, int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     int64_t col = 0;
     for (constexpr int64_t kColBlock = 4; col + kColBlock <= cols; col += kColBlock) {
-        ComputeF32UnpackedTileNx4Avx2<Rows>(lhs,
-                                            lhs_m_stride,
-                                            rhs + col * rhs_n_stride,
-                                            rhs_n_stride,
-                                            k,
-                                            out + col,
-                                            out_m_stride);
+        ComputeF32KContigTileNx4Avx2<Rows>(lhs,
+                                           lhs_m_stride,
+                                           rhs + col * rhs_n_stride,
+                                           rhs_n_stride,
+                                           k,
+                                           out + col,
+                                           out_m_stride);
     }
 
     if (col + 2 <= cols) {
-        ComputeF32UnpackedRemainderTileAvx2<Rows, 2>(lhs,
-                                                     lhs_m_stride,
-                                                     rhs + col * rhs_n_stride,
-                                                     rhs_n_stride,
-                                                     k,
-                                                     out + col,
-                                                     out_m_stride);
+        ComputeF32KContigRemainderTileAvx2<Rows, 2>(lhs,
+                                                    lhs_m_stride,
+                                                    rhs + col * rhs_n_stride,
+                                                    rhs_n_stride,
+                                                    k,
+                                                    out + col,
+                                                    out_m_stride);
         col += 2;
     }
 
     if (col < cols) {
-        ComputeF32UnpackedRemainderTileAvx2<Rows, 1>(lhs,
-                                                     lhs_m_stride,
-                                                     rhs + col * rhs_n_stride,
-                                                     rhs_n_stride,
-                                                     k,
-                                                     out + col,
-                                                     out_m_stride);
+        ComputeF32KContigRemainderTileAvx2<Rows, 1>(lhs,
+                                                    lhs_m_stride,
+                                                    rhs + col * rhs_n_stride,
+                                                    rhs_n_stride,
+                                                    k,
+                                                    out + col,
+                                                    out_m_stride);
     }
 }
 
@@ -554,7 +554,7 @@ void ComputeF32UnpackedRowBlockAvx2(const float* lhs, int64_t lhs_m_stride,
 // accumulator chains per row span the 16 output columns. Rows=6/4 unroll K by 2
 // (blocked callers may use K1/K4) and Rows=3/2/1 use K4. A is read directly from
 // strided rows via scalar broadcast; B rows are read via `_mm256_loadu_ps`
-// with `rhs_k_stride` (default NR=16 for packed panels). `accumulate=false`
+// with `rhs_k_stride` (default NR=16 for k-major blocks). `accumulate=false`
 // overwrites the output tile and is used by the first K panel; later panels add
 // their partial sums at store time. Explicit named accumulators keep the chains
 // in YMM instead of materializing an indexed array on the stack.

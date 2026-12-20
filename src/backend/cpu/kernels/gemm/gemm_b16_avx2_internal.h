@@ -2,8 +2,8 @@
 #define AETHERMIND_BACKEND_CPU_KERNELS_GEMM_GEMM_B16_AVX2_INTERNAL_H
 
 /// @file gemm_b16_avx2_internal.h
-/// @brief Shared AVX2 F16/BF16 B-operand load policies and B16 panel packing
-///        used by the A16B16 and A32B16 families.
+/// @brief Shared AVX2 F16/BF16 B-operand load policies and B16 k-major block
+///        construction used by the A16B16 and A32B16 families.
 ///
 /// Only translation units compiled with AVX2 and FMA enabled (`-mavx2 -mfma`)
 /// may include this header; F16GemmBOperandOps additionally requires F16C.
@@ -49,9 +49,9 @@ struct F16GemmBOperandOps {
 #endif
 
 template<class BOperandOps>
-float PackGemmB16PanelAvx2(const std::byte* rhs, size_t row_bytes,
-                           int64_t kc, float* panel) noexcept {
-    return PackGemmBPanelAvx2<BOperandOps, true>(rhs, row_bytes, kc, panel);
+float BuildGemmB16KMajorAvx2(const std::byte* rhs, size_t row_bytes,
+                             int64_t kc, float* block) noexcept {
+    return BuildGemmBKMajorAvx2<BOperandOps, true>(rhs, row_bytes, kc, block);
 }
 
 } // namespace aethermind::cpu::detail

@@ -27,7 +27,7 @@
 namespace aethermind::cpu::detail {
 namespace {
 
-constexpr int64_t kAvx2UnpackedMR = 3;
+constexpr int64_t kAvx2RowMR = 3;
 constexpr int64_t kNContigSmallMKC = 64;
 
 static_assert(kF32Avx2NBlock == kGemmAvx2NR);
@@ -124,11 +124,11 @@ void RunNContigTailCol8Avx2(const float* lhs,
 // checks; the entry or an L4 helper owns both.
 
 // The production 6x16 micro-kernel keeps twelve independent accumulator
-// chains. The 6/4/3/2/1-row decomposition minimizes B-panel rereads for M tails.
+// chains. The 6/4/3/2/1-row decomposition minimizes B-block rereads for M tails.
 // N-block outer keeps each 16-column B group streaming and the Mx16 C slice
-// cache resident across K panels. Candidates can add pack variants without
+// cache resident across K blocks. Candidates can add layout variants without
 // changing this driver.
-void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+void RunKContigSplitNKDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
     const auto* const lhs = reinterpret_cast<const float*>(args.a);
     auto* const output = reinterpret_cast<float*>(args.c);
@@ -144,7 +144,7 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
             const int64_t kc_len = std::min(kGemmAvx2PanelKC, args.k - kb);
             const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
-            PackGemmBPanelAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
+            BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc_len, buf_b);
             for (int64_t row = 0; row < args.m;) {
                 if (const int64_t remaining = args.m - row; remaining >= kGemmAvx2MR6) {
                     AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 1>(
@@ -197,11 +197,11 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
 
 // Overwrites a nonempty rectangle directly from K-contiguous rhs rows,
 // tiling M by 3 rows with specialized 2/1-row remainder kernels.
-void RunKContigUnpackedDriverAvx2(const GemmArgs& args,
-                                  int64_t row_begin,
-                                  int64_t row_end,
-                                  int64_t col_begin,
-                                  int64_t col_end) noexcept {
+void RunKContigDriverAvx2(const GemmArgs& args,
+                          int64_t row_begin,
+                          int64_t row_end,
+                          int64_t col_begin,
+                          int64_t col_end) noexcept {
     AM_DCHECK(row_begin < row_end);
     AM_DCHECK(col_begin < col_end);
     const int64_t cols = col_end - col_begin;
@@ -212,38 +212,38 @@ void RunKContigUnpackedDriverAvx2(const GemmArgs& args,
     const auto* rhs = reinterpret_cast<const float*>(args.b) + col_begin * rhs_n_stride;
     auto* output = reinterpret_cast<float*>(args.c) + col_begin;
     int64_t row = row_begin;
-    for (; row + kAvx2UnpackedMR <= row_end; row += kAvx2UnpackedMR) {
-        ComputeF32UnpackedRowBlockAvx2<kAvx2UnpackedMR>(lhs + row * lhs_m_stride,
-                                                        lhs_m_stride,
-                                                        rhs,
-                                                        rhs_n_stride,
-                                                        args.k,
-                                                        cols,
-                                                        output + row * output_m_stride,
-                                                        output_m_stride);
+    for (; row + kAvx2RowMR <= row_end; row += kAvx2RowMR) {
+        ComputeF32KContigBlockAvx2<kAvx2RowMR>(lhs + row * lhs_m_stride,
+                                               lhs_m_stride,
+                                               rhs,
+                                               rhs_n_stride,
+                                               args.k,
+                                               cols,
+                                               output + row * output_m_stride,
+                                               output_m_stride);
     }
 
     if (row + 2 <= row_end) {
-        ComputeF32UnpackedRowBlockAvx2<2>(lhs + row * lhs_m_stride,
-                                          lhs_m_stride,
-                                          rhs,
-                                          rhs_n_stride,
-                                          args.k,
-                                          cols,
-                                          output + row * output_m_stride,
-                                          output_m_stride);
+        ComputeF32KContigBlockAvx2<2>(lhs + row * lhs_m_stride,
+                                      lhs_m_stride,
+                                      rhs,
+                                      rhs_n_stride,
+                                      args.k,
+                                      cols,
+                                      output + row * output_m_stride,
+                                      output_m_stride);
         row += 2;
     }
 
     if (row < row_end) {
-        ComputeF32UnpackedRowBlockAvx2<1>(lhs + row * lhs_m_stride,
-                                          lhs_m_stride,
-                                          rhs,
-                                          rhs_n_stride,
-                                          args.k,
-                                          cols,
-                                          output + row * output_m_stride,
-                                          output_m_stride);
+        ComputeF32KContigBlockAvx2<1>(lhs + row * lhs_m_stride,
+                                      lhs_m_stride,
+                                      rhs,
+                                      rhs_n_stride,
+                                      args.k,
+                                      cols,
+                                      output + row * output_m_stride,
+                                      output_m_stride);
     }
 }
 
@@ -357,16 +357,16 @@ AM_NOINLINE void RunNContigTailAvx2(const GemmArgs& args, int64_t n_full) noexce
 // ---- L4 orchestration -----------------------------------------------------
 
 // Runs the blocked core over the full M and aligned n_full rectangle, then
-// overwrites the N tail with the unpacked driver. The core must write every
+// overwrites the N tail with the row driver. The core must write every
 // element of the rectangle itself: its first K panel overwrites the output and
 // later panels accumulate into it. Keep it out of line to limit code size in
 // the dispatcher.
-AM_NOINLINE void RunPackedPanelWithUnpackedTailsAvx2(const GemmArgs& args,
-                                                     int64_t n_full) noexcept {
+AM_NOINLINE void RunKContigSplitNKWithTailAvx2(const GemmArgs& args,
+                                               int64_t n_full) noexcept {
     AM_DCHECK(n_full >= 0 && n_full <= args.n);
-    RunPackedPanelDriverAvx2(args, n_full);
+    RunKContigSplitNKDriverAvx2(args, n_full);
     if (n_full < args.n) {
-        RunKContigUnpackedDriverAvx2(
+        RunKContigDriverAvx2(
                 args, 0, args.m, n_full, args.n);
     }
 }
@@ -516,20 +516,20 @@ AM_NOINLINE void RunNContigSmallMRemainderAvx2(const GemmArgs& args,
 void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexcept {
     switch (plan.strategy) {
         case F32KContigStrategy::kFullN:
-            RunKContigUnpackedDriverAvx2(args, 0, args.m, 0, args.n);
+            RunKContigDriverAvx2(args, 0, args.m, 0, args.n);
             return;
         case F32KContigStrategy::kSplitN: {
             int64_t col_begin = 0;
             while (col_begin < args.n) {
                 const int64_t col_len = std::min(kF32Avx2NBlock, args.n - col_begin);
-                RunKContigUnpackedDriverAvx2(args, 0, args.m,
-                                             col_begin, col_begin + col_len);
+                RunKContigDriverAvx2(args, 0, args.m,
+                                     col_begin, col_begin + col_len);
                 col_begin += col_len;
             }
             return;
         }
         case F32KContigStrategy::kSplitNK:
-            RunPackedPanelWithUnpackedTailsAvx2(args, plan.n_full);
+            RunKContigSplitNKWithTailAvx2(args, plan.n_full);
             return;
     }
 }

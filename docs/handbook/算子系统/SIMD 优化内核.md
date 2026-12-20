@@ -190,7 +190,7 @@ AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素�
 GEMM 是 CPU 后端最复杂的 SIMD 内核之一，覆盖：
 - Reference：双精度累加的数值基线。
 - Scalar optimized：纯标量优化 driver，支持 N 连续和 K 连续的 RHS。
-- AVX2/FMA：`M=1` 的单行 4 列余数内核、`M<=8` / `N<16` 的 full-N 3×4 直连微核（2/1 行余数）、`M=3..9,K>=128,N>16` 的 16 列分组直连微核、受限 M=9 或 `M>=10` 的 6×16 blocked。N 连续 RHS 由 `PlanF32NContiguousAvx2` 选择 `kSmallM`（M<=3，32 列精确 1/2/3 行、KC=64，余列由 16 列块 + masked 尾块覆盖）、`kBlockedPanel`（M>=4，16 列 6/4/2/1 行、KC=128）或 `kMaskedTailOnly`（N<16）。另有 B panel 打包与 6/4/2 行分解。
+- AVX2/FMA：`M=1` 的单行 4 列余数内核、`M<=8` / `N<16` 的 full-N 3×4 直连微核（2/1 行余数）、`M=3..9,K>=128,N>16` 的 16 列分组直连微核、受限 M=9 或 `M>=10` 的 6×16 blocked。N 连续 RHS 由 `PlanF32NContigAvx2` 选择 `kSmallM`（M<=3，32 列精确 1/2/3 行、KC=64，余列由 16 列块 + masked 尾块覆盖）、`kBlockedPanel`（M>=4，16 列 6/4/2/1 行、KC=128）或 `kMaskedTailOnly`（N<16）。另有 B panel 打包与 6/4/2 行分解。
 - packed-B：消费 `[K-panel][N-block][K-row][N-lane]` artifact 的 scan 与 blocked driver。
 - A32/B16 与 A16/B16：F16/BF16 widening、幅值安全域与同型 FP32 累加。
 - AVX-512 BF16/FP16：同型半精度或混合精度的原生点积扩展路径。
@@ -228,8 +228,8 @@ classDiagram
 
     class RunGemmA32B32Reference
     class RunGemmA32B32Scalar
-    class RunGemmA32B32RhsKContiguousAvx2
-    class RunGemmA32B32RhsNContiguousAvx2
+    class RunGemmA32B32RhsKContigAvx2
+    class RunGemmA32B32RhsNContigAvx2
     class RunGemmA32B32PackedB
     class PackGemmBPanelAvx2
     class ComputeF32UnpackedTileNx4Avx2
@@ -237,8 +237,8 @@ classDiagram
 
     RunGemmA32B32Reference --> GemmArgs : "消费"
     RunGemmA32B32Scalar --> GemmArgs : "消费"
-    RunGemmA32B32RhsKContiguousAvx2 --> GemmArgs : "消费"
-    RunGemmA32B32RhsNContiguousAvx2 --> GemmArgs : "消费"
+    RunGemmA32B32RhsKContigAvx2 --> GemmArgs : "消费"
+    RunGemmA32B32RhsNContigAvx2 --> GemmArgs : "消费"
     RunGemmA32B32PackedB --> PackedGemmF32Args : "消费"
     RunPackedPanelDriverAvx2 --> GemmArgs : "消费"
     PackGemmBPanelAvx2 --> GemmArgs : "生成 B panel"
@@ -355,7 +355,7 @@ graph LR
 |---|---|---|
 | 点积 | 8 条独立累加链，主循环 64 元素，尾部 32/16/8 分段 | 调用方编译期 ISA 门控，AVX2 core 仅限 AVX2/FMA 构建 |
 | GEMM 小 M / K 连续 | 3 行 × 4 列 × K8 直连主微核、2/1 行余数 kernel、2/1 列余数 kernel；`M=3..9,K>=128,N>16` 复用 16 列权重 | LHS K=1、RHS K=1、输出 N=1 |
-| GEMM N 连续 | `PlanF32NContiguousAvx2`：M<=3 的 32 列精确 1/2/3 行 `kSmallM`、M>=4 的 16 列 6/4/2/1 行 `kBlockedPanel`、N<16 的 masked 尾块 | RHS N=1、K>=8、`M==1?N>=64:N>=8` |
+| GEMM N 连续 | `PlanF32NContigAvx2`：M<=3 的 32 列精确 1/2/3 行 `kSmallM`、M>=4 的 16 列 6/4/2/1 行 `kBlockedPanel`、N<16 的 masked 尾块 | RHS N=1、K>=8、`M==1?N>=64:N>=8` |
 | GEMM blocked | 6/4/2 × 16 micro-kernel，B panel 预打包；F32 用 direct A | KC=512、NR=16、MR=6；M>=10，或受限 M=9 |
 | GEMM scalar | 4 列 K-contiguous、32×128 panel、NC/KC=128 | LHS K=1、输出 N=1，RHS K 或 N 连续 |
 | GEMM B16/A16 | widening + 同一 6×16 tile；A16 用 48×128 FP32 输出块 | 幅值安全域；A16 另需 K≥8、N≥16 |

@@ -228,7 +228,7 @@ Cold packing：`N=4096,K=4096` median 66.83 ms，packed size 64 MiB（amplificat
 
 ## K-contiguous scalar 复用单行模板
 
-- commit：`33de2046460a`（工作树 dirty）。`M=1` 和多行 driver 的单行尾块共用 `RunKContiguousRowBlock<1>`，保持 4 列分块、奇数 K 处理、升序 FP32 累加和覆盖写。
+- commit：`33de2046460a`（工作树 dirty）。`M=1` 和多行 driver 的单行尾块共用 `RunKContigRowBlock<1>`，保持 4 列分块、奇数 K 处理、升序 FP32 累加和覆盖写。
 - 构建与 correctness：`cmake --build build --target aethermind_benchmark aethermind_unit_tests -j 4`，Release 下 `--gtest_filter='*Gemm*:*Linear*:*MatMul*'` **539/539 通过**。同进程对照的 11 组输入逐元素比较，旧版与最终版输出相等。
 - 性能诊断：`collect.sh` 测量 19 组 direct hot case，旧/新两个独立进程各 5 次 repetitions，顺序 A₁/B₁/B₂/A₂。GCC 14.2 将直接调用共享 `RunRowBlock<1, true>` 的尝试生成了独立函数调用和不同的内循环，`1/1024/4093` 与 `1/128/64` 在该轮的延迟中位数分别增加约 46% 和 43%。最终仅在 K-contiguous 行块调度上保留内联，使编译器能看到 `first_row=0`。两组复测中位数分别为 1.113/1.040 ms 和 1.846/1.595 μs。其余组存在波动，例如 `1/4096/6144` 慢 17.2%，同一候选的两进程相差 25.9%。
 - 同进程复核：`interleaved.sh` 将同配置的两个 primitive 放在同一进程下交替执行，每组 10 对，数据与输出缓冲相同。最终版的 8 个单行 K-contiguous 用例，成对延迟差的中位数为 −6.1% 至 +2.3%。两种采集方式对部分形状仍有差异，生产性能门禁维持 Needs More Data。
@@ -541,7 +541,7 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 ## FP32 AVX2 N 连续 direct 的 6×16 展开微内核
 
-- **范围与决定。** 将 N 连续 direct 的 `AccumulateF32NContiguousTileAvx2` 从数组累加、逐 K 循环改为显式命名累加器和 K 展开，并把行分解改为 6/4/2/1 贪心；Rows 6/4 使用 K 展开 2，Rows 2/1 使用 K 展开 4。6 行 K1 在恰好 6 行且 B 行距为 4 KiB 倍数的形状上因跨步 B 行并行度不足出现回退；6/4 行 K4 会溢写累加器并在 `N=4080/4064` 等行距上出现回退，均未采用。目标 workload 为 `cpu::linear_f32_w32_avx2_fma` 绑定到 N 连续权重（逻辑形状 `[N,K]`、strides `{1,N}`，物理存储为 `[K,N]`）的 prepared Linear，单线程 hot 路径。
+- **范围与决定。** 将 N 连续 direct 的 `AccumulateF32NContigTileAvx2` 从数组累加、逐 K 循环改为显式命名累加器和 K 展开，并把行分解改为 6/4/2/1 贪心；Rows 6/4 使用 K 展开 2，Rows 2/1 使用 K 展开 4。6 行 K1 在恰好 6 行且 B 行距为 4 KiB 倍数的形状上因跨步 B 行并行度不足出现回退；6/4 行 K4 会溢写累加器并在 `N=4080/4064` 等行距上出现回退，均未采用。目标 workload 为 `cpu::linear_f32_w32_avx2_fma` 绑定到 N 连续权重（逻辑形状 `[N,K]`、strides `{1,N}`，物理存储为 `[K,N]`）的 prepared Linear，单线程 hot 路径。
 - **身份。** CPU 为 Core Ultra 9 285H（WSL2，L1d 48 KiB 12-way，L2 3 MiB 12-way，L3 24 MiB 12-way），GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`）。基线为 `c2481462` 的 `gemm_a32_b32_avx2.cpp` 目标文件与当前其余构建对象重新链接得到的共享库；候选为当前工作树实现（源码快照和 `source.patch` 在 raw 目录）。基线库 SHA-256 `94ceeea9...`，候选库 SHA-256 `5ca4ae8b...`。
 - **命令与边界。** 自写 harness 通过实际注册与绑定结果调用 `cpu::linear_f32_w32_avx2_fma`，在计时外完成分配、绑定和独立 double oracle 抽样校验；每次调用执行完整 GEMM。每进程预热 2 次，用 `CLOCK_PROCESS_CPUTIME_ID` 测量 5 个批次的单次调用中位数（批次目标 50 ms），`taskset -c 2`。每个形状做 4 对交错独立进程 AB/BA 和 2 对 A/A；4/5 行的补充复测做 8 对 AB/BA 和 3 对 A/A。
 - **结果（prepared Linear N 连续，ms；负值表示候选更快）。**
@@ -567,7 +567,7 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 ## FP32 AVX2 N 连续 direct 的 KC 128/256/512 扫描
 
-- **决策与范围。** 在当前 6×16 N 连续展开内核上只修改 `RunNContiguousDriverAvx2` 的 `kKPanel`，对 `128/256/512` 做独立进程交错 A/B；目标是确认增大 K panel 是否抵消输出部分和读改写。生产路径为注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear，权重逻辑 `[N,K]`、strides `{1,N}`（N 连续 RHS）；单线程 hot 路径，计时包含完整执行期。
+- **决策与范围。** 在当前 6×16 N 连续展开内核上只修改 `RunNContigDriverAvx2` 的 `kKPanel`，对 `128/256/512` 做独立进程交错 A/B；目标是确认增大 K panel 是否抵消输出部分和读改写。生产路径为注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear，权重逻辑 `[N,K]`、strides `{1,N}`（N 连续 RHS）；单线程 hot 路径，计时包含完整执行期。
 - **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），基于 `c2481462` 加当前 N 连续内核工作树改动。基线库 `kKPanel=128`，候选仅替换为 `256` 或 `512` 后重编译同一 TU 并重链接；库校验和见 raw `library.sha256`。每进程预热 2 次，`CLOCK_PROCESS_CPUTIME_ID` 采集 5 个批次中位数（批次目标 50 ms），`taskset -c 2`；每个形状 4 对 AB/BA 和 2 对 A/A，独立 harness 抽样 double oracle 校验通过，三个变体的 N 连续聚焦单测 45/45 通过。
 - **结果（负值表示候选更快）。**
 
@@ -598,8 +598,8 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 ## FP32 AVX2 N 连续 direct 的 masked AVX2 尾列
 
-- **范围与决定。** N 连续 direct 的 `N%16` 尾列从 scalar 回退改为 AVX2：新增 8 列 `AccumulateF32NContiguousTile8Avx2`，8..15 列先走 8 列 unmasked 块，再对余下 1..7 列走 `maskload`/`maskstore` 8 列尾块；1..7 列直接走 masked 尾块。尾块由独立 `RunNContiguousMaskedTailAvx2` 覆盖，driver 主体保持原代码生成；尾块同样按 6/4/2/1 行与 KC=128 累加，不生成 B panel、无额外栈 scratch。所有尾块测试与 N 连续聚焦单测通过（含 padded rhs/output、NaN 预填、N=65/71/72/73/79 与 K panel 边界）。
-- **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`）。基线库为 `c2481462` 加当前 6×16 N 连续内核、KC=128、尾列 scalar；候选只新增 masked 尾块。两侧均通过注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear（权重 `[N,K]`、strides `{1,N}`）执行完整计时；每进程预热 2 次、`CLOCK_PROCESS_CPUTIME_ID` 5 批次中位数（目标 50 ms）、`taskset -c 2`；每形状 4 对 AB/BA + 2 对 A/A，对齐控制组另做 8 对 AB/BA + 3 对 A/A。首次把尾块内联进 `RunNContiguousDriverAvx2` 的实验导致主体 6×16/8 行循环代码生成变化并使对齐 N 回退 9%–18%，已撤销并保留 raw。
+- **范围与决定。** N 连续 direct 的 `N%16` 尾列从 scalar 回退改为 AVX2：新增 8 列 `AccumulateF32NContigTile8Avx2`，8..15 列先走 8 列 unmasked 块，再对余下 1..7 列走 `maskload`/`maskstore` 8 列尾块；1..7 列直接走 masked 尾块。尾块由独立 `RunNContigMaskedTailAvx2` 覆盖，driver 主体保持原代码生成；尾块同样按 6/4/2/1 行与 KC=128 累加，不生成 B panel、无额外栈 scratch。所有尾块测试与 N 连续聚焦单测通过（含 padded rhs/output、NaN 预填、N=65/71/72/73/79 与 K panel 边界）。
+- **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`）。基线库为 `c2481462` 加当前 6×16 N 连续内核、KC=128、尾列 scalar；候选只新增 masked 尾块。两侧均通过注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear（权重 `[N,K]`、strides `{1,N}`）执行完整计时；每进程预热 2 次、`CLOCK_PROCESS_CPUTIME_ID` 5 批次中位数（目标 50 ms）、`taskset -c 2`；每形状 4 对 AB/BA + 2 对 A/A，对齐控制组另做 8 对 AB/BA + 3 对 A/A。首次把尾块内联进 `RunNContigDriverAvx2` 的实验导致主体 6×16/8 行循环代码生成变化并使对齐 N 回退 9%–18%，已撤销并保留 raw。
 - **结果（prepared Linear，负值表示候选更快）。**
 
 | M / K / N | 尾列 | 基线 median ms | 候选 median ms | AB 中位变化 | A/A 最大绝对波动 |
@@ -620,18 +620,18 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 ## 合并 N 连续 Nx16 与共享 Nx16 微内核的验证
 
-- **决策与范围。** 评估将 `AccumulateF32NContiguousTileNx16Avx2` 合并进 `AccumulateF32TileNx16Avx2`：统一模板增加 `rhs_k_stride` 参数（默认 `kGemmAvx2NR`），B 统一用 `_mm256_loadu_ps` 与 `b_row += rhs_k_stride`，`KUnroll` 支持 1/2/4。用独立实验库对 F32 blocked、packed-B、A32×B16、A16×B16 和 N 连续消费者做反汇编对比及 prepared Linear A/B。
+- **决策与范围。** 评估将 `AccumulateF32NContigTileNx16Avx2` 合并进 `AccumulateF32TileNx16Avx2`：统一模板增加 `rhs_k_stride` 参数（默认 `kGemmAvx2NR`），B 统一用 `_mm256_loadu_ps` 与 `b_row += rhs_k_stride`，`KUnroll` 支持 1/2/4。用独立实验库对 F32 blocked、packed-B、A32×B16、A16×B16 和 N 连续消费者做反汇编对比及 prepared Linear A/B。
 - **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`）。基线为合并前双模板工作树，候选为统一模板实验库；只替换受影响 GEMM 对象的实验共享库，其余对象相同。`bench_consumers.cpp` 覆盖 F32 K 连续、packed-B、W16 F16、A16 F16 prepared Linear，N 连续使用此前 harness；每进程预热 2 次、`CLOCK_PROCESS_CPUTIME_ID` 5 批次中位数（目标 50 ms）、`taskset -c 2`；每形状 4 对 AB/BA + 2 对 A/A，边界形状追加 8 对 AB/BA + 3 对 A/A。库 SHA-256 与结果在 raw。
 - **反汇编对比。** F32 blocked `<6,1>` 24 条/0 YMM 栈访问、`<4,4>` 69→68/0、`<2,4>` 38/0；packed-B `<6,4>`/`<4,4>`/`<2,4>` 91/65/38 次不变；A32×B16 97/69/38 不变；A16×B16 `<6,4>` 从 97 条/3 次 YMM 栈访问降到 85 条/0 次，`<4,4>` 69→65，`<2,4>` 38→37；N 连续 Nx16 循环保持 50/35/41/18 条、0 栈访问。
 - **A/B 结果（负值表示统一模板更快；ms）。** 首轮 4 对：F32 blocked 16/4096/4096 +2.83%（A/A 6.51%）、64/4096/4096 +5.15%（37.88%）、13/512/512 +5.45%（5.29%）；packed-B 16/4096/4096 +1.96%（4.62%）、64/4096/4096 −3.10%（10.91%）；W16 16/4096/4096 +8.64%（10.83%）、64/4096/4096 −0.87%（11.61%）、49/512/512 −0.49%（9.72%）；A16 16/4096/4096 +0.52%（0.41%）、64/4096/4096 +1.62%（3.98%）、49/512/512 +4.32%（6.85%）；N 连续 16/4096/4096 +2.19%（5.98%）、64/4096/4096 −0.43%（18.36%）、16/512/79 +0.61%（3.17%）。8 对定向复测：F32 13/512/512 +0.43%（3.84%）、16/4096/4096 −1.90%（6.37%）、64/4096/4096 +1.04%（16.28%）；W16 16/4096/4096 +3.76%（8.42%）；A16 49/512/512 −2.80%（12.28%）、16/4096/4096 +1.88%（9.52%）；packed-B 16/4096/4096 −2.83%（8.81%）。所有复测变化均落在各自 A/A 波动范围内，反汇编无语义/溢写退化。
 - **raw：** `benchmark-results/operators/gemm/20261216T101526Z_c2481462_54h5mmi_ncontig-merge-shared-nx16/`（`metadata.json`、`bench_consumers.cpp`、`results.json`、`focused_results.json`、日志、变体源码快照、`library.sha256`）。
-- **结论。** Accepted（合并）。统一模板保留固定 stride 默认参数与运行期 stride 支持，共享消费者无稳定性能回退且 A16 6 行循环溢写消除；已在工作树将 N 连续 Nx16 路径切到 `AccumulateF32TileNx16Avx2`，删除 `AccumulateF32NContiguousTileNx16Avx2`。Release 全量单测 5423 项通过，聚焦 233 项通过，格式化与文档链接检查通过。
+- **结论。** Accepted（合并）。统一模板保留固定 stride 默认参数与运行期 stride 支持，共享消费者无稳定性能回退且 A16 6 行循环溢写消除；已在工作树将 N 连续 Nx16 路径切到 `AccumulateF32TileNx16Avx2`，删除 `AccumulateF32NContigTileNx16Avx2`。Release 全量单测 5423 项通过，聚焦 233 项通过，格式化与文档链接检查通过。
 
 ## FP32 AVX2 N 连续路径的 plan 与小 M 策略
 
-- **决策与范围。** 将 N 连续路径从固定的“16 列主体 + masked 8 列尾块”改为 shape plan：`PlanF32NContiguousAvx2` 在 `kMaskedTailOnly`（`N<16`）、`kSmallM`（`M<=3, N>=16`：32 列 × 精确 1/2/3 行，`KC=64`，余下 <32 列由独立 16 列块 + masked 尾块覆盖）和 `kBlockedPanel`（`M>=4, N>=16`：原 16 列 × 6/4/2/1 行，`KC=128`）之间选择；选核谓词由 `M>=4,K>=128,N>=64` 改为 `K>=8`、`M==1?N>=64:N>=8`。目标是让小 M（含原被 scalar 挡住的 M=1/2/3）获得专门 AVX2 策略，同时避免 `N<8` 或单行 `N<64` 等 scalar 更快的极窄形状回退。生产路径为注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear，N 连续权重 `[N,K]`、strides `{1,N}`，计时包含完整执行期。
+- **决策与范围。** 将 N 连续路径从固定的“16 列主体 + masked 8 列尾块”改为 shape plan：`PlanF32NContigAvx2` 在 `kMaskedTailOnly`（`N<16`）、`kSmallM`（`M<=3, N>=16`：32 列 × 精确 1/2/3 行，`KC=64`，余下 <32 列由独立 16 列块 + masked 尾块覆盖）和 `kBlockedPanel`（`M>=4, N>=16`：原 16 列 × 6/4/2/1 行，`KC=128`）之间选择；选核谓词由 `M>=4,K>=128,N>=64` 改为 `K>=8`、`M==1?N>=64:N>=8`。目标是让小 M（含原被 scalar 挡住的 M=1/2/3）获得专门 AVX2 策略，同时避免 `N<8` 或单行 `N<64` 等 scalar 更快的极窄形状回退。生产路径为注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear，N 连续权重 `[N,K]`、strides `{1,N}`，计时包含完整执行期。
 - **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），commit `575fb4df` 加已有未提交 masked 尾变量重命名差异。基线库为改动前 `d4e4fde8...`，测量候选库为 `38dfb1bf...`，删除辅助 lambda 并把 `AccumulateF32SmallMTileNx32Avx2` 移入 `gemm_avx2_internal.h` 后最终库为 `cc241152...`（小 M 与 Nx8 tile 热循环仍 0 YMM 栈访问；完整 SHA-256、源码快照与 `source.patch` 在 raw）。每进程预热 2 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个批次中位数（目标 50 ms），`taskset -c 2`；正式矩阵 25 个形状各 4 对 AB/BA + 2 对 A/A，聚焦 8 个形状各 8 对 AB/BA + 3 对 A/A；两侧均通过独立 harness 抽样 double oracle 校验。
-- **反汇编与结构。** `AccumulateF32SmallMTileNx32Avx2<1,2>/<2,2>/<3,2>` 热循环 0 YMM 栈访问（Rows=3 使用单向量更新累加器避免 12 累加器溢写）；共享 `AccumulateF32TileNx16Avx2` 实例地址与机器码在基线与候选中一致；`RunNContiguousSmallMDriverAvx2` 以 `AM_NOINLINE` 保持独立，余列 helper 也独立于 blocked 入口，删除一层薄封装后由 `RunNContiguousPlanAvx2` 直接调用二者；`RunNContiguousDriverAvx2` 仍内联进 `RunGemmA32B32RhsNContiguousAvx2`（候选入口 0x27e 字节 vs 基线 0x243）。
+- **反汇编与结构。** `AccumulateF32SmallMTileNx32Avx2<1,2>/<2,2>/<3,2>` 热循环 0 YMM 栈访问（Rows=3 使用单向量更新累加器避免 12 累加器溢写）；共享 `AccumulateF32TileNx16Avx2` 实例地址与机器码在基线与候选中一致；`RunNContigSmallMDriverAvx2` 以 `AM_NOINLINE` 保持独立，余列 helper 也独立于 blocked 入口，删除一层薄封装后由 `RunNContigPlanAvx2` 直接调用二者；`RunNContigDriverAvx2` 仍内联进 `RunGemmA32B32RhsNContigAvx2`（候选入口 0x27e 字节 vs 基线 0x243）。
 - **结果：正式矩阵（prepared Linear，ms；负值表示候选更快）。**
 
 | M / K / N | 基线 median | 候选 median | AB 中位变化 | A/A 最大绝对波动 |
@@ -730,7 +730,7 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 ## FP32 AVX2 K 连续余列 K16 双累加链
 
 - 验证 K16 双链能否缩短窄 tile 的 FMA 依赖。先在全部六种行列组合上试验，再把启用范围收窄到 `1×1`、`1×2`、`2×1` 且 `K >= 16`。以 reference 容差通过、K 热循环无 YMM 栈读写、重复的窄输出收益高于 A/A 波动且对照形状无可重复回退为验收条件。
-- 基线为 `f52dee1f` 加 `baseline.patch` 中的工作树改动。`candidate.patch` 启用全部组合，`selected.patch` 仅启用上述三种组合。三者使用同机 WSL2 guest CPU 2、单线程 GCC 14.2 Release（`-O3 -mavx2 -mfma`）。构建 `AetherMind` 和 `aethermind_unit_tests`，先运行 `CPUKernelGemmAvx2.KContiguousRemainderTilesMatchReference`，最终版本共通过 117 项 GEMM、Linear、MatMul 相关单测。
+- 基线为 `f52dee1f` 加 `baseline.patch` 中的工作树改动。`candidate.patch` 启用全部组合，`selected.patch` 仅启用上述三种组合。三者使用同机 WSL2 guest CPU 2、单线程 GCC 14.2 Release（`-O3 -mavx2 -mfma`）。构建 `AetherMind` 和 `aethermind_unit_tests`，先运行 `CPUKernelGemmAvx2.KContigRemainderTilesMatchReference`，最终版本共通过 117 项 GEMM、Linear、MatMul 相关单测。
 - 两轮均用 `run_ab.py` 和 `shapes.txt` 测试 29 个形状，收窄版设置 `GEMM_AB_CANDIDATE=selected`。通过注册的 `cpu::linear_f32_w32_avx2_fma` 执行 K 连续 prepared Linear，准备、绑定和独立 FP64 对拍均在计时之外。每形状 8 对交错 AB/BA、4 对 A/A，每进程取 5 个目标 20 ms 的 CPU 时间批次。窄输出逐元素对拍，宽输出抽样对拍。改变累加顺序的形状允许在容差内出现不同的 FP32 位模式。
 - 最终版三种双链循环分别有 2、4、4 条 YMM FMA，每次推进 K16，均无 YMM 栈读写。下表中 A/B 为配对中位延迟变化，A/A 为配对变化的最大绝对值。
 
@@ -760,7 +760,7 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 | `2/4096/2` | 570.42 / 551.95 | −3.09% | 16.76% |
 | `2/11008/2` | 1525.32 / 1593.79 | +1.34% | 23.89% |
 
-- 两版通过 `CPUKernelGemmAvx2.KContiguousRemainderTilesMatchReference`，最终版通过 117 项 GEMM、Linear、MatMul 相关单测。最终版 `2×2` 双链循环每 K16 执行 8 条向量 FMA，没有 YMM 栈读写。首测短 K 的输出哈希与基线一致，双链结果通过 FP64 容差对拍。
+- 两版通过 `CPUKernelGemmAvx2.KContigRemainderTilesMatchReference`，最终版通过 117 项 GEMM、Linear、MatMul 相关单测。最终版 `2×2` 双链循环每 K16 执行 8 条向量 FMA，没有 YMM 栈读写。首测短 K 的输出哈希与基线一致，双链结果通过 FP64 容差对拍。
 - 原始记录位于 `benchmark-results/operators/gemm/20261218T025106Z_f52dee1f_54h5mmi_kcontig-2x2-dual-chain/`，含补丁、构建和测试记录、库校验和、反汇编及逐进程样本。结论为 **Accepted（`2×2` 在 K≥32 时使用双链）**。K=16 门槛为 **Rejected**，原因是短 K 回退。
 
 ## FP32 AVX2 K 连续三行余列按 B 列组织 K8 循环

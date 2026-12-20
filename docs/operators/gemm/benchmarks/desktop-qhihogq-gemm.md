@@ -52,7 +52,7 @@ Accepted（内核迁移）。六个样本的 A/B 配对中位变化均处于各�
 
 Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪声内；M=4..8 的中小形状以及 M=7/8 大形状配对中位改善或保持。M=4 大形状首轮 +5.0% 在定向复测中为 −0.3% 且逐对方向混合，判定为噪声。WSL2 下单样本 A/A 最大可达 37.9%，不据个别小形状宣称统计显著收益；未观察到稳定回退。
 
-后续整理：移除 `F32UnpackedNBlocking` 与 `F32Avx2Plan::n_blocking`，把 full-N 与 16 列分块并入 `F32Avx2Strategy`（`kUnpackedFullN` / `kUnpackedNBlock16`），选路阈值与执行路径不变。
+后续整理：移除 `F32UnpackedNBlocking` 与 `F32Avx2Plan::n_blocking`，把 full-N 与 16 列分块并入 `F32Avx2Strategy`（`kFullN` / `kSplitN`），选路阈值与执行路径不变。
 
 后续整理：删除 `fold_odd_row` 阈值，所有奇数 M 的 `m_full=args.m`，最后一行统一由 blocked 驱动的 1×16 core 在同一 B-panel pass 内完成。同二进制内临时运行时开关对比（CPU 2 固定，3 次交替进程 × 7 次重复，中位 CPU 时间，输出与 scalar 校验）：fold 在 11×4096×4096 / 13×4096×4096 / 33×4096×4096 快 10%–20%，在阈值外的 11×1024×4096 / 11×2047×1024 / 11×2048×1023 / 11×4096×512 也快 7%–13%；仅 K/N 均较小的 11×512×512、11×1024×512、15×512×512 上 no-fold 略快 4%–6%（绝对差数微秒），1024 级基本持平。
 
@@ -64,10 +64,10 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 ## FP32 AVX2 N 连续小 M 余列新增 3 行 Nx16/Nx8 微核
 
-- 范围：N 连续权重、FP32、单线程 hot prepared Linear。为 `AccumulateF32TileNx16Avx2` 与 `AccumulateF32NContiguousTileNx8Avx2` 增加 3 行实例；`M=3` 的 N 连续小 M 余列不再拆成 2+1 行，而是分别用单个 3×16 或 3×8 微核覆盖整个 16 列余块和 8 列尾块；`RunNContiguousTailCol8Avx2` 的行分解扩展为 6/4/3/2/1。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。为 `AccumulateF32TileNx16Avx2` 与 `AccumulateF32NContigTileNx8Avx2` 增加 3 行实例；`M=3` 的 N 连续小 M 余列不再拆成 2+1 行，而是分别用单个 3×16 或 3×8 微核覆盖整个 16 列余块和 8 列尾块；`RunNContigTailCol8Avx2` 的行分解扩展为 6/4/3/2/1。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 - 身份：基线为 `e0dd98fb` 的 `gemm_a32_b32_avx2.cpp` 目标文件与当前其余 Release 对象重新链接；候选为同 commit 加当前工作树补丁。GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），两侧库校验和见 raw `library.sha256`（baseline `b8af0640...`，candidate `6b066915...`）。
 - 命令与边界：`g++ -std=gnu++20 -O3 -DNDEBUG -Iinclude -Isrc <raw>/bench_ncontig.cpp -Lbuild-release/src -lAetherMind -o <raw>/bench_ncontig`；`python3 <raw>/run_ab.py` 固定 guest CPU 2，按 `LD_LIBRARY_PATH` 切换两侧共享库。权重逻辑 `[N,K]`、strides `{1,N}`（物理 `[K,N]` 行主序），输入 K 连续、输出 N 连续；实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，热缓存复用同一权重与 prepared 参数。每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 采集 5 个目标 20 ms 批次的单次调用中位数；每形状 4 对交错独立进程 AB/BA + 2 对基线 A/A，抽样全输出与独立 double oracle 对照通过（2e-4 绝对/相对阈值）。
-- correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过；反汇编确认 `AccumulateF32TileNx16Avx2<3, 4>`、`AccumulateF32NContiguousTileNx8Avx2<3, 4, false/true>` 均无 YMM 栈访问，3 行 Nx8 分别使用 7/9 个 YMM。
+- correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过；反汇编确认 `AccumulateF32TileNx16Avx2<3, 4>`、`AccumulateF32NContigTileNx8Avx2<3, 4, false/true>` 均无 YMM 栈访问，3 行 Nx8 分别使用 7/9 个 YMM。
 - 结果（prepared Linear N 连续，ns；负值表示候选更快）：
 
 | M × K × N | 基线中位数（ns） | 候选中位数（ns） | A/B 配对中位耗时变化 | A/A 绝对变化（中位 / 最大） |
@@ -90,7 +90,7 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 ## FP32 AVX2 N 连续 8 列尾块奇偶双累加链
 
-- 范围：N 连续权重、FP32、单线程 hot prepared Linear。为 `AccumulateF32NContiguousTileNx8Avx2` 的每个 `(row, 8-lane vector)` 增加偶数/奇数 K 步两条独立累加链，`KUnroll=4` 内按 even/odd/even/odd 推进，余数步沿用奇偶链，store 前合并两条链；目标是把 `M=3` 尾块从 3 条链（约 37.5% FMA 峰值）提升到 6 条链（约 75%）。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h)
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。为 `AccumulateF32NContigTileNx8Avx2` 的每个 `(row, 8-lane vector)` 增加偶数/奇数 K 步两条独立累加链，`KUnroll=4` 内按 even/odd/even/odd 推进，余数步沿用奇偶链，store 前合并两条链；目标是把 `M=3` 尾块从 3 条链（约 37.5% FMA 峰值）提升到 6 条链（约 75%）。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h)
 - 身份：基线为上一条“3 行单链”候选库（`6b066915...`），候选为同一 `e0dd98fb` 工作树上叠加奇偶双链后的库（`64641344...`）；两侧均用 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
 - 命令与边界：`python3 <raw>/run_ab.py` 复用 `bench_ncontig`，固定 guest CPU 2、通过 `LD_LIBRARY_PATH` 切换两侧库，实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 采集 5 个目标 20 ms 批次的单次调用中位数；每形状 4 对交替独立进程 AB/BA + 2 对基线 A/A，全输出与 double oracle 对照通过（2e-4 阈值）。
 - correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过；反汇编：`Nx8<3,4,false/true>` 使用 9/13 个 YMM、无栈访问；`Nx8<4,4,true>` 与 `Nx8<6,4,false/true>` 分别出现 2/2/4 次 YMM 栈操作。
@@ -118,7 +118,7 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 ## FP32 AVX2 小 M 余列拆分 16 列块与独立尾块遍历
 
-- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContiguousSmallMRemainder16WithTailAvx2<true>` 的单 K-panel 循环拆成独立的 16 列块遍历加 `RunNContiguousTailAvx2(args, n_full + 16)` 二次遍历；验证“复用尾块函数、简化模板”是否值得。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContigSmallMRemainder16WithTailAvx2<true>` 的单 K-panel 循环拆成独立的 16 列块遍历加 `RunNContigTailAvx2(args, n_full + 16)` 二次遍历；验证“复用尾块函数、简化模板”是否值得。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 - 身份：基线为上一条 Nx8 奇偶双链候选库（`64641344...`），候选为同一 `e0dd98fb` 工作树上叠加余列拆分后的库（`63293a60...`）；两侧均 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
 - 命令与边界：`python3 <raw>/run_ab.py` 与 `python3 <raw>/run_focused.py` 复用 `bench_ncontig`，固定 guest CPU 2，通过 `LD_LIBRARY_PATH` 切换两侧库；实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个目标 20 ms 批次。正式矩阵每形状 4 对交替 AB/BA + 2 对 A/A，聚焦复测 8 对 AB/BA + 3 对 A/A；全输出与 double oracle 对照通过。
 - correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过。
@@ -140,7 +140,7 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 ## FP32 AVX2 N 连续小 M 主体 KC 64 尝试统一到 128
 
-- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContiguousSmallMDriverAvx2` 的 32 列主体从 `KC=64` 改为与尾块一致的 `KC=128`，并删除 `kNContiguousSmallMKC`；验证统一 K panel 是否有利。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContigSmallMDriverAvx2` 的 32 列主体从 `KC=64` 改为与尾块一致的 `KC=128`，并删除 `kNContigSmallMKC`；验证统一 K panel 是否有利。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 - 身份：基线为 `ada62066` 的 KC=64 共享库（`64641344...`），候选为仅改主体 KC=128 后的库（`469b817e...`）；均 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
 - 命令与边界：`python3 <raw>/run_ab.py` 复用 `bench_ncontig`，固定 guest CPU 2、通过 `LD_LIBRARY_PATH` 切换两侧库，实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个目标 20 ms 批次；每形状 4 对交替 AB/BA + 2 对基线 A/A，全输出与 double oracle 对照通过。
 - correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过。

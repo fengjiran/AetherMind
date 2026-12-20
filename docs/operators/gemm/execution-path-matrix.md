@@ -6,7 +6,7 @@
 
 - `GemmArgs` 是显式 stride 执行视图：指针 + `m/n/k` + 六个元素 stride；没有 layout/transpose 标志，也没有 `alpha`/`beta`（合同债务已随简化删除）。契约固定为覆盖写 `C = A × B`。
 - `IsSupportedGemmStridePair` 是绑定期的支持判定（每个被访问操作数恰含一个单位 stride）：MatMul 在绑定期拒绝不支持的组合（[matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)），Linear 在三处参数构建处检查（[linear_entry.cpp](../../../src/backend/cpu/kernels/linear/linear_entry.cpp)）；逐 batch / 逐调用的构造只有 `AM_DCHECK`。
-- 布局选择是纯函数：`SelectF32Avx2RhsContiguity`（K 连续优先；N 连续需 `b_n_stride==1` 且满足 `CanUseF32NContiguousAvx2`：`K>=8`、`M==1?N>=64:N>=8`；空尺寸或非单位 A-K / C-N 步长返回 unsupported）。K 连续内部策略由 `PlanF32KContiguousAvx2` 决定，N 连续内部策略由 `PlanF32NContiguousAvx2` 决定（`kMaskedTailOnly`/`kSmallM`/`kBlockedPanel` 与 `n_full`），packed-B 由 `PlanPackedB` 决定（均见 [gemm_a32_b32_policy.h](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)）。
+- 布局选择是纯函数：`SelectF32Avx2RhsContiguity`（K 连续优先；N 连续需 `b_n_stride==1` 且满足 `CanUseF32NContigAvx2`：`K>=8`、`M==1?N>=64:N>=8`；空尺寸或非单位 A-K / C-N 步长返回 unsupported）。K 连续内部策略由 `PlanF32KContigAvx2` 决定，N 连续内部策略由 `PlanF32NContigAvx2` 决定（`kMaskedTailOnly`/`kSmallM`/`kBlockedPanel` 与 `n_full`），packed-B 由 `PlanPackedB` 决定（均见 [gemm_a32_b32_policy.h](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)）。
 
 ## 消费者矩阵
 
@@ -18,7 +18,7 @@
 | GateUp identity AVX2 | 同上（gate/up 两个投影） | 同上 | FP32 | 同 QKV，绑定期按投影选 driver（[gate_up_linear_a32_optimized.cpp](../../../src/backend/cpu/kernels/gate_up_linear/gate_up_linear_a32_optimized.cpp)） |
 | QKV / GateUp packed | 独立 `PackedGemmF32Args`，不参与 plain 布局选择 | 遵循 packed-B 合同 | FP32 | 绑定期选 scan/blocked/reference（`PlanPackedB`）→ `RunGemmA32B32PackedB` |
 | QKV / GateUp reference | 逐投影 `[N,K]` 视图 | 空输出为 no-op | FP32 双累加 | 注册的 reference 入口 |
-| Attention flash（Prefill/Decode） | Q 每条目 K 连续；K cache 为 token-major 的 K 连续视图 | M/N/K 恒为正，由构造保证 | FP32 | 直接绑定 `RunGemmA32B32RhsKContiguousAvx2`（[attention_a32_kv32_flash_avx2.cpp](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp)） |
+| Attention flash（Prefill/Decode） | Q 每条目 K 连续；K cache 为 token-major 的 K 连续视图 | M/N/K 恒为正，由构造保证 | FP32 | 直接绑定 `RunGemmA32B32RhsKContigAvx2`（[attention_a32_kv32_flash_avx2.cpp](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp)） |
 | MatMul | 生产注册 scalar（priority 10，无 ISA 要求）与 AVX2/FMA（priority 20）；F32 reference 函数保留为 oracle，不再注册 | `batch_count/m/n==0` 提前返回；`k==0` 写 `+0.0f` 且不读输入 | FP32 | AVX2：batch 循环前用 selector 选一次 K/N/scalar（[matmul_a32_b32_avx2.cpp](../../../src/backend/cpu/kernels/matmul/matmul_a32_b32_avx2.cpp)）；无 AVX2/FMA 的 host 落 scalar；`IsGemmContractExpressible` 在绑定期守卫（[matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)） |
 | A16/B16 | 独立 `GemmA16B16Args` 合同 | 遵循各自合同 | FP16/BF16 reference、AVX2、AVX512 | 与 F32 布局选择解耦 |
 | packed-B（Linear/QKV/GateUp） | exact recipe artifact，KC=512 / NR=16 | 遵循 packed-B 合同 | FP32（reference 为双累加） | `PlanPackedB` 在参数构建期选择 scan/blocked/reference |

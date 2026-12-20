@@ -118,7 +118,7 @@ GEMM driver
 
 ### 4.1 Backend-internal contracts
 
-当前调用参数为非模板 `GemmArgs`：A/B 与 output 使用 `std::byte` 指针，M/N/K 与元素 stride 保持原合同。`RunGemmA32B32Reference`、`RunGemmA32B32Scalar`、`RunGemmA32B32RhsKContiguousAvx2` 和 `RunGemmA32B32RhsNContiguousAvx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
+当前调用参数为非模板 `GemmArgs`：A/B 与 output 使用 `std::byte` 指针，M/N/K 与元素 stride 保持原合同。`RunGemmA32B32Reference`、`RunGemmA32B32Scalar`、`RunGemmA32B32RhsKContigAvx2` 和 `RunGemmA32B32RhsNContigAvx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
 
 CPU-03 的 F32 Linear 已使用 `LinearA32W32PreparedArgs { linear, driver }`：params builder 复用原有 layout/alias 验证，在 cold path 冻结 scalar、AVX2 或原 reference；小 K/无 SIMD 主体、空输出与不适合 optimized 的合法布局直接保留 reference 短路径。原始 Linear 参数继续表达端口语义，非 reference driver 在内部映射到同一 `GemmArgs`。不新增与 `GemmArgs` 同义的 `GemmProblemF32`，也不引入全局 planner/autotuner。W16 的明确 F16/BF16 entry 与数值 fallback 见 [Linear 方案](../linear/linear-optimization.md)。
 
@@ -141,7 +141,7 @@ CPU-03 的 F32 Linear 已使用 `LinearA32W32PreparedArgs { linear, driver }`：
 
 `threshold` 和 tile 参数必须由 benchmark 在目标 CPU 上确定，不写成跨平台常量。首轮可以提供保守静态表；后续只允许在 model preparation/binding cold path 做轻量选择，不在每次 Execute 自动调优。
 
-FP32 AVX2 的 K 连续路径以 16 列为一组复用原始权重。适用范围为 `3 <= M <= 9, K >= 128, N > 16`，覆盖原来的 M=8/9 分界。更长的 blocked Prefill 在大投影上用 1×16 处理奇数尾行，复用当前 B 面板。N 连续路径在 `b_n_stride == 1` 且满足 `K >= 8`、`M == 1 ? N >= 64 : N >= 8` 时由 Linear 绑定期选入；入口的 `PlanF32NContiguousAvx2` 选择 `kSmallM`（`M <= 3`，32 列、精确 1/2/3 行、KC=64，余列由 16 列块和 masked 8 列尾块覆盖）、`kBlockedPanel`（`M >= 4`，KC=128、16 列、6/4/2/1 行、8 列 masked 尾块）或 `kMaskedTailOnly`（`N < 16`）。[本机对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)
+FP32 AVX2 的 K 连续路径以 16 列为一组复用原始权重。适用范围为 `3 <= M <= 9, K >= 128, N > 16`，覆盖原来的 M=8/9 分界。更长的 blocked Prefill 在大投影上用 1×16 处理奇数尾行，复用当前 B 面板。N 连续路径在 `b_n_stride == 1` 且满足 `K >= 8`、`M == 1 ? N >= 64 : N >= 8` 时由 Linear 绑定期选入；入口的 `PlanF32NContigAvx2` 选择 `kSmallM`（`M <= 3`，32 列、精确 1/2/3 行、KC=64，余列由 16 列块和 masked 8 列尾块覆盖）、`kBlockedPanel`（`M >= 4`，KC=128、16 列、6/4/2/1 行、8 列 masked 尾块）或 `kMaskedTailOnly`（`N < 16`）。[本机对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)
 
 ### 4.3 Scalar optimized 路径
 

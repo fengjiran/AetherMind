@@ -425,8 +425,7 @@ AM_NOINLINE void RunNContiguousSmallMDriverAvx2(const GemmArgs& args, int64_t n_
 
 // Process the 16-column block and tail columns together in each K panel.
 template<bool HasTail>
-AM_NOINLINE void RunNContiguousSmallMRemainder16WithTailAvx2(const GemmArgs& args,
-                                                             int64_t n_full) noexcept {
+AM_NOINLINE void RunNContiguousSmallMRemainder16WithTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2SmallMMaxM);
     const int64_t tail_cols = HasTail ? args.n - n_full - kGemmAvx2NR : 0;
     const int64_t full_cols = tail_cols >= 8 ? 8 : 0;

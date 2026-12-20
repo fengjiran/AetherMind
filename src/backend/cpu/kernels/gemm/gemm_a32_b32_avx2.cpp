@@ -124,7 +124,7 @@ void RunNContiguousTailCol8Avx2(const float* lhs,
 // checks; the entry or an L4 helper owns both.
 
 // The production 6x16 micro-kernel keeps twelve independent accumulator
-// chains. The 6/4/2/1-row decomposition minimizes B-panel rereads for M tails.
+// chains. The 6/4/3/2/1-row decomposition minimizes B-panel rereads for M tails.
 // N-block outer keeps each 16-column B group streaming and the Mx16 C slice
 // cache resident across K panels. Candidates can add pack variants without
 // changing this driver.
@@ -168,6 +168,13 @@ void RunPackedPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
                             kGemmAvx2NR,
                             accumulate);
                     row += 4;
+                } else if (remaining >= 3) {
+                    AccumulateF32TileNx16Avx2<3>(
+                            lhs + row * lhs_m_stride + kb,
+                            buf_b, kc_len, output_m_stride,
+                            output + row * output_m_stride + nb,
+                            lhs_m_stride, kGemmAvx2NR, accumulate);
+                    row += 3;
                 } else if (remaining >= 2) {
                     AccumulateF32TileNx16Avx2<2>(
                             lhs + row * lhs_m_stride + kb,

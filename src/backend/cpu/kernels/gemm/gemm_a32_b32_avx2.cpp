@@ -253,58 +253,55 @@ void RunNContiguousDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride;
-    const int64_t rhs_k_stride = args.b_k_stride;
-    const int64_t output_m_stride = args.c_m_stride;
     // Limit the number of strided rhs rows touched before advancing N.
     for (int64_t kb = 0; kb < args.k;) {
         const int64_t kc_len = std::min(kGemmAvx2NContiguousKC, args.k - kb);
         const bool accumulate = kb != 0;
         for (int64_t col = 0; col < n_full; col += kGemmAvx2NR) {
-            const float* rhs_block = rhs + kb * rhs_k_stride + col;
+            const float* rhs_block = rhs + kb * args.b_k_stride + col;
             for (int64_t row = 0; row < args.m;) {
                 if (const int64_t remaining = args.m - row; remaining >= kGemmAvx2MR6) {
                     AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 2>(
-                            lhs + row * lhs_m_stride + kb,
+                            lhs + row * args.a_m_stride + kb,
                             rhs_block,
                             kc_len,
-                            output_m_stride,
-                            output + row * output_m_stride + col,
-                            lhs_m_stride,
-                            rhs_k_stride,
+                            args.c_m_stride,
+                            output + row * args.c_m_stride + col,
+                            args.a_m_stride,
+                            args.b_k_stride,
                             accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
                     AccumulateF32TileNx16Avx2<4, 2>(
-                            lhs + row * lhs_m_stride + kb,
+                            lhs + row * args.a_m_stride + kb,
                             rhs_block,
                             kc_len,
-                            output_m_stride,
-                            output + row * output_m_stride + col,
-                            lhs_m_stride,
-                            rhs_k_stride,
+                            args.c_m_stride,
+                            output + row * args.c_m_stride + col,
+                            args.a_m_stride,
+                            args.b_k_stride,
                             accumulate);
                     row += 4;
                 } else if (remaining >= 2) {
                     AccumulateF32TileNx16Avx2<2>(
-                            lhs + row * lhs_m_stride + kb,
+                            lhs + row * args.a_m_stride + kb,
                             rhs_block,
                             kc_len,
-                            output_m_stride,
-                            output + row * output_m_stride + col,
-                            lhs_m_stride,
-                            rhs_k_stride,
+                            args.c_m_stride,
+                            output + row * args.c_m_stride + col,
+                            args.a_m_stride,
+                            args.b_k_stride,
                             accumulate);
                     row += 2;
                 } else {
                     AccumulateF32TileNx16Avx2<1>(
-                            lhs + row * lhs_m_stride + kb,
+                            lhs + row * args.a_m_stride + kb,
                             rhs_block,
                             kc_len,
-                            output_m_stride,
-                            output + row * output_m_stride + col,
-                            lhs_m_stride,
-                            rhs_k_stride,
+                            args.c_m_stride,
+                            output + row * args.c_m_stride + col,
+                            args.a_m_stride,
+                            args.b_k_stride,
                             accumulate);
                     row += 1;
                 }

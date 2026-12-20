@@ -570,11 +570,27 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     const float* const r0 = buf_a;
-    const float* const r1 = r0 + lhs_m_stride;
-    const float* const r2 = r1 + lhs_m_stride;
-    const float* const r3 = r2 + lhs_m_stride;
-    const float* const r4 = r3 + lhs_m_stride;
-    const float* const r5 = r4 + lhs_m_stride;
+    const float* r1 = nullptr;
+    const float* r2 = nullptr;
+    const float* r3 = nullptr;
+    const float* r4 = nullptr;
+    const float* r5 = nullptr;
+    if constexpr (Rows >= 2) {
+        r1 = r0 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 3) {
+        r2 = r1 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 4) {
+        r3 = r2 + lhs_m_stride;
+    }
+
+    if constexpr (Rows >= 6) {
+        r4 = r3 + lhs_m_stride;
+        r5 = r4 + lhs_m_stride;
+    }
 
     __m256 s00 = _mm256_setzero_ps();
     __m256 s01 = _mm256_setzero_ps();

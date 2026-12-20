@@ -564,7 +564,7 @@ TEST(CPUKernelLinear, ReferenceExecutesPositiveColumnStrides) {
     ExpectLinearRowsNear(input.data(), weight.data(), output.data(), 2, 3, 2, 7, 2, 8, 2, 8, 3);
 }
 
-TEST(CPUKernelLinear, BindsNContiguousWeightsForAvailableIsa) {
+TEST(CPUKernelLinear, BindsNContigWeightsForAvailableIsa) {
     constexpr int64_t k = 128;
     constexpr int64_t n = 65;
     constexpr int64_t pitch = n + 3;
@@ -599,7 +599,7 @@ TEST(CPUKernelLinear, BindsNContiguousWeightsForAvailableIsa) {
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
             if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(
                         CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}))) {
-                expected_driver = &RunLinearF32Avx2RhsNContiguous;
+                expected_driver = &RunLinearF32Avx2RhsNContig;
             }
 #endif
             EXPECT_EQ(bound.driver, expected_driver);

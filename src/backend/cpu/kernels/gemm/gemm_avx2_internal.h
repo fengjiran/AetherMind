@@ -20,8 +20,8 @@
 
 namespace aethermind::cpu::detail {
 
-inline constexpr int64_t kGemmAvx2KContiguousKC = 512;
-inline constexpr int64_t kGemmAvx2NContiguousKC = 128;
+inline constexpr int64_t kGemmAvx2PanelKC = 512;
+inline constexpr int64_t kGemmAvx2NContigKC = 128;
 inline constexpr int64_t kGemmAvx2NR = 16;
 inline constexpr int64_t kGemmAvx2MR6 = 6;
 inline constexpr int64_t kGemmAvx2MB = 48;
@@ -693,15 +693,15 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
 // unaligned 8-wide vector loads/stores. Each row keeps independent even/odd K
 // accumulator chains and merges them before the store.
 template<int Rows, int KUnroll = 4, bool Masked = true>
-void AccumulateF32NContiguousTileNx8Avx2(const float* lhs,
-                                         const float* rhs,
-                                         float* output,
-                                         int64_t lhs_m_stride,
-                                         int64_t rhs_k_stride,
-                                         int64_t output_m_stride,
-                                         int64_t kc_len,
-                                         __m256i mask,
-                                         bool accumulate) noexcept {
+void AccumulateF32NContigTileNx8Avx2(const float* lhs,
+                                     const float* rhs,
+                                     float* output,
+                                     int64_t lhs_m_stride,
+                                     int64_t rhs_k_stride,
+                                     int64_t output_m_stride,
+                                     int64_t kc_len,
+                                     __m256i mask,
+                                     bool accumulate) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 2 || KUnroll == 4);
     if constexpr (!Masked) {

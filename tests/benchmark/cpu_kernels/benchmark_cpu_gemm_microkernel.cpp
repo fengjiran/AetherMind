@@ -18,9 +18,9 @@ using GemmRunner = void (*)(const cpu::detail::GemmArgs&) noexcept;
 
 enum class RhsLayout {
     /// Logical B[K,N] is stored row-major; N is contiguous.
-    kNContiguous,
+    kNContig,
     /// Logical B[K,N] is backed by row-major weight W[N,K]; K is contiguous.
-    kKContiguous
+    kKContig
 };
 
 float DeterministicValue(size_t index) {
@@ -38,9 +38,9 @@ void FillDeterministic(std::vector<float>& values) {
 
 const char* LayoutName(RhsLayout layout) noexcept {
     switch (layout) {
-        case RhsLayout::kNContiguous:
+        case RhsLayout::kNContig:
             return "n-contiguous";
-        case RhsLayout::kKContiguous:
+        case RhsLayout::kKContig:
             return "k-contiguous";
     }
     return "unknown";
@@ -110,7 +110,7 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
     const int64_t k = state.range(1);
     const int64_t n = state.range(2);
     const auto lhs_elements = static_cast<size_t>(m * k);
-    const auto rhs_elements = static_cast<size_t>(rhs_layout == RhsLayout::kNContiguous
+    const auto rhs_elements = static_cast<size_t>(rhs_layout == RhsLayout::kNContig
                                                           ? k * (n + rhs_padding)
                                                           : n * (k + rhs_padding));
     const auto output_elements = static_cast<size_t>(m * n);
@@ -130,8 +130,8 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
             .k = k,
             .a_m_stride = k,
             .a_k_stride = 1,
-            .b_k_stride = rhs_layout == RhsLayout::kNContiguous ? n + rhs_padding : 1,
-            .b_n_stride = rhs_layout == RhsLayout::kNContiguous ? 1 : k + rhs_padding,
+            .b_k_stride = rhs_layout == RhsLayout::kNContig ? n + rhs_padding : 1,
+            .b_n_stride = rhs_layout == RhsLayout::kNContig ? 1 : k + rhs_padding,
             .c_m_stride = n,
             .c_n_stride = 1,
     };
@@ -153,38 +153,38 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
     state.counters["rhs padding floats"] = static_cast<double>(rhs_padding);
 }
 
-void BM_GemmF32ReferenceNContiguous(benchmark::State& state) {
-    BenchmarkGemmF32(state, RhsLayout::kNContiguous,
+void BM_GemmF32ReferenceNContig(benchmark::State& state) {
+    BenchmarkGemmF32(state, RhsLayout::kNContig,
                      &cpu::detail::RunGemmA32B32Reference,
                      1.0e-5F);
 }
 
-void BM_GemmF32ReferenceKContiguous(benchmark::State& state) {
-    BenchmarkGemmF32(state, RhsLayout::kKContiguous,
+void BM_GemmF32ReferenceKContig(benchmark::State& state) {
+    BenchmarkGemmF32(state, RhsLayout::kKContig,
                      &cpu::detail::RunGemmA32B32Reference,
                      1.0e-5F);
 }
 
-void BM_GemmF32ScalarOptimizedNContiguous(benchmark::State& state) {
-    BenchmarkGemmF32(state, RhsLayout::kNContiguous,
+void BM_GemmF32ScalarOptimizedNContig(benchmark::State& state) {
+    BenchmarkGemmF32(state, RhsLayout::kNContig,
                      &cpu::detail::RunGemmA32B32Scalar,
                      1.0e-4F);
 }
 
-void BM_GemmF32ScalarOptimizedKContiguous(benchmark::State& state) {
-    BenchmarkGemmF32(state, RhsLayout::kKContiguous,
+void BM_GemmF32ScalarOptimizedKContig(benchmark::State& state) {
+    BenchmarkGemmF32(state, RhsLayout::kKContig,
                      &cpu::detail::RunGemmA32B32Scalar,
                      1.0e-4F);
 }
 
-void BM_GemmF32ScalarOptimizedNContiguousPadded(benchmark::State& state) {
-    BenchmarkGemmF32(state, RhsLayout::kNContiguous,
+void BM_GemmF32ScalarOptimizedNContigPadded(benchmark::State& state) {
+    BenchmarkGemmF32(state, RhsLayout::kNContig,
                      &cpu::detail::RunGemmA32B32Scalar,
                      1.0e-4F, 13);
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-void BM_GemmF32Avx2FmaKContiguous(benchmark::State& state) {
+void BM_GemmF32Avx2FmaKContig(benchmark::State& state) {
     const auto capabilities = cpu::DetectCpuCapabilities();
     if (!capabilities.ok() ||
         !capabilities->effective_features.Contains(CpuFeature::kAvx2) ||
@@ -192,13 +192,13 @@ void BM_GemmF32Avx2FmaKContiguous(benchmark::State& state) {
         state.SkipWithError("AVX2+FMA GEMM benchmark requires effective AVX2 and FMA");
         return;
     }
-    BenchmarkGemmF32(state, RhsLayout::kKContiguous,
-                     &cpu::detail::RunGemmA32B32RhsKContiguousAvx2,
+    BenchmarkGemmF32(state, RhsLayout::kKContig,
+                     &cpu::detail::RunGemmA32B32RhsKContigAvx2,
                      2.0e-4F);
 }
 
 // Uses the production entry on the same prefill shape table.
-void BM_GemmF32Avx2FmaKContiguousPeak(benchmark::State& state) {
+void BM_GemmF32Avx2FmaKContigPeak(benchmark::State& state) {
     const auto capabilities = cpu::DetectCpuCapabilities();
     if (!capabilities.ok() ||
         !capabilities->effective_features.Contains(CpuFeature::kAvx2) ||
@@ -206,8 +206,8 @@ void BM_GemmF32Avx2FmaKContiguousPeak(benchmark::State& state) {
         state.SkipWithError("AVX2+FMA GEMM benchmark requires effective AVX2 and FMA");
         return;
     }
-    BenchmarkGemmF32(state, RhsLayout::kKContiguous,
-                     &cpu::detail::RunGemmA32B32RhsKContiguousAvx2,
+    BenchmarkGemmF32(state, RhsLayout::kKContig,
+                     &cpu::detail::RunGemmA32B32RhsKContigAvx2,
                      2.0e-4F);
 }
 
@@ -347,28 +347,28 @@ benchmark::Benchmark* RegisterTile6Shapes(benchmark::Benchmark* benchmark) {
 }
 #endif
 
-const auto* const kGemmF32ReferenceNContiguous = RegisterRefGemmShapes(
-        benchmark::RegisterBenchmark("BM_GemmF32ReferenceNContiguous",
-                                     &BM_GemmF32ReferenceNContiguous));
-const auto* const kGemmF32ReferenceKContiguous = RegisterRefGemmShapes(
-        benchmark::RegisterBenchmark("BM_GemmF32ReferenceKContiguous",
-                                     &BM_GemmF32ReferenceKContiguous));
-const auto* const kGemmF32ScalarOptimizedNContiguous = RegisterScalarGemmShapes(
-        benchmark::RegisterBenchmark("BM_GemmF32ScalarOptimizedNContiguous",
-                                     &BM_GemmF32ScalarOptimizedNContiguous));
-const auto* const kGemmF32ScalarOptimizedKContiguous = RegisterScalarGemmShapes(
-        benchmark::RegisterBenchmark("BM_GemmF32ScalarOptimizedKContiguous",
-                                     &BM_GemmF32ScalarOptimizedKContiguous));
-const auto* const kGemmF32ScalarOptimizedNContiguousPadded = RegisterScalarGemmShapes(
-        benchmark::RegisterBenchmark("BM_GemmF32ScalarOptimizedNContiguousPadded",
-                                     &BM_GemmF32ScalarOptimizedNContiguousPadded));
+const auto* const kGemmF32ReferenceNContig = RegisterRefGemmShapes(
+        benchmark::RegisterBenchmark("BM_GemmF32ReferenceNContig",
+                                     &BM_GemmF32ReferenceNContig));
+const auto* const kGemmF32ReferenceKContig = RegisterRefGemmShapes(
+        benchmark::RegisterBenchmark("BM_GemmF32ReferenceKContig",
+                                     &BM_GemmF32ReferenceKContig));
+const auto* const kGemmF32ScalarOptimizedNContig = RegisterScalarGemmShapes(
+        benchmark::RegisterBenchmark("BM_GemmF32ScalarOptimizedNContig",
+                                     &BM_GemmF32ScalarOptimizedNContig));
+const auto* const kGemmF32ScalarOptimizedKContig = RegisterScalarGemmShapes(
+        benchmark::RegisterBenchmark("BM_GemmF32ScalarOptimizedKContig",
+                                     &BM_GemmF32ScalarOptimizedKContig));
+const auto* const kGemmF32ScalarOptimizedNContigPadded = RegisterScalarGemmShapes(
+        benchmark::RegisterBenchmark("BM_GemmF32ScalarOptimizedNContigPadded",
+                                     &BM_GemmF32ScalarOptimizedNContigPadded));
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-const auto* const kGemmF32Avx2FmaKContiguous = RegisterAvx2GemmShapes(
-        benchmark::RegisterBenchmark("BM_GemmF32Avx2FmaKContiguous",
-                                     &BM_GemmF32Avx2FmaKContiguous));
-const auto* const kGemmF32Avx2FmaKContiguousPeak = RegisterTile6Shapes(
-        benchmark::RegisterBenchmark("BM_GemmF32Avx2FmaKContiguousPeak",
-                                     &BM_GemmF32Avx2FmaKContiguousPeak));
+const auto* const kGemmF32Avx2FmaKContig = RegisterAvx2GemmShapes(
+        benchmark::RegisterBenchmark("BM_GemmF32Avx2FmaKContig",
+                                     &BM_GemmF32Avx2FmaKContig));
+const auto* const kGemmF32Avx2FmaKContigPeak = RegisterTile6Shapes(
+        benchmark::RegisterBenchmark("BM_GemmF32Avx2FmaKContigPeak",
+                                     &BM_GemmF32Avx2FmaKContigPeak));
 #endif
 
 } // namespace

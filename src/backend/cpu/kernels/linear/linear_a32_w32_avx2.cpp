@@ -2,13 +2,13 @@
 
 namespace aethermind::cpu::detail {
 
-Status RunLinearF32Avx2RhsKContiguous(const LinearA32W32KernelArgs& args) noexcept {
-    RunGemmA32B32RhsKContiguousAvx2(MakeLinearGemmArgs(args));
+Status RunLinearF32Avx2RhsKContig(const LinearA32W32KernelArgs& args) noexcept {
+    RunGemmA32B32RhsKContigAvx2(MakeLinearGemmArgs(args));
     return Status::Ok();
 }
 
-Status RunLinearF32Avx2RhsNContiguous(const LinearA32W32KernelArgs& args) noexcept {
-    RunGemmA32B32RhsNContiguousAvx2(MakeLinearGemmArgs(args));
+Status RunLinearF32Avx2RhsNContig(const LinearA32W32KernelArgs& args) noexcept {
+    RunGemmA32B32RhsNContigAvx2(MakeLinearGemmArgs(args));
     return Status::Ok();
 }
 

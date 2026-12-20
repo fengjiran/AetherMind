@@ -19,8 +19,8 @@ using namespace aethermind;
 using namespace aethermind::test;
 
 enum class RhsLayout {
-    kNContiguous,
-    kKContiguous,
+    kNContig,
+    kKContig,
 };
 
 struct ScalarFastPathCase {
@@ -31,7 +31,7 @@ struct ScalarFastPathCase {
 };
 
 std::string ScalarFastPathCaseName(const testing::TestParamInfo<ScalarFastPathCase>& info) {
-    return std::string{info.param.layout == RhsLayout::kNContiguous ? "NContiguous" : "KContiguous"} +
+    return std::string{info.param.layout == RhsLayout::kNContig ? "NContig" : "KContig"} +
            "M" + std::to_string(info.param.m) + "K" + std::to_string(info.param.k) + "N" +
            std::to_string(info.param.n);
 }
@@ -42,12 +42,12 @@ TEST_P(CPUKernelGemmScalarFastPathTest, MatchesDoubleReferenceWithinF32ErrorBudg
     const ScalarFastPathCase test_case = GetParam();
     const int64_t lhs_m_stride = test_case.k + 3;
     const int64_t rhs_k_stride =
-            test_case.layout == RhsLayout::kNContiguous ? test_case.n + 5 : 1;
+            test_case.layout == RhsLayout::kNContig ? test_case.n + 5 : 1;
     const int64_t rhs_n_stride =
-            test_case.layout == RhsLayout::kNContiguous ? 1 : test_case.k + 5;
+            test_case.layout == RhsLayout::kNContig ? 1 : test_case.k + 5;
     const int64_t output_m_stride = test_case.n + 4;
     std::vector<float> lhs(static_cast<size_t>(test_case.m * lhs_m_stride));
-    std::vector<float> rhs(static_cast<size_t>(test_case.layout == RhsLayout::kNContiguous
+    std::vector<float> rhs(static_cast<size_t>(test_case.layout == RhsLayout::kNContig
                                                        ? test_case.k * rhs_k_stride
                                                        : test_case.n * rhs_n_stride));
     std::vector<float> candidate_output(static_cast<size_t>(test_case.m * output_m_stride), 31.0F);
@@ -84,67 +84,67 @@ INSTANTIATE_TEST_SUITE_P(
         FastPathBoundaries,
         CPUKernelGemmScalarFastPathTest,
         testing::Values(
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 1, 1},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 31, 5},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 32, 31},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 33, 33},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 2, 31, 2},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 3, 32, 3},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 4, 33, 4},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 5, 257, 129},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 6, 129, 65},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 7, 127, 5},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 8, 128, 31},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 10, 33, 5},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 11, 33, 5},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 16, 129, 32},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 17, 33, 33},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 17, 4096, 5},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 129, 63},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 257, 64},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 1, 4097, 65},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 2, 129, 127},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 3, 257, 128},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 4, 513, 129},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 7, 127, 65},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 8, 128, 64},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 9, 129, 65},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 10, 257, 127},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 11, 255, 128},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 16, 257, 129},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 17, 129, 65},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 2, 32, 33},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 3, 128, 59},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 3, 129, 59},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 3, 128, 60},
-                ScalarFastPathCase{RhsLayout::kNContiguous, 9, 128, 59},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 1, 1, 1},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 1, 31, 5},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 1, 32, 31},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 1, 33, 33},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 2, 31, 2},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 2, 32, 32},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 3, 31, 33},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 3, 32, 3},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 3, 32, 32},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 3, 33, 33},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 4, 31, 33},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 4, 33, 4},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 5, 32, 32},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 7, 127, 5},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 8, 128, 31},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 8, 129, 130},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 9, 31, 32},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 9, 32, 32},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 9, 257, 95},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 10, 33, 5},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 11, 33, 5},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 16, 129, 32},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 17, 33, 33},
-                ScalarFastPathCase{RhsLayout::kKContiguous, 17, 4096, 5}),
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 1, 1},
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 31, 5},
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 32, 31},
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 33, 33},
+                ScalarFastPathCase{RhsLayout::kNContig, 2, 31, 2},
+                ScalarFastPathCase{RhsLayout::kNContig, 3, 32, 3},
+                ScalarFastPathCase{RhsLayout::kNContig, 4, 33, 4},
+                ScalarFastPathCase{RhsLayout::kNContig, 5, 257, 129},
+                ScalarFastPathCase{RhsLayout::kNContig, 6, 129, 65},
+                ScalarFastPathCase{RhsLayout::kNContig, 7, 127, 5},
+                ScalarFastPathCase{RhsLayout::kNContig, 8, 128, 31},
+                ScalarFastPathCase{RhsLayout::kNContig, 10, 33, 5},
+                ScalarFastPathCase{RhsLayout::kNContig, 11, 33, 5},
+                ScalarFastPathCase{RhsLayout::kNContig, 16, 129, 32},
+                ScalarFastPathCase{RhsLayout::kNContig, 17, 33, 33},
+                ScalarFastPathCase{RhsLayout::kNContig, 17, 4096, 5},
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 129, 63},
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 257, 64},
+                ScalarFastPathCase{RhsLayout::kNContig, 1, 4097, 65},
+                ScalarFastPathCase{RhsLayout::kNContig, 2, 129, 127},
+                ScalarFastPathCase{RhsLayout::kNContig, 3, 257, 128},
+                ScalarFastPathCase{RhsLayout::kNContig, 4, 513, 129},
+                ScalarFastPathCase{RhsLayout::kNContig, 7, 127, 65},
+                ScalarFastPathCase{RhsLayout::kNContig, 8, 128, 64},
+                ScalarFastPathCase{RhsLayout::kNContig, 9, 129, 65},
+                ScalarFastPathCase{RhsLayout::kNContig, 10, 257, 127},
+                ScalarFastPathCase{RhsLayout::kNContig, 11, 255, 128},
+                ScalarFastPathCase{RhsLayout::kNContig, 16, 257, 129},
+                ScalarFastPathCase{RhsLayout::kNContig, 17, 129, 65},
+                ScalarFastPathCase{RhsLayout::kNContig, 2, 32, 33},
+                ScalarFastPathCase{RhsLayout::kNContig, 3, 128, 59},
+                ScalarFastPathCase{RhsLayout::kNContig, 3, 129, 59},
+                ScalarFastPathCase{RhsLayout::kNContig, 3, 128, 60},
+                ScalarFastPathCase{RhsLayout::kNContig, 9, 128, 59},
+                ScalarFastPathCase{RhsLayout::kKContig, 1, 1, 1},
+                ScalarFastPathCase{RhsLayout::kKContig, 1, 31, 5},
+                ScalarFastPathCase{RhsLayout::kKContig, 1, 32, 31},
+                ScalarFastPathCase{RhsLayout::kKContig, 1, 33, 33},
+                ScalarFastPathCase{RhsLayout::kKContig, 2, 31, 2},
+                ScalarFastPathCase{RhsLayout::kKContig, 2, 32, 32},
+                ScalarFastPathCase{RhsLayout::kKContig, 3, 31, 33},
+                ScalarFastPathCase{RhsLayout::kKContig, 3, 32, 3},
+                ScalarFastPathCase{RhsLayout::kKContig, 3, 32, 32},
+                ScalarFastPathCase{RhsLayout::kKContig, 3, 33, 33},
+                ScalarFastPathCase{RhsLayout::kKContig, 4, 31, 33},
+                ScalarFastPathCase{RhsLayout::kKContig, 4, 33, 4},
+                ScalarFastPathCase{RhsLayout::kKContig, 5, 32, 32},
+                ScalarFastPathCase{RhsLayout::kKContig, 7, 127, 5},
+                ScalarFastPathCase{RhsLayout::kKContig, 8, 128, 31},
+                ScalarFastPathCase{RhsLayout::kKContig, 8, 129, 130},
+                ScalarFastPathCase{RhsLayout::kKContig, 9, 31, 32},
+                ScalarFastPathCase{RhsLayout::kKContig, 9, 32, 32},
+                ScalarFastPathCase{RhsLayout::kKContig, 9, 257, 95},
+                ScalarFastPathCase{RhsLayout::kKContig, 10, 33, 5},
+                ScalarFastPathCase{RhsLayout::kKContig, 11, 33, 5},
+                ScalarFastPathCase{RhsLayout::kKContig, 16, 129, 32},
+                ScalarFastPathCase{RhsLayout::kKContig, 17, 33, 33},
+                ScalarFastPathCase{RhsLayout::kKContig, 17, 4096, 5}),
         ScalarFastPathCaseName);
 
-TEST(CPUKernelGemmScalar, KContiguousMultiRowPaddedAndUnalignedMatchesReference) {
+TEST(CPUKernelGemmScalar, KContigMultiRowPaddedAndUnalignedMatchesReference) {
     constexpr int64_t m = 3;
     constexpr int64_t k = 5;
     constexpr int64_t n = 5;
@@ -185,7 +185,7 @@ TEST(CPUKernelGemmScalar, KContiguousMultiRowPaddedAndUnalignedMatchesReference)
     EXPECT_EQ(reference_storage.front(), -23.0F);
 }
 
-TEST(CPUKernelGemmScalar, NContiguousMultiRowPaddedAndUnalignedMatchesReference) {
+TEST(CPUKernelGemmScalar, NContigMultiRowPaddedAndUnalignedMatchesReference) {
     constexpr int64_t m = 3;
     constexpr int64_t k = 5;
     constexpr int64_t n = 5;
@@ -222,7 +222,7 @@ TEST(CPUKernelGemmScalar, NContiguousMultiRowPaddedAndUnalignedMatchesReference)
     ExpectGemmNearReference(candidate_args, reference_args, &cpu::detail::RunGemmA32B32Scalar, 1.0e-4F, 1.0e-4F);
 }
 
-TEST(CPUKernelGemmScalar, NContiguousBlocksOverwriteNanOutputAndPreserveUnalignedGuards) {
+TEST(CPUKernelGemmScalar, NContigBlocksOverwriteNanOutputAndPreserveUnalignedGuards) {
     constexpr int64_t m = 11;
     constexpr int64_t k = 513;
     constexpr int64_t n = 129;
@@ -283,7 +283,7 @@ TEST(CPUKernelGemmScalar, NContiguousBlocksOverwriteNanOutputAndPreserveUnaligne
     EXPECT_EQ(output, first_output);
 }
 
-TEST(CPUKernelGemmScalar, NContiguousPreservesAscendingKAccumulation) {
+TEST(CPUKernelGemmScalar, NContigPreservesAscendingKAccumulation) {
     constexpr int64_t k = 257;
     constexpr int64_t n = 257;
     std::vector<float> rhs(static_cast<size_t>(k * n), 0.0F);
@@ -322,7 +322,7 @@ class CPUKernelGemmScalarPrefillTest : public testing::TestWithParam<int64_t> {}
 
 // Covers both the small-M range (M=3) and the generic-M range (M=9) that now
 // share the transposed-panel driver.
-TEST_P(CPUKernelGemmScalarPrefillTest, KContiguousCarriesSumsAcrossPanels) {
+TEST_P(CPUKernelGemmScalarPrefillTest, KContigCarriesSumsAcrossPanels) {
     const int64_t m = GetParam();
     constexpr int64_t n = 65;
     constexpr int64_t k = 257;
@@ -361,7 +361,7 @@ TEST_P(CPUKernelGemmScalarPrefillTest, KContiguousCarriesSumsAcrossPanels) {
 INSTANTIATE_TEST_SUITE_P(PrefillRowRanges, CPUKernelGemmScalarPrefillTest,
                          testing::Values(3, 9));
 
-TEST(CPUKernelGemmScalar, NContiguousBlockedSteadyStateDoesNotAllocate) {
+TEST(CPUKernelGemmScalar, NContigBlockedSteadyStateDoesNotAllocate) {
     if (!test::MallocInterposerAvailable()) {
         GTEST_SKIP() << "malloc interposition is unavailable in this build";
     }

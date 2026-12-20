@@ -70,7 +70,7 @@ TEST_P(CPUKernelGemmAvx2FastPathTest, MatchesDoubleReferenceForKAndNTails) {
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsKContiguousAvx2);
+                            &cpu::detail::RunGemmA32B32RhsKContigAvx2);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -128,14 +128,14 @@ TEST(CPUKernelGemmAvx2, SupportsPaddedUnalignedInputsAndOutputGuards) {
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_storage.data() + 1);
     ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsKContiguousAvx2);
+                            &cpu::detail::RunGemmA32B32RhsKContigAvx2);
     EXPECT_EQ(candidate_storage.front(), 31.0F);
     EXPECT_EQ(candidate_storage.back(), 31.0F);
     EXPECT_EQ(reference_storage.front(), -37.0F);
     EXPECT_EQ(reference_storage.back(), -37.0F);
 }
 
-TEST(CPUKernelGemmAvx2, NContiguousPaddedRowsAndTailsMatchReference) {
+TEST(CPUKernelGemmAvx2, NContigPaddedRowsAndTailsMatchReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -174,7 +174,7 @@ TEST(CPUKernelGemmAvx2, NContiguousPaddedRowsAndTailsMatchReference) {
         auto reference_args = candidate_args;
         reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
         ExpectGemmNearReference(candidate_args, reference_args,
-                                &cpu::detail::RunGemmA32B32RhsNContiguousAvx2);
+                                &cpu::detail::RunGemmA32B32RhsNContigAvx2);
         for (int64_t row = 0; row < m; ++row) {
             for (int64_t col = n; col < output_m_stride; ++col) {
                 EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + col)], 13.0F);
@@ -183,7 +183,7 @@ TEST(CPUKernelGemmAvx2, NContiguousPaddedRowsAndTailsMatchReference) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, NContiguousSmallMAndMaskedRemaindersMatchReference) {
+TEST(CPUKernelGemmAvx2, NContigSmallMAndMaskedRemaindersMatchReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -228,7 +228,7 @@ TEST(CPUKernelGemmAvx2, NContiguousSmallMAndMaskedRemaindersMatchReference) {
             auto reference_args = candidate_args;
             reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
             ExpectGemmNearReference(candidate_args, reference_args,
-                                    &cpu::detail::RunGemmA32B32RhsNContiguousAvx2);
+                                    &cpu::detail::RunGemmA32B32RhsNContigAvx2);
             for (int64_t row = 0; row < m; ++row) {
                 for (int64_t col = n; col < output_m_stride; ++col) {
                     EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + col)],
@@ -239,7 +239,7 @@ TEST(CPUKernelGemmAvx2, NContiguousSmallMAndMaskedRemaindersMatchReference) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, NContiguousSmallMHandlesSmallKAndShortKRuns) {
+TEST(CPUKernelGemmAvx2, NContigSmallMHandlesSmallKAndShortKRuns) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -275,11 +275,11 @@ TEST(CPUKernelGemmAvx2, NContiguousSmallMHandlesSmallKAndShortKRuns) {
         auto reference_args = candidate_args;
         reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
         ExpectGemmNearReference(candidate_args, reference_args,
-                                &cpu::detail::RunGemmA32B32RhsNContiguousAvx2);
+                                &cpu::detail::RunGemmA32B32RhsNContigAvx2);
     }
 }
 
-TEST(CPUKernelGemmAvx2, RoutesSmallMNContiguousThroughSelector) {
+TEST(CPUKernelGemmAvx2, RoutesSmallMNContigThroughSelector) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -312,14 +312,14 @@ TEST(CPUKernelGemmAvx2, RoutesSmallMNContiguousThroughSelector) {
                 .c_n_stride = 1,
         };
         ASSERT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(candidate_args),
-                  cpu::detail::F32RhsContiguity::kNContiguous);
+                  cpu::detail::F32RhsContiguity::kNContig);
         auto reference_args = candidate_args;
         reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
         ExpectGemmNearReference(candidate_args, reference_args, &RunGemmViaSelector);
     }
 }
 
-TEST(CPUKernelGemmAvx2, NContiguousGateMinimumMatchesReference) {
+TEST(CPUKernelGemmAvx2, NContigGateMinimumMatchesReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -353,7 +353,7 @@ TEST(CPUKernelGemmAvx2, NContiguousGateMinimumMatchesReference) {
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsNContiguousAvx2);
+                            &cpu::detail::RunGemmA32B32RhsNContigAvx2);
 }
 
 struct SmallMShape {
@@ -404,7 +404,7 @@ TEST_P(CPUKernelGemmAvx2SmallMTest, MatchesDoubleReference) {
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsKContiguousAvx2);
+                            &cpu::detail::RunGemmA32B32RhsKContigAvx2);
 
     // Output guards stay untouched in the padding past each logical row end.
     for (int64_t row = 0; row < test_case.m; ++row) {
@@ -469,7 +469,7 @@ TEST_P(CPUKernelGemmAvx2BlockedTest, MatchesDoubleReference) {
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsKContiguousAvx2);
+                            &cpu::detail::RunGemmA32B32RhsKContigAvx2);
 
     for (int64_t row = 0; row < test_case.m; ++row) {
         EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + test_case.n)], 11.0F);
@@ -521,7 +521,7 @@ TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
     for (int64_t i = 0; i < n * k; ++i) {
         rhs[i] = static_cast<float>(i % 53 - 26) / 37.0F;
     }
-    cpu::detail::RunGemmA32B32RhsKContiguousAvx2(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32RhsKContigAvx2(cpu::detail::GemmArgs{
             .a = reinterpret_cast<const std::byte*>(lhs.data()),
             .b = reinterpret_cast<const std::byte*>(rhs.data()),
             .c = reinterpret_cast<std::byte*>(output.data()),
@@ -551,7 +551,7 @@ TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, KContiguousEntryHandlesGenericMAndPaddedRows) {
+TEST(CPUKernelGemmAvx2, KContigEntryHandlesGenericMAndPaddedRows) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -583,10 +583,10 @@ TEST(CPUKernelGemmAvx2, KContiguousEntryHandlesGenericMAndPaddedRows) {
     auto reference_args = candidate_args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     ExpectGemmNearReference(candidate_args, reference_args,
-                            &cpu::detail::RunGemmA32B32RhsKContiguousAvx2);
+                            &cpu::detail::RunGemmA32B32RhsKContigAvx2);
 }
 
-TEST(CPUKernelGemmAvx2, KContiguousEntryOverwritesOutput) {
+TEST(CPUKernelGemmAvx2, KContigEntryOverwritesOutput) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -601,7 +601,7 @@ TEST(CPUKernelGemmAvx2, KContiguousEntryOverwritesOutput) {
             4.0F,
     };
     std::array<float, 2> output = {101.0F, -101.0F};
-    cpu::detail::RunGemmA32B32RhsKContiguousAvx2(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32RhsKContigAvx2(cpu::detail::GemmArgs{
             .a = reinterpret_cast<const std::byte*>(lhs.data()),
             .b = reinterpret_cast<const std::byte*>(rhs.data()),
             .c = reinterpret_cast<std::byte*>(output.data()),
@@ -630,12 +630,12 @@ void ExpectLayoutEntryMatchesReference(const cpu::detail::GemmArgs& args) {
     auto reference_args = args;
     reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
     const GemmRunner runner = args.b_k_stride == 1
-                                      ? &cpu::detail::RunGemmA32B32RhsKContiguousAvx2
-                                      : &cpu::detail::RunGemmA32B32RhsNContiguousAvx2;
+                                      ? &cpu::detail::RunGemmA32B32RhsKContigAvx2
+                                      : &cpu::detail::RunGemmA32B32RhsNContigAvx2;
     ExpectGemmNearReference(candidate_args, reference_args, runner);
 }
 
-TEST(CPUKernelGemmAvx2, KContiguousRemainderTilesMatchReference) {
+TEST(CPUKernelGemmAvx2, KContigRemainderTilesMatchReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -668,7 +668,7 @@ TEST(CPUKernelGemmAvx2, KContiguousRemainderTilesMatchReference) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, KContiguousEntryMatchesReference) {
+TEST(CPUKernelGemmAvx2, KContigEntryMatchesReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -699,7 +699,7 @@ TEST(CPUKernelGemmAvx2, KContiguousEntryMatchesReference) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, NContiguousEntryMatchesReference) {
+TEST(CPUKernelGemmAvx2, NContigEntryMatchesReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -811,7 +811,7 @@ TEST(CPUKernelGemmAvx2Blocked, CancelsAcrossKPanelsInAscendingOrder) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, RoutesSmallMAndNContiguousShapesThroughSelector) {
+TEST(CPUKernelGemmAvx2, RoutesSmallMAndNContigShapesThroughSelector) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -1462,130 +1462,130 @@ TEST(CPUKernelGemmPolicy, RejectsZeroDimensionsAndNonUnitStrides) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kUnsupported);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsUnpackedFullNForNarrowColumns) {
-    using cpu::detail::F32KContiguousStrategy;
+TEST(CPUKernelGemmPolicy, SelectsFullNForNarrowColumns) {
+    using cpu::detail::F32KContigStrategy;
     using cpu::detail::F32RhsContiguity;
     const cpu::detail::GemmArgs args = MakePlanArgs(9, 15, 128, 1, 1);
-    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kKContiguous);
-    const cpu::detail::F32KContiguousPlan plan = cpu::detail::PlanF32KContiguousAvx2(args);
-    EXPECT_EQ(plan.strategy, F32KContiguousStrategy::kUnpackedFullN);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kKContig);
+    const cpu::detail::F32KContigPlan plan = cpu::detail::PlanF32KContigAvx2(args);
+    EXPECT_EQ(plan.strategy, F32KContigStrategy::kFullN);
     EXPECT_EQ(plan.n_full, 15);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsUnpackedNBlockedForSmallM) {
-    using cpu::detail::F32KContiguousStrategy;
-    const cpu::detail::F32KContiguousPlan boundary =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(3, 17, 128, 1, 1));
-    EXPECT_EQ(boundary.strategy, F32KContiguousStrategy::kUnpackedNBlock16);
-    const cpu::detail::F32KContiguousPlan upper =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(9, 17, 128, 1, 1));
-    EXPECT_EQ(upper.strategy, F32KContiguousStrategy::kUnpackedNBlock16);
+TEST(CPUKernelGemmPolicy, SelectsSplitNForSmallM) {
+    using cpu::detail::F32KContigStrategy;
+    const cpu::detail::F32KContigPlan boundary =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(3, 17, 128, 1, 1));
+    EXPECT_EQ(boundary.strategy, F32KContigStrategy::kSplitN);
+    const cpu::detail::F32KContigPlan upper =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(9, 17, 128, 1, 1));
+    EXPECT_EQ(upper.strategy, F32KContigStrategy::kSplitN);
 }
 
 TEST(CPUKernelGemmPolicy, SelectsNineRowStrategyAtColumnTileBoundary) {
-    using cpu::detail::F32KContiguousStrategy;
+    using cpu::detail::F32KContigStrategy;
     using cpu::detail::F32RhsContiguity;
     const cpu::detail::GemmArgs tile_args = MakePlanArgs(9, 16, 128, 1, 128);
-    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(tile_args), F32RhsContiguity::kKContiguous);
-    const cpu::detail::F32KContiguousPlan tile = cpu::detail::PlanF32KContiguousAvx2(tile_args);
-    EXPECT_EQ(tile.strategy, F32KContiguousStrategy::kPackedPanel);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(tile_args), F32RhsContiguity::kKContig);
+    const cpu::detail::F32KContigPlan tile = cpu::detail::PlanF32KContigAvx2(tile_args);
+    EXPECT_EQ(tile.strategy, F32KContigStrategy::kSplitNK);
     EXPECT_EQ(tile.n_full, 16);
 
     const cpu::detail::GemmArgs above_args = MakePlanArgs(9, 17, 128, 1, 128);
-    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(above_args), F32RhsContiguity::kKContiguous);
-    const cpu::detail::F32KContiguousPlan above = cpu::detail::PlanF32KContiguousAvx2(above_args);
-    EXPECT_EQ(above.strategy, F32KContiguousStrategy::kUnpackedNBlock16);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(above_args), F32RhsContiguity::kKContig);
+    const cpu::detail::F32KContigPlan above = cpu::detail::PlanF32KContigAvx2(above_args);
+    EXPECT_EQ(above.strategy, F32KContigStrategy::kSplitN);
     EXPECT_EQ(above.n_full, 17);
 }
 
-TEST(CPUKernelGemmPolicy, KeepsUnpackedFullNForShortKOrTinyM) {
-    using cpu::detail::F32KContiguousStrategy;
-    const cpu::detail::F32KContiguousPlan short_k =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(8, 17, 127, 1, 1));
-    EXPECT_EQ(short_k.strategy, F32KContiguousStrategy::kUnpackedFullN);
-    const cpu::detail::F32KContiguousPlan tiny_m =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(2, 17, 128, 1, 1));
-    EXPECT_EQ(tiny_m.strategy, F32KContiguousStrategy::kUnpackedFullN);
+TEST(CPUKernelGemmPolicy, KeepsFullNForShortKOrTinyM) {
+    using cpu::detail::F32KContigStrategy;
+    const cpu::detail::F32KContigPlan short_k =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(8, 17, 127, 1, 1));
+    EXPECT_EQ(short_k.strategy, F32KContigStrategy::kFullN);
+    const cpu::detail::F32KContigPlan tiny_m =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(2, 17, 128, 1, 1));
+    EXPECT_EQ(tiny_m.strategy, F32KContigStrategy::kFullN);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsPackedPanelTile6x16AboveSmallM) {
-    using cpu::detail::F32KContiguousStrategy;
-    const cpu::detail::F32KContiguousPlan even =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(10, 64, 1024, 1, 1));
-    EXPECT_EQ(even.strategy, F32KContiguousStrategy::kPackedPanel);
+TEST(CPUKernelGemmPolicy, SelectsSplitNKAboveSmallM) {
+    using cpu::detail::F32KContigStrategy;
+    const cpu::detail::F32KContigPlan even =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(10, 64, 1024, 1, 1));
+    EXPECT_EQ(even.strategy, F32KContigStrategy::kSplitNK);
     EXPECT_EQ(even.n_full, 64);
 
-    const cpu::detail::F32KContiguousPlan odd =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 64, 1024, 1, 1));
-    EXPECT_EQ(odd.strategy, F32KContiguousStrategy::kPackedPanel);
+    const cpu::detail::F32KContigPlan odd =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 64, 1024, 1, 1));
+    EXPECT_EQ(odd.strategy, F32KContigStrategy::kSplitNK);
     EXPECT_EQ(odd.n_full, 64);
 }
 
 TEST(CPUKernelGemmPolicy, AlignsBlockedRectangleToColumnTiles) {
-    using cpu::detail::F32KContiguousStrategy;
-    const cpu::detail::F32KContiguousPlan plan =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1025, 2047, 1, 1));
-    EXPECT_EQ(plan.strategy, F32KContiguousStrategy::kPackedPanel);
+    using cpu::detail::F32KContigStrategy;
+    const cpu::detail::F32KContigPlan plan =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 1025, 2047, 1, 1));
+    EXPECT_EQ(plan.strategy, F32KContigStrategy::kSplitNK);
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsPackedPlanForOddMWithSmallK) {
-    using cpu::detail::F32KContiguousStrategy;
-    const cpu::detail::F32KContiguousPlan plan =
-            cpu::detail::PlanF32KContiguousAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
-    EXPECT_EQ(plan.strategy, F32KContiguousStrategy::kPackedPanel);
+TEST(CPUKernelGemmPolicy, SelectsSplitNKForOddMWithSmallK) {
+    using cpu::detail::F32KContigStrategy;
+    const cpu::detail::F32KContigPlan plan =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
+    EXPECT_EQ(plan.strategy, F32KContigStrategy::kSplitNK);
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmPolicy, PlansNContiguousStrategiesByShape) {
-    using cpu::detail::F32NContiguousStrategy;
+TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {
+    using cpu::detail::F32NContigStrategy;
     using cpu::detail::F32RhsContiguity;
 
     const cpu::detail::GemmArgs small = MakePlanArgs(1, 65, 129, 7, 1);
-    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(small), F32RhsContiguity::kNContiguous);
-    const auto small_plan = cpu::detail::PlanF32NContiguousAvx2(small);
-    EXPECT_EQ(small_plan.strategy, F32NContiguousStrategy::kSmallM);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(small), F32RhsContiguity::kNContig);
+    const auto small_plan = cpu::detail::PlanF32NContigAvx2(small);
+    EXPECT_EQ(small_plan.strategy, F32NContigStrategy::kSmallM);
     EXPECT_EQ(small_plan.n_full, 64);
 
     const auto two_row_plan =
-            cpu::detail::PlanF32NContiguousAvx2(MakePlanArgs(2, 33, 65, 4, 1));
-    EXPECT_EQ(two_row_plan.strategy, F32NContiguousStrategy::kSmallM);
+            cpu::detail::PlanF32NContigAvx2(MakePlanArgs(2, 33, 65, 4, 1));
+    EXPECT_EQ(two_row_plan.strategy, F32NContigStrategy::kSmallM);
     EXPECT_EQ(two_row_plan.n_full, 32);
 
     const auto blocked_plan =
-            cpu::detail::PlanF32NContiguousAvx2(MakePlanArgs(4, 65, 129, 7, 1));
-    EXPECT_EQ(blocked_plan.strategy, F32NContiguousStrategy::kBlockedPanel);
+            cpu::detail::PlanF32NContigAvx2(MakePlanArgs(4, 65, 129, 7, 1));
+    EXPECT_EQ(blocked_plan.strategy, F32NContigStrategy::kBlockedPanel);
     EXPECT_EQ(blocked_plan.n_full, 64);
 
     const auto narrow_wide =
-            cpu::detail::PlanF32NContiguousAvx2(MakePlanArgs(3, 31, 128, 5, 1));
-    EXPECT_EQ(narrow_wide.strategy, F32NContiguousStrategy::kSmallM);
+            cpu::detail::PlanF32NContigAvx2(MakePlanArgs(3, 31, 128, 5, 1));
+    EXPECT_EQ(narrow_wide.strategy, F32NContigStrategy::kSmallM);
     EXPECT_EQ(narrow_wide.n_full, 0);
 
     const auto masked_only =
-            cpu::detail::PlanF32NContiguousAvx2(MakePlanArgs(3, 15, 128, 5, 1));
-    EXPECT_EQ(masked_only.strategy, F32NContiguousStrategy::kMaskedTailOnly);
+            cpu::detail::PlanF32NContigAvx2(MakePlanArgs(3, 15, 128, 5, 1));
+    EXPECT_EQ(masked_only.strategy, F32NContigStrategy::kMaskedTailOnly);
     EXPECT_EQ(masked_only.n_full, 0);
 
     const auto blocked_narrow =
-            cpu::detail::PlanF32NContiguousAvx2(MakePlanArgs(4, 31, 128, 5, 1));
-    EXPECT_EQ(blocked_narrow.strategy, F32NContiguousStrategy::kBlockedPanel);
+            cpu::detail::PlanF32NContigAvx2(MakePlanArgs(4, 31, 128, 5, 1));
+    EXPECT_EQ(blocked_narrow.strategy, F32NContigStrategy::kBlockedPanel);
     EXPECT_EQ(blocked_narrow.n_full, 16);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsNContiguousForProfitableSmallMShapes) {
+TEST(CPUKernelGemmPolicy, SelectsNContigForProfitableSmallMShapes) {
     using cpu::detail::F32RhsContiguity;
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(3, 64, 128, 7, 1)),
-              F32RhsContiguity::kNContiguous);
+              F32RhsContiguity::kNContig);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(4, 63, 128, 7, 1)),
-              F32RhsContiguity::kNContiguous);
+              F32RhsContiguity::kNContig);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(4, 64, 127, 7, 1)),
-              F32RhsContiguity::kNContiguous);
+              F32RhsContiguity::kNContig);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(1, 64, 8, 2, 1)),
-              F32RhsContiguity::kNContiguous);
+              F32RhsContiguity::kNContig);
 }
 
-TEST(CPUKernelGemmPolicy, RejectsNContiguousBelowVectorAndRowGates) {
+TEST(CPUKernelGemmPolicy, RejectsNContigBelowVectorAndRowGates) {
     using cpu::detail::F32RhsContiguity;
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(1, 63, 128, 7, 1)),
               F32RhsContiguity::kUnsupported);
@@ -1596,12 +1596,12 @@ TEST(CPUKernelGemmPolicy, RejectsNContiguousBelowVectorAndRowGates) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(2, 8, 7, 7, 1)),
               F32RhsContiguity::kUnsupported);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(4, 15, 128, 7, 1)),
-              F32RhsContiguity::kNContiguous);
+              F32RhsContiguity::kNContig);
 }
 
-TEST(CPUKernelGemmPolicy, PrefersKContiguousWhenBothStridesAreUnit) {
+TEST(CPUKernelGemmPolicy, PrefersKContigWhenBothStridesAreUnit) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(4, 64, 128, 1, 1)),
-              cpu::detail::F32RhsContiguity::kKContiguous);
+              cpu::detail::F32RhsContiguity::kKContig);
 }
 
 TEST(CPUKernelGemmPolicy, SelectsPackedBConsumerAtNineRows) {

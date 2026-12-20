@@ -24,10 +24,10 @@ MatMulGemmEntry SelectF32Avx2Entry(const MatMulArgs& args) noexcept {
             .c_n_stride = args.output_n_stride,
     };
     switch (SelectF32Avx2RhsContiguity(probe)) {
-        case F32RhsContiguity::kKContiguous:
-            return &RunGemmA32B32RhsKContiguousAvx2;
-        case F32RhsContiguity::kNContiguous:
-            return &RunGemmA32B32RhsNContiguousAvx2;
+        case F32RhsContiguity::kKContig:
+            return &RunGemmA32B32RhsKContigAvx2;
+        case F32RhsContiguity::kNContig:
+            return &RunGemmA32B32RhsNContigAvx2;
         case F32RhsContiguity::kUnsupported:
             break;
     }

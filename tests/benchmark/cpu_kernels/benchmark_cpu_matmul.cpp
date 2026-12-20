@@ -126,16 +126,16 @@ void MatMulShapes(benchmark::Benchmark* benchmark) {
             ->Args({1, 64, 256, 128});
 }
 
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceNContiguous, kRunReference, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarNContiguous, kRunScalar, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceKContiguous, kRunReference, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceNContig, kRunReference, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarNContig, kRunScalar, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceKContig, kRunReference, true)->Apply(MatMulShapes);
 // Resolved production kernel (AVX2/FMA on vector hosts, scalar otherwise).
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionNContiguous, nullptr, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionKContiguous, nullptr, true)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarKContiguous, kRunScalar, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionNContig, nullptr, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionKContig, nullptr, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarKContig, kRunScalar, true)->Apply(MatMulShapes);
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2NContiguous, kRunAvx2, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2KContiguous, kRunAvx2, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2NContig, kRunAvx2, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2KContig, kRunAvx2, true)->Apply(MatMulShapes);
 #endif
 
 } // namespace

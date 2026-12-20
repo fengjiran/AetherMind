@@ -16,77 +16,71 @@
 
 namespace aethermind::cpu::detail {
 
-// Shared panel width, checked against kGemmAvx2NR in the AVX2 driver.
-inline constexpr int64_t kF32Avx2PanelNBlock = 16;
+// Shared N block width, checked against kGemmAvx2NR in the AVX2 driver.
+inline constexpr int64_t kF32Avx2NBlock = 16;
 
-// K-contiguous unpacked strategy thresholds.
-inline constexpr int64_t kF32Avx2UnpackedFullNMaxM = 8;
-inline constexpr int64_t kF32Avx2UnpackedNBlock16MinM = 3;
-inline constexpr int64_t kF32Avx2UnpackedNBlock16MaxM = 9;
-inline constexpr int64_t kF32Avx2UnpackedNBlock16MinK = 128;
+// K-contiguous strategy thresholds.
+inline constexpr int64_t kF32Avx2FullNMaxM = 8;
+inline constexpr int64_t kF32Avx2SplitNMinM = 3;
+inline constexpr int64_t kF32Avx2SplitNMaxM = 9;
+inline constexpr int64_t kF32Avx2SplitNMinK = 128;
 
 // N-contiguous small-M tile width and exact-row limit.
 inline constexpr int64_t kF32Avx2SmallMNBlock = 32;
 inline constexpr int64_t kF32Avx2SmallMMaxM = 3;
 
 // N-contiguous driver entry thresholds.
-inline constexpr int64_t kF32Avx2NContiguousMinK = 8;
-inline constexpr int64_t kF32Avx2NContiguousMultiRowMinN = 8;
-inline constexpr int64_t kF32Avx2NContiguousSingleRowMinN = 64;
+inline constexpr int64_t kF32Avx2NContigMinK = 8;
+inline constexpr int64_t kF32Avx2NContigMultiRowMinN = 8;
+inline constexpr int64_t kF32Avx2NContigSingleRowMinN = 64;
 
 /// @brief Contiguous RHS dimension selected for an F32 AVX2 GEMM.
 enum class F32RhsContiguity {
     kUnsupported,
-    kKContiguous,
-    kNContiguous
+    kKContig,
+    kNContig
 };
 
-/// @brief Compute strategy for the selected K-contiguous RHS, named as
-///        <micro-kernel><outer blocking>.
-enum class F32KContiguousStrategy {
-    /// Unpacked 3x4 micro-kernel with 2/1-row remainder kernels over full N;
-    /// each RHS row is walked once per tile.
-    kUnpackedFullN,
-    /// The same unpacked 3x4 micro-kernel with N split into 16-column blocks,
-    /// so one strided RHS row set stays cache resident.
-    kUnpackedNBlock16,
-    /// Runtime-packed B panels consumed by the 6x16 register tile; K, N and
-    /// the blocked M rows are all tiled.
-    kPackedPanel
+/// @brief Compute strategy for the selected K-contiguous RHS.
+enum class F32KContigStrategy {
+    /// Raw K-contiguous RHS rows with full-N traversal and no K panels.
+    kFullN,
+    /// Raw K-contiguous RHS rows with outer 16-column N blocks and no K panels.
+    kSplitN,
+    /// 6x16 kernel over 16-column B blocks, with 16-column N blocks and
+    /// 512-deep K panels.
+    kSplitNK
 };
 
 /// @brief Pure K-contiguous strategy decision and its covered N extent.
 ///
 /// The selected driver covers all M rows; `n_full` is the N extent covered by
 /// the packed-panel core, with the caller owning the remaining N tail.
-struct F32KContiguousPlan {
-    F32KContiguousStrategy strategy;
+struct F32KContigPlan {
+    F32KContigStrategy strategy;
     int64_t n_full;
 };
 
 /// @brief Selects the ordered K-contiguous strategy for pre-validated args.
-constexpr F32KContiguousPlan PlanF32KContiguousAvx2(const GemmArgs& args) noexcept {
-    // N-blocked unpacked is the more specific strategy and must be checked
-    // before the full-N unpacked fallback.
-    if (args.m >= kF32Avx2UnpackedNBlock16MinM && args.m <= kF32Avx2UnpackedNBlock16MaxM &&
-        args.k >= kF32Avx2UnpackedNBlock16MinK && args.n > kF32Avx2PanelNBlock) {
-        return {.strategy = F32KContiguousStrategy::kUnpackedNBlock16,
-                .n_full = args.n};
+constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
+    // Split-N is the more specific strategy and must be checked before the
+    // full-N fallback.
+    if (args.m >= kF32Avx2SplitNMinM && args.m <= kF32Avx2SplitNMaxM &&
+        args.k >= kF32Avx2SplitNMinK && args.n > kF32Avx2NBlock) {
+        return {.strategy = F32KContigStrategy::kSplitN, .n_full = args.n};
     }
 
-    if (args.n < kF32Avx2PanelNBlock || args.m <= kF32Avx2UnpackedFullNMaxM) {
-        return {.strategy = F32KContiguousStrategy::kUnpackedFullN,
-                .n_full = args.n};
+    if (args.n < kF32Avx2NBlock || args.m <= kF32Avx2FullNMaxM) {
+        return {.strategy = F32KContigStrategy::kFullN, .n_full = args.n};
     }
 
     // The blocked driver folds an odd final M row through its 1x16 core in the
     // same B-panel pass, avoiding a second raw-RHS traversal for the tail row.
-    return {.strategy = F32KContiguousStrategy::kPackedPanel,
-            .n_full = args.n - args.n % kF32Avx2PanelNBlock};
+    return {.strategy = F32KContigStrategy::kSplitNK, .n_full = args.n - args.n % kF32Avx2NBlock};
 }
 
 /// @brief Compute strategy for the selected N-contiguous RHS.
-enum class F32NContiguousStrategy {
+enum class F32NContigStrategy {
     /// Small M: exact 1/2/3-row tiles over 32-column N blocks with bounded K
     /// panels. When `n_full` is zero the remainder path still covers all
     /// columns through 16-column blocks and tail tiles.
@@ -106,24 +100,24 @@ enum class F32NContiguousStrategy {
 /// blocks and tail tiles; the blocked strategy leaves fewer than 16 columns for
 /// tail tiles; and the tail-only strategy sets `n_full` to zero so tail tiles
 /// cover all columns.
-struct F32NContiguousPlan {
-    F32NContiguousStrategy strategy;
+struct F32NContigPlan {
+    F32NContigStrategy strategy;
     int64_t n_full;
 };
 
 /// @brief Selects the ordered N-contiguous strategy for pre-validated args.
-constexpr F32NContiguousPlan PlanF32NContiguousAvx2(const GemmArgs& args) noexcept {
-    if (args.n < kF32Avx2PanelNBlock) {
-        return {.strategy = F32NContiguousStrategy::kMaskedTailOnly, .n_full = 0};
+constexpr F32NContigPlan PlanF32NContigAvx2(const GemmArgs& args) noexcept {
+    if (args.n < kF32Avx2NBlock) {
+        return {.strategy = F32NContigStrategy::kMaskedTailOnly, .n_full = 0};
     }
 
     if (args.m <= kF32Avx2SmallMMaxM) {
-        return {.strategy = F32NContiguousStrategy::kSmallM,
+        return {.strategy = F32NContigStrategy::kSmallM,
                 .n_full = args.n - args.n % kF32Avx2SmallMNBlock};
     }
 
-    return {.strategy = F32NContiguousStrategy::kBlockedPanel,
-            .n_full = args.n - args.n % kF32Avx2PanelNBlock};
+    return {.strategy = F32NContigStrategy::kBlockedPanel,
+            .n_full = args.n - args.n % kF32Avx2NBlock};
 }
 
 /// @brief Whether the N-contiguous AVX2 driver amortizes its setup.
@@ -131,15 +125,15 @@ constexpr F32NContiguousPlan PlanF32NContiguousAvx2(const GemmArgs& args) noexce
 /// Multi-row shapes need at least one 8-lane column vector; single-row shapes
 /// stay on scalar until two 32-column small-M blocks are present, where measured
 /// prepared Linear calls start beating the scalar row driver.
-constexpr bool CanUseF32NContiguousAvx2(int64_t m, int64_t k, int64_t n) noexcept {
-    if (k < kF32Avx2NContiguousMinK) {
+constexpr bool CanUseF32NContigAvx2(int64_t m, int64_t k, int64_t n) noexcept {
+    if (k < kF32Avx2NContigMinK) {
         return false;
     }
 
     if (m == 1) {
-        return n >= kF32Avx2NContiguousSingleRowMinN;
+        return n >= kF32Avx2NContigSingleRowMinN;
     }
-    return n >= kF32Avx2NContiguousMultiRowMinN;
+    return n >= kF32Avx2NContigMultiRowMinN;
 }
 
 /// @brief Selects the RHS contiguity an AVX2 GEMM can use for pre-validated args.
@@ -155,11 +149,11 @@ constexpr F32RhsContiguity SelectF32Avx2RhsContiguity(const GemmArgs& args) noex
     }
 
     if (args.b_k_stride == 1) {
-        return F32RhsContiguity::kKContiguous;
+        return F32RhsContiguity::kKContig;
     }
 
-    if (args.b_n_stride == 1 && CanUseF32NContiguousAvx2(args.m, args.k, args.n)) {
-        return F32RhsContiguity::kNContiguous;
+    if (args.b_n_stride == 1 && CanUseF32NContigAvx2(args.m, args.k, args.n)) {
+        return F32RhsContiguity::kNContig;
     }
     return F32RhsContiguity::kUnsupported;
 }

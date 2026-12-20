@@ -270,7 +270,7 @@ TEST_F(CPUKernelMatMulAvx2, MatchesReferenceWithBroadcastBatchesAndPaddedRows) {
     ExpectReferenceMatchForBroadcastBatches(&cpu::detail::RunMatMulA32B32Avx2Fma, 11, 129, 65);
 }
 
-TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContiguousShapesBelowFormerGate) {
+TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContigShapesBelowFormerGate) {
     constexpr int64_t m = 4;
     constexpr int64_t k = 128;
     constexpr int64_t n = 64;

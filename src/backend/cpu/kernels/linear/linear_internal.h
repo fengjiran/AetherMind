@@ -67,13 +67,13 @@ Status RunLinearF32Scalar(const LinearA32W32KernelArgs& args) noexcept;
 ///
 /// Binding selects this driver only when the bound strides satisfy the entry's
 /// K-contiguous contract.
-Status RunLinearF32Avx2RhsKContiguous(const LinearA32W32KernelArgs& args) noexcept;
+Status RunLinearF32Avx2RhsKContig(const LinearA32W32KernelArgs& args) noexcept;
 
 /// @brief Runs FP32 Linear through the N-contiguous RHS AVX2/FMA GEMM entry.
 ///
 /// Binding selects this driver only when the bound strides satisfy the entry's
 /// N-contiguous contract.
-Status RunLinearF32Avx2RhsNContiguous(const LinearA32W32KernelArgs& args) noexcept;
+Status RunLinearF32Avx2RhsNContig(const LinearA32W32KernelArgs& args) noexcept;
 #endif
 
 /// @brief Pre-validated FP32-activation, reduced-precision-weight arguments.

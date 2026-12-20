@@ -29,7 +29,7 @@ constexpr int64_t kPackedBKC = cpu::kCpuBPanelF32Kc512Nr16KC;
 
 #if defined(__AVX2__) && defined(__FMA__)
 static_assert(kPackedBMB % 2 == 0);
-static_assert(kPackedBKC == kGemmAvx2KContiguousKC);
+static_assert(kPackedBKC == kGemmAvx2PanelKC);
 static_assert(kPackedBNR == kGemmAvx2NR);
 
 // ---- L2 A-panel packing ---------------------------------------------------

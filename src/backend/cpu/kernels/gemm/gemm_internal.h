@@ -168,7 +168,7 @@ void RunGemmA32B32Scalar(const GemmArgs& args) noexcept;
 /// the caller guarantees validated storage and AVX2/FMA availability. The
 /// entry selects the K-contiguous strategy from the actual extents and covers
 /// every M and N tail itself.
-void RunGemmA32B32RhsKContiguousAvx2(const GemmArgs& args) noexcept;
+void RunGemmA32B32RhsKContigAvx2(const GemmArgs& args) noexcept;
 
 /// @brief Runs the N-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
 ///
@@ -176,7 +176,7 @@ void RunGemmA32B32RhsKContiguousAvx2(const GemmArgs& args) noexcept;
 /// The plan selects exact-row wide-N tiles for small M, the 16-column panel
 /// core for multi-row inputs, or the masked tail for narrow N; each strategy
 /// covers the remaining N columns itself.
-void RunGemmA32B32RhsNContiguousAvx2(const GemmArgs& args) noexcept;
+void RunGemmA32B32RhsNContigAvx2(const GemmArgs& args) noexcept;
 
 /// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.
 Status RunGemmA32B32PackedBReference(const PackedGemmF32Args& args) noexcept;

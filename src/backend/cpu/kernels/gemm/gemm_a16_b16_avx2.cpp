@@ -38,7 +38,7 @@ float PackActivationRows(const std::byte* source, size_t row_bytes,
     float max_tail = 0.0f;
     for (int64_t row = 0; row < rows; ++row) {
         const auto* input = source + row * row_bytes;
-        auto* dest = panel + row * kGemmAvx2KContiguousKC;
+        auto* dest = panel + row * kGemmAvx2PanelKC;
         int64_t k = 0;
         for (; k + 8 <= kc; k += 8) {
             const __m256 values = Widen::LoadEight(input + k * sizeof(uint16_t));
@@ -52,7 +52,7 @@ float PackActivationRows(const std::byte* source, size_t row_bytes,
         }
     }
     for (int64_t row = rows; row < padded_rows; ++row) {
-        std::fill_n(panel + row * kGemmAvx2KContiguousKC, kc, 0.0f);
+        std::fill_n(panel + row * kGemmAvx2PanelKC, kc, 0.0f);
     }
     alignas(32) float magnitudes[8];
     _mm256_store_ps(magnitudes, max_vector);
@@ -84,8 +84,8 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
     // completed output block. Scratch stays bounded independently of M/N/K.
     constexpr int64_t kOutputColumns = 128;
     static_assert(kOutputColumns % kGemmAvx2NR == 0);
-    alignas(32) float panel_a[kGemmAvx2MB * kGemmAvx2KContiguousKC];
-    alignas(32) float panel_b[kGemmAvx2KContiguousKC * kGemmAvx2NR];
+    alignas(32) float panel_a[kGemmAvx2MB * kGemmAvx2PanelKC];
+    alignas(32) float panel_b[kGemmAvx2PanelKC * kGemmAvx2NR];
     alignas(32) float sums[kGemmAvx2MB * kOutputColumns];
     const size_t input_row_bytes = args.a_m_stride * sizeof(uint16_t);
     const size_t rhs_row_bytes = args.b_n_stride * sizeof(uint16_t);
@@ -101,8 +101,8 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
             const int64_t cols = std::min(args.n - nb, kOutputColumns);
             const int64_t padded_cols = (cols + kGemmAvx2NR - 1) / kGemmAvx2NR * kGemmAvx2NR;
             std::fill_n(sums, padded_rows * padded_cols, 0.0f);
-            for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2KContiguousKC) {
-                const int64_t kc = std::min(args.k - kb, kGemmAvx2KContiguousKC);
+            for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2PanelKC) {
+                const int64_t kc = std::min(args.k - kb, kGemmAvx2PanelKC);
                 const size_t k_offset = kb * sizeof(uint16_t);
                 const float max_a = PackActivationRows<Widen>(
                         args.a + mb * input_row_bytes + k_offset,
@@ -117,19 +117,19 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
                     }
                     for (int64_t row = 0; row < padded_rows;) {
                         const int64_t remaining = padded_rows - row;
-                        const float* const a_row = panel_a + row * kGemmAvx2KContiguousKC;
+                        const float* const a_row = panel_a + row * kGemmAvx2PanelKC;
                         float* const sum_row = sums + row * padded_cols + col;
                         if (remaining >= kGemmAvx2MR6) {
                             AccumulateF32TileNx16Avx2<6>(a_row, panel_b, kc, padded_cols,
-                                                         sum_row, kGemmAvx2KContiguousKC);
+                                                         sum_row, kGemmAvx2PanelKC);
                             row += kGemmAvx2MR6;
                         } else if (remaining >= 4) {
                             AccumulateF32TileNx16Avx2<4>(a_row, panel_b, kc, padded_cols,
-                                                         sum_row, kGemmAvx2KContiguousKC);
+                                                         sum_row, kGemmAvx2PanelKC);
                             row += 4;
                         } else {
                             AccumulateF32TileNx16Avx2<2>(a_row, panel_b, kc, padded_cols,
-                                                         sum_row, kGemmAvx2KContiguousKC);
+                                                         sum_row, kGemmAvx2PanelKC);
                             row += 2;
                         }
                     }

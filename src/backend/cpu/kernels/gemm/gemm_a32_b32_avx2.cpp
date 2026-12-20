@@ -518,23 +518,24 @@ AM_NOINLINE void RunNContiguousSmallMRemainderAvx2(const GemmArgs& args,
 }
 
 void RunKContiguousPlanAvx2(const GemmArgs& args, const F32KContiguousPlan& plan) noexcept {
-    if (plan.strategy == F32KContiguousStrategy::kUnpackedFullN) {
-        RunKContiguousUnpackedDriverAvx2(args, 0, args.m, 0, args.n);
-        return;
-    }
-
-    if (plan.strategy == F32KContiguousStrategy::kUnpackedNBlock16) {
-        int64_t col_begin = 0;
-        while (col_begin < args.n) {
-            const int64_t col_len = std::min(kF32Avx2PanelNBlock, args.n - col_begin);
-            RunKContiguousUnpackedDriverAvx2(args, 0, args.m, col_begin, col_begin + col_len);
-            col_begin += col_len;
+    switch (plan.strategy) {
+        case F32KContiguousStrategy::kUnpackedFullN:
+            RunKContiguousUnpackedDriverAvx2(args, 0, args.m, 0, args.n);
+            return;
+        case F32KContiguousStrategy::kUnpackedNBlock16: {
+            int64_t col_begin = 0;
+            while (col_begin < args.n) {
+                const int64_t col_len = std::min(kF32Avx2PanelNBlock, args.n - col_begin);
+                RunKContiguousUnpackedDriverAvx2(args, 0, args.m,
+                                                 col_begin, col_begin + col_len);
+                col_begin += col_len;
+            }
+            return;
         }
-        return;
+        case F32KContiguousStrategy::kPackedPanel:
+            RunPackedPanelWithUnpackedTailsAvx2(args, plan.n_full);
+            return;
     }
-
-    AM_DCHECK(plan.strategy == F32KContiguousStrategy::kPackedPanel);
-    RunPackedPanelWithUnpackedTailsAvx2(args, plan.n_full);
 }
 
 void RunNContiguousPlanAvx2(const GemmArgs& args, const F32NContiguousPlan& plan) noexcept {

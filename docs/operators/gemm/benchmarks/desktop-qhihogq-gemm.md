@@ -115,3 +115,54 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 - raw：`benchmark-results/operators/gemm/20261219T161936Z_e0dd98fb_desktop-qhihogq_ncontig-nx8-dualchain/`（`candidate.patch`、`library.sha256`、`bench_ncontig.cpp`、`run_ab.py`、`results.json`、`processes.jsonl`、`run_ab.log`）。
 - 结论：Accepted（Nx8 尾块奇偶双累加链；热 prepared Linear）。尾列主导形状配对中位耗时下降 7.7%–23.8%，`Rows=4/6` 尾路径在出现少量 YMM 栈操作的情况下仍下降 11.8%–17.6%；`3×512×48`（无 Nx8 tail，只走 Nx16 余块）与 `3×512×65`（仅 1 列 masked tail）变化落在 A/A 噪声内，`3×512×64` 对照 −1.23% 且方向混合，未观察到稳定回退。`3×512×15/17` 的 A/A 较高（最大 17.45%/16.29%），但 4 对方向均一致为负；跨机和裸机收益仍需复测。
+
+## FP32 AVX2 小 M 余列拆分 16 列块与独立尾块遍历
+
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContiguousSmallMRemainder16WithTailAvx2<true>` 的单 K-panel 循环拆成独立的 16 列块遍历加 `RunNContiguousTailAvx2(args, n_full + 16)` 二次遍历；验证“复用尾块函数、简化模板”是否值得。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 身份：基线为上一条 Nx8 奇偶双链候选库（`64641344...`），候选为同一 `e0dd98fb` 工作树上叠加余列拆分后的库（`63293a60...`）；两侧均 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
+- 命令与边界：`python3 <raw>/run_ab.py` 与 `python3 <raw>/run_focused.py` 复用 `bench_ncontig`，固定 guest CPU 2，通过 `LD_LIBRARY_PATH` 切换两侧库；实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个目标 20 ms 批次。正式矩阵每形状 4 对交替 AB/BA + 2 对 A/A，聚焦复测 8 对 AB/BA + 3 对 A/A；全输出与 double oracle 对照通过。
+- correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过。
+- 结果（prepared Linear N 连续，ns；聚焦复测优先；负值表示拆分候选更快）：
+
+| M × K × N | 基线中位数（ns） | 候选中位数（ns） | A/B 配对中位耗时变化 | A/A 绝对变化（中位 / 最大） |
+|---|---:|---:|---:|---:|
+| 3 × 512 × 17 | 1083.0 | 981.4 | −10.56% | 0.51% / 2.71% |
+| 3 × 512 × 31 | 1452.9 | 1435.7 | −0.50% | 0.58% / 1.27% |
+| 3 × 512 × 48（16 列对照） | 1614.1 | 1610.0 | −0.38% | 1.71% / 4.27% |
+| 3 × 512 × 63 | 2339.5 | 2306.6 | −1.61% | 1.55% / 2.04% |
+| 3 × 4096 × 23 | 6695.1 | 7840.9 | +16.37% | 3.07% / 3.16% |
+| 3 × 4096 × 31 | 9090.3 | 10192.9 | +11.78% | 1.41% / 1.86% |
+| 2 × 512 × 31 | 1298.2 | 1525.8 | +18.32% | 0.73% / 2.04% |
+| 3 × 512 × 15（未改路径对照） | 826.6 | 726.0 | −12.76% | 2.05% / 2.99% |
+
+- raw：`benchmark-results/operators/gemm/20261220T023359Z_e0dd98fb_desktop-qhihogq_ncontig-remainder-split/`（`candidate.patch`、`library.sha256`、`bench_ncontig.cpp`、`run_ab.py`、`run_focused.py`、`results.json`、`focused_results.json`、`processes.jsonl`、`focused_processes.jsonl`、`run_ab.log`、`focused.log`）。
+- 结论：Rejected（性能优先；单 K-panel 循环保留）。拆分在大 K 的 `3×4096×23/31` 稳定回退 +16.4%/+11.8%，`2×512×31` 回退 +18.3%，原因与二次遍历 K 及尾列缓存局部性下降一致；`3×512×17` 的 −10.6% 及未改路径 `3×512×15` 的 −12.8% 可能包含函数布局/代码对齐效应，不能作为拆分收益。拆分能复用尾块逻辑，但默认生产路径应保留单 K-panel 循环；跨机复核仍为 Needs More Data。
+
+## FP32 AVX2 N 连续小 M 主体 KC 64 尝试统一到 128
+
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContiguousSmallMDriverAvx2` 的 32 列主体从 `KC=64` 改为与尾块一致的 `KC=128`，并删除 `kNContiguousSmallMKC`；验证统一 K panel 是否有利。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 身份：基线为 `ada62066` 的 KC=64 共享库（`64641344...`），候选为仅改主体 KC=128 后的库（`469b817e...`）；均 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
+- 命令与边界：`python3 <raw>/run_ab.py` 复用 `bench_ncontig`，固定 guest CPU 2、通过 `LD_LIBRARY_PATH` 切换两侧库，实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个目标 20 ms 批次；每形状 4 对交替 AB/BA + 2 对基线 A/A，全输出与 double oracle 对照通过。
+- correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过。
+- 结果（prepared Linear N 连续，ns；负值表示候选 KC=128 更快）：
+
+| M × K × N | 基线 KC=64 中位数（ns） | 候选 KC=128 中位数（ns） | A/B 配对中位耗时变化 | A/A 绝对变化（中位 / 最大） |
+|---|---:|---:|---:|---:|
+| 3 × 64 × 64 | 366.6 | 356.0 | −2.52% | 0.52% / 0.84% |
+| 3 × 65 × 64 | 391.4 | 380.7 | −3.51% | 1.82% / 3.51% |
+| 3 × 128 × 64 | 563.5 | 574.8 | +2.79% | 1.89% / 2.00% |
+| 3 × 129 × 64 | 565.1 | 551.5 | −2.04% | 1.56% / 2.08% |
+| 3 × 192 × 64 | 863.0 | 811.0 | −5.69% | 0.93% / 1.84% |
+| 3 × 512 × 64 | 1768.2 | 1795.4 | +1.40% | 5.90% / 10.70% |
+| 3 × 512 × 65 | 2297.7 | 2372.7 | +3.46% | 0.82% / 1.08% |
+| 3 × 512 × 48 | 1622.8 | 1616.1 | −0.30% | 7.06% / 12.74% |
+| 3 × 512 × 63 | 2442.6 | 2365.0 | −2.97% | 22.64% / 31.00% |
+| 1 × 512 × 64 | 1527.1 | 1527.7 | −0.70% | 2.34% / 3.96% |
+| 1 × 4096 × 4096 | 2512628.5 | 4949620.5 | **+97.70%** | 5.72% / 11.21% |
+| 2 × 4096 × 4096 | 2711493.6 | 5344917.9 | **+95.04%** | 4.64% / 7.33% |
+| 3 × 4096 × 4096 | 3148381.1 | 5869561.2 | **+86.48%** | 6.42% / 11.71% |
+| 4 × 512 × 64（blocked 对照） | 2730.9 | 2728.0 | +0.50% | 5.63% / 10.20% |
+
+- 解读：`N=4096` 时，KC=64 的 32 列主体一次 K panel 扫描的 B band 为 `64 × 4096 × 4B = 1 MiB`，可放入本机 P-core 1.25 MiB L2；KC=128 增至 2 MiB，超出 L2 后权重读取回退到更外层缓存，三个大形状出现 86%–98% 回退。小 N/K 形状的差异多在 A/A 噪声内（`3×512×63` A/A 最大 31%）。
+- raw：`benchmark-results/operators/gemm/20261220T024552Z_ada62066_desktop-qhihogq_ncontig-smallm-kc128/`（`candidate.patch`、`library.sha256`、`bench_ncontig.cpp`、`run_ab.py`、`results.json`、`processes.jsonl`、`run_ab.log`）。
+- 结论：Rejected（性能回退；保留小 M 主体 KC=64 与尾块 KC=128 的差异）。K panel 大小不是可无条件统一的实现细节：主体 32 列覆盖全 N 宽度时受 L2 容量限制，尾块只有 8/16 列且工作集小，128 仍合适；已回退源码并恢复 KC=64 库哈希 `64641344...`。

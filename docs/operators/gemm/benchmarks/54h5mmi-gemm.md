@@ -799,3 +799,29 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 - 117 项 GEMM、Linear、MatMul 相关单测通过，所有 A/B 对的全输出哈希一致。向量主循环的指令数一致，均无 YMM 栈读写。`2×2` 和 `3×2` 实例的函数体分别从 969 B、1016 B 降至 927 B、969 B。首测配对中位延迟变化为 −10.50% 至 +4.12%，均在各自 A/A 波动内。`2/7/2`、`3/7/2`、`3/39/2` 复测分别为 −3.06%、+3.97%、+2.85%，A/A 分别为 16.55%、7.64%、6.92%。
 - 原始记录位于 `benchmark-results/operators/gemm/20261218T043826Z_c6f3e98d_54h5mmi_kcontig-scalar-tail-by-column/`，含补丁、测试 XML、共享库校验和、反汇编和逐进程样本。结论为 **Accepted（按列合并标量 K 尾）**。
 - 后续将标量 K 尾改为外层按 `Rows` 分支、内层按 `Cols` 判断。GCC Release 共享库与本节受测候选逐字节一致，117 项相关单测通过。验证记录位于 `benchmark-results/operators/gemm/20261218T044705Z_c6f3e98d_54h5mmi_kcontig-scalar-tail-by-row/`。
+
+## FP32 AVX2 N 连续五层直连宏分块
+
+- 单线程 N 连续 FP32 的 registered/prepared Linear 和 MatMul 对照原 `Kc → Nr → Mr` 与候选 `Nc → Kc → Mc → Nr → Mr`。两侧使用相同的 `KC=128`、微核和尾块。验收要求独立 FP64 对照通过、有限输出与基线逐位一致、收益超出组内 A/A 且控制组无可重复回退。
+- 基线为 `c1e20b0c` 加原有小 M 步幅局部变量改动，见 raw `baseline.patch`。候选只替换 GEMM 翻译单元，使用同一 GCC 14.2 Release 配置（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`）。`default` 使用重构后的三层路径。候选库在同一个注册入口强制选择五层主体，小 M 与尾列仍按原策略。descriptor 为 `cpu::linear_f32_w32_avx2_fma` 或 `cpu::matmul_f32_avx2_fma`，两者均为 plain。
+- `bench.cpp` 经 `CpuBackend::PrepareKernel` 和同一 params builder 绑定。`run_ab.py screen` 比较仅 `NC=128`、仅 `MC=96`、以及 `NC=128/256/512` 与 `MC=48/96/192` 的选点。`run_ab.py qualified` 对三层重构和 `NC=128/512, MC=96` 每形状采 4 对交错独立进程 AB/BA 与 4 对 A/A。固定 guest CPU 2，每进程预热后采 5 次 CPU 时间。准备、绑定、逐位哈希与抽样 FP64 对照在计时外。Streaming 轮转至少两份权重且总权重字节不少于 48 MiB。PMU 工具缺少匹配的 WSL2 内核版本，未采计数器。
+
+| Prepared 路径与 M / K / N | 三层重构 | NC128 / MC96 | NC512 / MC96 | A/A 最大绝对变化 |
+|---|---:|---:|---:|---:|
+| Linear hot，16 / 4096 / 4096 | −2.52% | +61.20% | +21.21% | 44.36% |
+| Linear hot，64 / 4096 / 4096 | −1.72% | +23.85% | +7.85% | 30.60% |
+| Linear hot，128 / 4096 / 4096 | −0.96% | +13.32% | +3.97% | 3.33% |
+| Linear hot，128 / 4096 / 4096，B 行距 4109 | −3.29% | −3.59% | +6.63% | 11.14% |
+| Linear hot，512 / 4096 / 4096 | +0.57% | −21.53% | −21.36% | 0.77% |
+| Linear streaming，64 / 4096 / 4096 | −5.82% | +25.70% | +14.61% | 14.43% |
+| MatMul hot，128 / 4096 / 4096 | +1.93% | +13.92% | +4.37% | 18.08% |
+
+表中使用各 A/B 对的延迟变化中位数，负值表示候选更快。`run_ab.py large-m-followup` 按同一协议复测 `NC=128, MC=96`。在 `M=512, K=N=4096`，streaming Linear 降低 23.23%（A/A 最大 19.76%），hot MatMul 降低 21.98%（A/A 最大 12.03%），两者各 4 对方向一致。Hot Linear 在 `M=384` 降低 21.22%（A/A 最大 20.76%），变化与噪声边界接近。
+
+所有 A/B 对的全输出哈希一致，抽样 FP64 对照通过。Release 912 项聚焦测试在默认分派和强制五层主体的实验库中均通过。使用同一 ASan/UBSan 构建的库和 GEMM、MatMul 测试对象链接聚焦程序，11 项测试通过。沙箱中的 LeakSanitizer 无法检查进程，聚焦测试以 `detect_leaks=0` 运行。GCC 输出的 `4×16` 和 `6×16` K2 微核分别为 671 和 919 字节，基线与两种候选五层库的对应函数体逐字节一致，主循环分别执行 16 和 24 条 FMA，均无 YMM 栈访问。
+
+**Rejected（全局启用）。** `M=512` 组有稳定收益，`M=16` 与 `M=128` 的部分大投影有回退，带 padding 的相邻布局也未达收益门禁。保留 `NC=128, MC=96` 的独立候选。可启用的形状和步幅范围仍需更宽的测量矩阵及跨机复核，生产入口采用三层驱动。
+
+- 原始记录位于 `benchmark-results/operators/gemm/20261221T015744Z_c1e20b0c_54h5mmi_ncontig-macro-blocks/`，保留源文件、库校验和、进程样本、构建与复现实验脚本。
+
+后续实现已将生产入口的 `kBlockedPanel` 主体切换到 `NC=128, KC=128, MC=96` 的五层驱动。上述裁决和数据对应切换前的实验版本。[当前实现说明](../cpu-gemm-optimization.md#fp32-avx2-n-连续直连五层循环)

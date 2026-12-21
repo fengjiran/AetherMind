@@ -256,7 +256,7 @@ K 连续内部按以下路径分派：
 - `M <= 8` 或 `N < 16`：按 full-N 的直连微核；M 按 3 行分块，余数 2/1 行分别走专用 2×4 / 1×4 kernel。
 - 其余：6×16 blocked；所有 M 行都由 blocked 驱动覆盖，奇数 M 的最后一行由 1×16 core 在同一 B panel pass 内完成。
 
-N 连续路径要求 `b_n_stride == 1` 且满足 `CanUseF32NContigAvx2`（`K>=8`；`M==1` 时 `N>=64`，`M>=2` 时 `N>=8`），由 `PlanF32NContigAvx2` 在三种策略中选择：`N<16` 为 masked 8 列尾块 `kMaskedTailOnly`；`M<=3, N>=16` 为 32 列 × 精确 1/2/3 行、KC=64 的 `kTinyM`；`M>=4, N>=16` 为原 KC=128、16 列、6/4/2/1 行的 `kBlockedPanel`。`kTinyM` 主体按 32 列对齐，余下不足 32 列由 16 列主体块和 8 列尾块覆盖；`M=3` 时 16 列余块和 8 列尾块也使用精确 3 行实例，不再拆成 2+1 行。
+N 连续路径要求 `b_n_stride == 1` 且满足 `CanUseF32NContigAvx2`（`K>=8`、单行 `N>=64`、一般多行 `N>=8`，另有[高 M 窄列规则](../../../operators/gemm/cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派)），由 `PlanF32NContigAvx2` 在三种策略中选择：`N<16` 为 masked 8 列尾块 `kMaskedTailOnly`；`M<=3, N>=16` 为 32 列 × 精确 1/2/3 行、KC=64 的 `kTinyM`；`M>=4, N>=16` 为原 KC=128、16 列、6/4/2/1 行的 `kBlockedPanel`。`kTinyM` 主体按 32 列对齐，余下不足 32 列由 16 列主体块和 8 列尾块覆盖；`M=3` 时 16 列余块和 8 列尾块也使用精确 3 行实例，不再拆成 2+1 行。
 
 **章节来源**
 - [gemm_internal.h:110-192](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L110-L192)
@@ -566,14 +566,14 @@ N 尾和 M 尾的语义：
 
 ### F32 AVX2 N 连续 direct
 
-当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1）且满足 `CanUseF32NContigAvx2`（`K>=8`；`M==1` 要求 `N>=64`，`M>=2` 要求 `N>=8`）时，调用方选择 `RunGemmA32B32RhsNContigAvx2`。入口先调用 `PlanF32NContigAvx2`，按形状选择 `kMaskedTailOnly`、`kTinyM` 或 `kBlockedPanel`，再由 `RunNContigPlanAvx2` 分发。计划记录策略、`n_full` 和临时 B 打包选择。
+当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1）且满足 `CanUseF32NContigAvx2`（`K>=8`、单行 `N>=64`、一般多行 `N>=8`，另有[高 M 窄列规则](../../../operators/gemm/cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派)）时，调用方选择 `RunGemmA32B32RhsNContigAvx2`。入口先调用 `PlanF32NContigAvx2`，按形状选择 `kMaskedTailOnly`、`kTinyM` 或 `kBlockedPanel`，再由 `RunNContigPlanAvx2` 分发。计划记录策略和 `n_full`，五层主体由 `ShouldPackB` 决定临时 B 打包。
 
 - `kMaskedTailOnly`（`N<16`）：主体不运行，`RunNContigTailAvx2` 用 8 列尾块覆盖全部列；8～15 列的首个 8 列块走满宽路径。
 - `kTinyM`（`M<=3`、`N>=16`）：`RunNContigTinyMDriverAvx2` 以 `n_full = N - N%32` 覆盖 32 列对齐区，使用 KC=64 和精确 1/2/3 行 tile `AccumulateF32TinyMTileNx32Avx2<Rows, 2>`。每个 K 步加载四个 8-wide B 向量并广播 A 行（Rows=3 按单向量更新累加器，避免 12 个累加器与临时向量溢出）；`kb==0` 覆盖写输出，后续 panel 在 store 时累加。余下不足 32 列由 `RunNContigTinyMRemainderAvx2` 处理：若余量 >=16 先走独立的 16 列共享 Nx16 内核块，再对余下不足 16 列调用尾块；`M=3` 时 16 列块使用 `AccumulateF32TileNx16Avx2<3>`，尾块使用 3 行 `AccumulateF32NContigTileNx8Avx2<3>`。
 - `kBlockedPanel`（`M>=4`、`N>=16`）：`RunNContigDriverAvx2` 按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 五层分块覆盖 `n_full = N - N%16`。`M>=8, K>=2048, N>=3072` 且 B 行距至少为 `N` 个元素并为 1 KiB 的倍数时，驱动把每个 B 宏面板写入同一个 64 KiB 栈缓冲供全部 `Mc` 复用。A 保持原步幅。`RunNContigTailAvx2` 独立覆盖不足 16 列的尾列。
 - 16 列主体与 F32 blocked、packed-B、A32×B16、A16×B16 共用模板 `AccumulateF32TileNx16Avx2`，通过 `rhs_k_stride` 访问原始 RHS 行距；每列块内用两个 8-wide load 读取 16 个权重，A 行广播，blocked 按 6/4/2/1 行贪心累加（6/4 行 K 展开 2，2/1 行 K 展开 4），小 M 余块在 `M=3` 时使用 3 行实例。每个 K panel 深度 128；`kb == 0` 的首个 panel 覆盖写输出，后续 panel 先计算本 panel 的 K 归约，在写回时加到已有输出部分和上。
 - 不足 16 列的 N 尾由 `RunNContigTailAvx2` 调用独立的 8 列 `AccumulateF32NContigTileNx8Avx2`：按 8 列分块；每行在 K 方向按奇偶 K 步维护两条独立累加链，`KUnroll=4` 主循环依次推进偶数、奇数、偶数、奇数步，余数步沿用奇偶链，写回前先合并两条链；8～15 列时在 K 循环外分派到 `Masked=false` 的满宽版本，首个 8 列块用 `_mm256_loadu_ps` / `_mm256_storeu_ps`，剩余 1..7 列仍走对应列 mask 的 `maskload` / `maskstore`；1～7 列直接走 masked 尾块。尾块同样按 6/4/3/2/1 行贪心与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
-- 不满足 `CanUseF32NContigAvx2`，或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。该阈值的来源：`N<8` 或单行 `N<64` 的窄形状在 prepared Linear 对照中仍由 scalar 更快，多行与单行大 N 的小 M 形状改用 `kTinyM` 后稳定领先。
+- 不满足 `CanUseF32NContigAvx2`，或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。原门槛来自小 M 的 prepared Linear 对照。高 M 且窄 N 满足新增规则时，现有 `kMaskedTailOnly` 覆盖全部列。
 
 **章节来源**
 - [gemm_a32_b32_policy.h:18-160](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L18-L160)
@@ -743,7 +743,7 @@ GEMM 的吞吐首先取决于“同时有多少条独立 FMA 链”。AVX2 只�
 | `kNContigTinyMKC` | 64 | N 连续小 M 策略的 K panel（文件内常量） | 每 KC=64 panel 读改写 C；32 列 B 面板 8 KiB |
 | `kF32Avx2TinyMNBlock` | 32 | 小 M 策略的 N block 与 `n_full` 对齐 | 余下 <32 列走 16 列块 + masked 尾块 |
 | `kF32Avx2TinyMaxM` | 3 | `kTinyM` 覆盖的最大 M（精确 1/2/3 行） | M>=4 走 `kBlockedPanel` |
-| F32 N 连续选核谓词 | `K>=8`；`M==1?N>=64:N>=8` | `CanUseF32NContigAvx2` | 不满足时回退 scalar |
+| F32 N 连续选核谓词 | `K>=8`、单行 `N>=64`、一般多行 `N>=8`，另有[高 M 窄列规则](../../../operators/gemm/cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派) | `CanUseF32NContigAvx2` | 不满足时回退 scalar |
 | `kGemmAvx2NR` | 16 | 微内核 N 宽；两个 8 宽向量 | N 尾最多 15 列走 8 列 masked 尾块 |
 | K 连续 16 列组 | 16 | `3<=M<=9` 的权重复用宽度 | 短 K/窄 N 不走；组循环增加调用开销 |
 
@@ -1126,7 +1126,7 @@ graph LR
 | M=8/M=9 性能关系变化 | K 连续且 `K>=128,N>16` 时 M=3..9 都走 16 列分组直连微核，M=9 不再默认进 blocked；只有 `N==16`，或 `N>16 && K<128` 的 M=9 才走 blocked；`M=9,N<16` 仍走 full-N 直连 | 先看 K/N 条件，再用 M=10/16 作为 blocked 起点评估 |
 | M=7 比 M=4/8 慢 | 3×4 主微核之后余 2/1 行，由 2/1 行余数 kernel 处理 | 若业务固定为奇数 M，考虑补齐到 3 的倍数 |
 | N=17 时吞吐明显下降 | 16 列算法主体 + 1 列直连余数 kernel | 这是 N 尾成本；关注真实 N 分布 |
-| N 连续形状没有命中 AVX2 | 需要 `b_n_stride==1`、`K>=8`，且 `M==1` 时 `N>=64`、`M>=2` 时 `N>=8`；否则 scalar | 检查 Linear 权重布局与阈值；命中后由 `PlanF32NContigAvx2` 选择 wide/blocked/masked 策略；scalar 可能仍走 N 连续路径 |
+| N 连续形状没有命中 AVX2 | 核对 `b_n_stride==1`、`K>=8` 和按行数区分的 N 门槛，见[高 M 窄列规则](../../../operators/gemm/cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派) | 检查 Linear 权重布局与阈值；命中后由 `PlanF32NContigAvx2` 选择 wide/blocked/masked 策略；scalar 可能仍走 N 连续路径 |
 | B16 结果走 reference | 幅值门失败、非有限输出、非单位 stride | 检查输入幅值、stride 与 dtype；参考实现是安全结果 |
 | A16 结果走 reference | 幅值门失败、输出非有限、形状不满足 blocked | 检查 K>=8、N>=16、c_n_stride==1 |
 | packed-B 返回 `InvalidArgument` | `n_blocks`、字节数、对齐或 slice 越界不匹配 | 用 `CpuBPanelF32Kc512Nr16PackedByteSize` 与 recipe 核对 |
@@ -1196,7 +1196,7 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 | packed-B blocked 最小 M | 9 | `PlanPackedB` |
 | `kGemmAvx2NContigKC` | 128 | `RunNContigDriverAvx2` / `RunNContigTailAvx2` 的 K panel |
 | `kNContigTinyMKC` | 64 | `RunNContigTinyMDriverAvx2` 的 K panel（文件内常量） |
-| F32 N 连续阈值 | `K>=8`；`M==1?N>=64:N>=8` | `CanUseF32NContigAvx2` |
+| F32 N 连续阈值 | `K>=8`、单行 `N>=64`、一般多行 `N>=8`，另有[高 M 窄列规则](../../../operators/gemm/cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派) | `CanUseF32NContigAvx2` |
 | F32 N 连续策略 | `kMaskedTailOnly`/`kTinyM`/`kBlockedPanel` | `PlanF32NContigAvx2` |
 | K 连续 16 列组 | `3<=M<=9,K>=128,N>16` | `PlanF32KContigAvx2` 的 `kSplitN` |
 | K 连续 full-N | `M<=8` 或 `N<16` | `PlanF32KContigAvx2` 的 `kFullN` |

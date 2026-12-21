@@ -29,7 +29,7 @@
 | identity/scalar/AVX2 生产性能 | Accepted（本机限定） | [CPU-03 记录](benchmarks/54h5mmi-gemm.md#cpu-03-fp32-gemm-生产闭环与布局-promotion-决策)：registered/prepared、Generate、M sweep、fused/unfused 与 packing-inclusive 均已对照；参考实现独立保留 |
 | 性能与 KC 选择 | **B-panel 全局 promotion 拒绝；KC 选择仍 Needs More Data** | CPU-02/03 的本机实现对照单独记账；B-panel 与 identity 的全边界比较决定 promotion，KC256 未测，不宣称 KC512 最优 |
 | AVX2 Prefill 与 W16 Decode | Implemented | FP32 direct A 与 B panel 复用，W16/A32 SIMD panel 转置与单行幅值分链，同型 A16 的 FP32 分块累加。见 [实施顺序](cpu-gemm-optimization.md#71-cpu-0203-之后的实施顺序) 和 [机器记录](benchmarks/54h5mmi-gemm.md) |
-| FP32 AVX2 权重复用 | Implemented / 本机 prepared 验证 | K 连续的小 M 路径按 16 列复用权重，大投影的 blocked 尾行复用 B 面板。N 连续由 `PlanF32NContigAvx2` 按形状选择 `kTinyM`（M<=3，32 列精确 1/2/3 行）、`kBlockedPanel`（16 列 6/4/2/1 行）或 `kMaskedTailOnly`（N<16）；选核谓词收紧到 `K>=8`、`M==1?N>=64:N>=8`。[形状对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径) |
+| FP32 AVX2 权重复用 | Implemented / 本机 prepared 验证 | K 连续的小 M 路径按 16 列复用权重，大投影的 blocked 尾行复用 B 面板。N 连续按形状选择 `kTinyM`、`kBlockedPanel` 或 `kMaskedTailOnly`。高 M、`N<8` 的部分形状复用掩码尾核。[高 M 窄列分派](cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派) |
 | FP32 AVX2 N 连续五层直连 | Implemented / `kBlockedPanel` 默认路径 | N 连续多行主体按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 遍历。小 M 和窄 N 使用各自的驱动。[实现说明](cpu-gemm-optimization.md#fp32-avx2-n-连续直连五层循环) · [历史 A/B](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续五层直连宏分块) |
 | FP32 AVX2 N 连续临时 B 打包 | Implemented / 按形状启用 | 五层主体在 `M>=8, K>=2048, N>=3072` 且 B 行距至少为 `N` 个元素、字节行距为 1 KiB 的倍数时打包 B。每个 `(Nc, Kc)` 面板供所有 `Mc` 复用。[生产分派实测](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续临时-b-打包的生产分派) |
 | FP32 AVX2 6×16 寄存器分配 | Implemented / 本机 prepared 验证 | plain 和 identity 的直接 A tile 每次推进一个 K，热循环中的 12 个累加器驻留 YMM。[汇编与对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-6x16-微内核的指令吞吐) |

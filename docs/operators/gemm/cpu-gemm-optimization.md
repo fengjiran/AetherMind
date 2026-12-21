@@ -141,7 +141,7 @@ CPU-03 的 F32 Linear 已使用 `LinearA32W32PreparedArgs { linear, driver }`：
 
 `threshold` 和 tile 参数必须由 benchmark 在目标 CPU 上确定，不写成跨平台常量。首轮可以提供保守静态表；后续只允许在 model preparation/binding cold path 做轻量选择，不在每次 Execute 自动调优。
 
-FP32 AVX2 的 K 连续路径以 16 列为一组复用原始权重。适用范围为 `3 <= M <= 9, K >= 128, N > 16`，覆盖原来的 M=8/9 分界。更长的 blocked Prefill 在大投影上用 1×16 处理奇数尾行，复用当前 B 面板。N 连续路径在 `b_n_stride == 1` 且满足 `K >= 8`、`M == 1 ? N >= 64 : N >= 8` 时由 Linear 绑定期选入；入口的 `PlanF32NContigAvx2` 选择 `kTinyM`（`M <= 3`，32 列、精确 1/2/3 行、KC=64，余列由 16 列块和 masked 8 列尾块覆盖）、`kBlockedPanel`（`M >= 4`，KC=128、16 列、6/4/2/1 行、8 列 masked 尾块）或 `kMaskedTailOnly`（`N < 16`）。[本机对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)
+FP32 AVX2 的 K 连续路径以 16 列为一组复用原始权重。适用范围为 `3 <= M <= 9, K >= 128, N > 16`，覆盖原来的 M=8/9 分界。更长的 blocked Prefill 在大投影上用 1×16 处理奇数尾行，复用当前 B 面板。Linear 绑定期按 `b_n_stride == 1` 和[形状门槛](#fp32-avx2-n-连续高-m-窄列分派)选择 N 连续路径。`PlanF32NContigAvx2` 在 `N<16` 时选 `kMaskedTailOnly`，其余形状按 M 选 `kTinyM` 或 `kBlockedPanel`。[本机对照](benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)
 
 ### 4.3 Scalar optimized 路径
 
@@ -484,6 +484,10 @@ descriptor-owned recipe、inference 注入和 exact artifact key 已实现。`cp
 历史实验通过 registered/prepared N 连续 Linear 和 MatMul，对照了热缓存与 streaming 下的旧三层驱动和五层方案，并分别测了 `Nc`、`Mc`。结果覆盖较大 M/N、短 K、不同 B 行距及宏块边界，记录了大 M 的收益和部分较小 M 的回退。临时 B 打包需单独测量复制开销和工作区成本。[历史 A/B](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续五层直连宏分块)
 
 `PlanF32NContigAvx2` 在 `M>=8, K>=2048, N>=3072`、`b_k_stride>=N` 且 B 行距为 1 KiB 倍数时选择临时 B 打包。每个 `(Nc, Kc)` 面板按 `[16 列块][K][16 列]` 存入同一个 64 KiB 对齐栈缓冲，供各 `Mc` 块复用。A 直接读取，尾列走原驱动。满足其他条件的 N 连续多行形状直接读取 B。门槛来自本机的 prepared A/B，计入每次调用的复制开销。[生产分派实测](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续临时-b-打包的生产分派)
+
+### FP32 AVX2 N 连续高 M 窄列分派
+
+N 连续 FP32 AVX2 保留 `K>=8` 的下限。`M=1` 需要 `N>=64`，其他行数一般需要 `N>=8`。当 `M>=128` 且 `1<=N<8` 时复用 `kMaskedTailOnly`。该路径按 6/4/3/2/1 行拆分，直接对 B 和 C 的有效列使用掩码。`N=4` 且 `K<32`、`M<512` 时使用 scalar 的四列块，这一区间的部分短 K 形状切换后会回退。两个消费者共享该策略。[高 M 窄列 A/B](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续高-m-窄列分派)
 
 ### fused Linear consumers
 

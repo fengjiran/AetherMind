@@ -479,9 +479,11 @@ descriptor-owned recipe、inference 注入和 exact artifact key 已实现。`cp
 
 ### FP32 AVX2 N 连续直连五层循环
 
-命中 N 连续 AVX2 且 `M>=4, N>=16` 时，`kBlockedPanel` 的 16 列对齐主体按 `Nc → Kc → Mc → Nr → Mr` 遍历，取 `NC=128, KC=128, MC=96`。`Nc` 缩短 C 跨 K 面板的重访距离，每个列宏块会重访 A。`Mc` 缩小单次复用的 A 工作集，每个行宏块会重访该 B 面板。驱动直接读取 A/B，复用现有微核，无额外工作区。每个输出块保持升序 K，首面板覆盖，后续累加。小 M、窄 N 和余列使用各自的驱动。
+命中 N 连续 AVX2 且 `M>=4, N>=16` 时，`kBlockedPanel` 的 16 列对齐主体按 `Nc → Kc → Mc → Nr → Mr` 遍历，取 `NC=128, KC=128, MC=96`。`Nc` 缩短 C 跨 K 面板的重访距离，每个列宏块会重访 A。`Mc` 缩小单次复用的 A 工作集，每个行宏块会重访该 B 面板。每个输出块保持升序 K，首面板覆盖，后续累加。小 M、窄 N 和余列使用各自的驱动。
 
 历史实验通过 registered/prepared N 连续 Linear 和 MatMul，对照了热缓存与 streaming 下的旧三层驱动和五层方案，并分别测了 `Nc`、`Mc`。结果覆盖较大 M/N、短 K、不同 B 行距及宏块边界，记录了大 M 的收益和部分较小 M 的回退。临时 B 打包需单独测量复制开销和工作区成本。[历史 A/B](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续五层直连宏分块)
+
+`PlanF32NContigAvx2` 在 `M>=8, K>=2048, N>=3072`、`b_k_stride>=N` 且 B 行距为 1 KiB 倍数时选择临时 B 打包。每个 `(Nc, Kc)` 面板按 `[16 列块][K][16 列]` 存入同一个 64 KiB 对齐栈缓冲，供各 `Mc` 块复用。A 直接读取，尾列走原驱动。满足其他条件的 N 连续多行形状直接读取 B。门槛来自本机的 prepared A/B，计入每次调用的复制开销。[生产分派实测](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续临时-b-打包的生产分派)
 
 ### fused Linear consumers
 

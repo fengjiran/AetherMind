@@ -394,7 +394,7 @@ C (row-major, M×N) ◄────────────── 覆盖写 / K 
 
 - F32 K-contiguous 16 列复用：A 直接读；每组 16 个权重行在所有 3/2/1 行块之间复用，不生成 B panel；N 尾由 2/1 列余数 kernel 覆盖。
 - F32 blocked：A 不打包；B 按 `nb → kb` 顺序打包成 k-major panel，F32 的 6 行主循环使用模板 `<6, 1>`（direct K1）。
-- F32 N-contiguous：B 按 `[K, N]` 行主序直接读。`kTinyM`（M<=3）用 32 列、精确 1/2/3 行 tile，KC=64，沿 N 加载四个 8-wide 向量并广播 A 行；`kBlockedPanel`（M>=4）每次取 16 列，两个 8-wide load，按 6/4/2/1 行贪心累加（6/4 行 K2，2/1 行 K4），KC=128；首 panel 覆盖写，后续 panel 在 store 时累加。`kTinyM` 余下不足 32 列由 16 列主体块 + masked 8 列尾块覆盖；`kBlockedPanel`/`kMaskedTailOnly` 的不足 16 列由 masked 8 列尾块覆盖。
+- F32 N-contiguous：B 按 N 连续视图传入，常规主体按形状和 B 行距选择直接读取或临时打包。`kTinyM`（M<=3）用 32 列、精确 1/2/3 行 tile，KC=64，沿 N 加载四个 8-wide 向量并广播 A 行；`kBlockedPanel`（M>=4）每次取 16 列，两个 8-wide load，按 6/4/2/1 行贪心累加（6/4 行 K2，2/1 行 K4），KC=128；首 panel 覆盖写，后续 panel 在 store 时累加。`kTinyM` 余下不足 32 列由 16 列主体块 + masked 8 列尾块覆盖；`kBlockedPanel`/`kMaskedTailOnly` 的不足 16 列由 masked 8 列尾块覆盖。
 - packed-B：B 在准备期已经按 `[k_panel][n_block][k][n_lane]` 固化；运行期只打包 A，blocked 主循环使用共享 K4。
 - B16：权重在打包时做 widening；A 可以直接读，或按短/长 Prefill 规则打包；共享 6×16 内核 K 展开 4。
 - A16：A 与 B 都在运行期按 48×512 / 512×16 转成 F32，输出块 48×128 跨 K 面板保留；共享 6×16 内核 K 展开 4。
@@ -566,11 +566,11 @@ N 尾和 M 尾的语义：
 
 ### F32 AVX2 N 连续 direct
 
-当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1）且满足 `CanUseF32NContigAvx2`（`K>=8`；`M==1` 要求 `N>=64`，`M>=2` 要求 `N>=8`）时，调用方选择 `RunGemmA32B32RhsNContigAvx2`。入口先调用 `PlanF32NContigAvx2`，按形状选择 `kMaskedTailOnly`、`kTinyM` 或 `kBlockedPanel`，再由 `RunNContigPlanAvx2` 分发；计划只含纯策略与 `n_full`，没有运行期 autotune。
+当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1）且满足 `CanUseF32NContigAvx2`（`K>=8`；`M==1` 要求 `N>=64`，`M>=2` 要求 `N>=8`）时，调用方选择 `RunGemmA32B32RhsNContigAvx2`。入口先调用 `PlanF32NContigAvx2`，按形状选择 `kMaskedTailOnly`、`kTinyM` 或 `kBlockedPanel`，再由 `RunNContigPlanAvx2` 分发。计划记录策略、`n_full` 和临时 B 打包选择。
 
 - `kMaskedTailOnly`（`N<16`）：主体不运行，`RunNContigTailAvx2` 用 8 列尾块覆盖全部列；8～15 列的首个 8 列块走满宽路径。
 - `kTinyM`（`M<=3`、`N>=16`）：`RunNContigTinyMDriverAvx2` 以 `n_full = N - N%32` 覆盖 32 列对齐区，使用 KC=64 和精确 1/2/3 行 tile `AccumulateF32TinyMTileNx32Avx2<Rows, 2>`。每个 K 步加载四个 8-wide B 向量并广播 A 行（Rows=3 按单向量更新累加器，避免 12 个累加器与临时向量溢出）；`kb==0` 覆盖写输出，后续 panel 在 store 时累加。余下不足 32 列由 `RunNContigTinyMRemainderAvx2` 处理：若余量 >=16 先走独立的 16 列共享 Nx16 内核块，再对余下不足 16 列调用尾块；`M=3` 时 16 列块使用 `AccumulateF32TileNx16Avx2<3>`，尾块使用 3 行 `AccumulateF32NContigTileNx8Avx2<3>`。
-- `kBlockedPanel`（`M>=4`、`N>=16`）：核心默认由 `RunNContigDriverAvx2` 按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 五层分块覆盖 `n_full = N - N%16`，`RunNContigTailAvx2` 以独立函数覆盖不足 16 列的 N 尾，保持主体内联代码生成不变。
+- `kBlockedPanel`（`M>=4`、`N>=16`）：`RunNContigDriverAvx2` 按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 五层分块覆盖 `n_full = N - N%16`。`M>=8, K>=2048, N>=3072` 且 B 行距至少为 `N` 个元素并为 1 KiB 的倍数时，驱动把每个 B 宏面板写入同一个 64 KiB 栈缓冲供全部 `Mc` 复用。A 保持原步幅。`RunNContigTailAvx2` 独立覆盖不足 16 列的尾列。
 - 16 列主体与 F32 blocked、packed-B、A32×B16、A16×B16 共用模板 `AccumulateF32TileNx16Avx2`，通过 `rhs_k_stride` 访问原始 RHS 行距；每列块内用两个 8-wide load 读取 16 个权重，A 行广播，blocked 按 6/4/2/1 行贪心累加（6/4 行 K 展开 2，2/1 行 K 展开 4），小 M 余块在 `M=3` 时使用 3 行实例。每个 K panel 深度 128；`kb == 0` 的首个 panel 覆盖写输出，后续 panel 先计算本 panel 的 K 归约，在写回时加到已有输出部分和上。
 - 不足 16 列的 N 尾由 `RunNContigTailAvx2` 调用独立的 8 列 `AccumulateF32NContigTileNx8Avx2`：按 8 列分块；每行在 K 方向按奇偶 K 步维护两条独立累加链，`KUnroll=4` 主循环依次推进偶数、奇数、偶数、奇数步，余数步沿用奇偶链，写回前先合并两条链；8～15 列时在 K 循环外分派到 `Masked=false` 的满宽版本，首个 8 列块用 `_mm256_loadu_ps` / `_mm256_storeu_ps`，剩余 1..7 列仍走对应列 mask 的 `maskload` / `maskstore`；1～7 列直接走 masked 尾块。尾块同样按 6/4/3/2/1 行贪心与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足 `CanUseF32NContigAvx2`，或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。该阈值的来源：`N<8` 或单行 `N<64` 的窄形状在 prepared Linear 对照中仍由 scalar 更快，多行与单行大 N 的小 M 形状改用 `kTinyM` 后稳定领先。
@@ -873,6 +873,7 @@ optimized 路径只在能证明数值语义不受损的域内运行：
 | 路径 | scratch | 说明 |
 |---|---:|---|
 | F32 blocked | 32 KiB | B panel `[512][16]` |
+| F32 N 连续临时 B 打包 | 64 KiB | B panel `[8][128][16]`，实际 K 面板按有效深度紧凑排列 |
 | F32 packed-B blocked | 96 KiB | A panel `[48][512]` |
 | scalar K-contiguous panel | 16 KiB | `[128][32]`；`-fstack-usage` 实测 TU 栈帧 16,832 B |
 | scalar N-contiguous | 2 KiB | `4 × 128` sums |

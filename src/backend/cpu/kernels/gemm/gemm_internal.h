@@ -173,7 +173,7 @@ void RunGemmA32B32RhsKContigAvx2(const GemmArgs& args) noexcept;
 /// @brief Runs the N-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
 ///
 /// Requires positive M, N and K and unit lhs K, rhs N and output N strides.
-/// The plan selects exact-row wide-N tiles for small M, the 16-column panel
+/// The plan selects exact-row tiny-M tiles for small M, the 16-column panel
 /// core for multi-row inputs, or the masked tail for narrow N; each strategy
 /// covers the remaining N columns itself.
 void RunGemmA32B32RhsNContigAvx2(const GemmArgs& args) noexcept;

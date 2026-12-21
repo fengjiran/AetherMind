@@ -629,9 +629,9 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 ## FP32 AVX2 N 连续路径的 plan 与小 M 策略
 
-- **决策与范围。** 将 N 连续路径从固定的“16 列主体 + masked 8 列尾块”改为 shape plan：`PlanF32NContigAvx2` 在 `kMaskedTailOnly`（`N<16`）、`kSmallM`（`M<=3, N>=16`：32 列 × 精确 1/2/3 行，`KC=64`，余下 <32 列由独立 16 列块 + masked 尾块覆盖）和 `kBlockedPanel`（`M>=4, N>=16`：原 16 列 × 6/4/2/1 行，`KC=128`）之间选择；选核谓词由 `M>=4,K>=128,N>=64` 改为 `K>=8`、`M==1?N>=64:N>=8`。目标是让小 M（含原被 scalar 挡住的 M=1/2/3）获得专门 AVX2 策略，同时避免 `N<8` 或单行 `N<64` 等 scalar 更快的极窄形状回退。生产路径为注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear，N 连续权重 `[N,K]`、strides `{1,N}`，计时包含完整执行期。
-- **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），commit `575fb4df` 加已有未提交 masked 尾变量重命名差异。基线库为改动前 `d4e4fde8...`，测量候选库为 `38dfb1bf...`，删除辅助 lambda 并把 `AccumulateF32SmallMTileNx32Avx2` 移入 `gemm_avx2_internal.h` 后最终库为 `cc241152...`（小 M 与 Nx8 tile 热循环仍 0 YMM 栈访问；完整 SHA-256、源码快照与 `source.patch` 在 raw）。每进程预热 2 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个批次中位数（目标 50 ms），`taskset -c 2`；正式矩阵 25 个形状各 4 对 AB/BA + 2 对 A/A，聚焦 8 个形状各 8 对 AB/BA + 3 对 A/A；两侧均通过独立 harness 抽样 double oracle 校验。
-- **反汇编与结构。** `AccumulateF32SmallMTileNx32Avx2<1,2>/<2,2>/<3,2>` 热循环 0 YMM 栈访问（Rows=3 使用单向量更新累加器避免 12 累加器溢写）；共享 `AccumulateF32TileNx16Avx2` 实例地址与机器码在基线与候选中一致；`RunNContigSmallMDriverAvx2` 以 `AM_NOINLINE` 保持独立，余列 helper 也独立于 blocked 入口，删除一层薄封装后由 `RunNContigPlanAvx2` 直接调用二者；`RunNContigDriverAvx2` 仍内联进 `RunGemmA32B32RhsNContigAvx2`（候选入口 0x27e 字节 vs 基线 0x243）。
+- **决策与范围。** 将 N 连续路径从固定的“16 列主体 + masked 8 列尾块”改为 shape plan：`PlanF32NContigAvx2` 在 `kMaskedTailOnly`（`N<16`）、`kTinyM`（`M<=3, N>=16`：32 列 × 精确 1/2/3 行，`KC=64`，余下 <32 列由独立 16 列块 + masked 尾块覆盖）和 `kBlockedPanel`（`M>=4, N>=16`：原 16 列 × 6/4/2/1 行，`KC=128`）之间选择；选核谓词由 `M>=4,K>=128,N>=64` 改为 `K>=8`、`M==1?N>=64:N>=8`。目标是让小 M（含原被 scalar 挡住的 M=1/2/3）获得专门 AVX2 策略，同时避免 `N<8` 或单行 `N<64` 等 scalar 更快的极窄形状回退。生产路径为注册的 `cpu::linear_f32_w32_avx2_fma` prepared Linear，N 连续权重 `[N,K]`、strides `{1,N}`，计时包含完整执行期。
+- **身份与边界。** Core Ultra 9 285H / WSL2 / GCC 14.2.0 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），commit `575fb4df` 加已有未提交 masked 尾变量重命名差异。基线库为改动前 `d4e4fde8...`，测量候选库为 `38dfb1bf...`，删除辅助 lambda 并把 `AccumulateF32TinyMTileNx32Avx2` 移入 `gemm_avx2_internal.h` 后最终库为 `cc241152...`（小 M 与 Nx8 tile 热循环仍 0 YMM 栈访问；完整 SHA-256、源码快照与 `source.patch` 在 raw）。每进程预热 2 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个批次中位数（目标 50 ms），`taskset -c 2`；正式矩阵 25 个形状各 4 对 AB/BA + 2 对 A/A，聚焦 8 个形状各 8 对 AB/BA + 3 对 A/A；两侧均通过独立 harness 抽样 double oracle 校验。
+- **反汇编与结构。** `AccumulateF32TinyMTileNx32Avx2<1,2>/<2,2>/<3,2>` 热循环 0 YMM 栈访问（Rows=3 使用单向量更新累加器避免 12 累加器溢写）；共享 `AccumulateF32TileNx16Avx2` 实例地址与机器码在基线与候选中一致；`RunNContigTinyMDriverAvx2` 以 `AM_NOINLINE` 保持独立，余列 helper 也独立于 blocked 入口，删除一层薄封装后由 `RunNContigPlanAvx2` 直接调用二者；`RunNContigDriverAvx2` 仍内联进 `RunGemmA32B32RhsNContigAvx2`（候选入口 0x27e 字节 vs 基线 0x243）。
 - **结果：正式矩阵（prepared Linear，ms；负值表示候选更快）。**
 
 | M / K / N | 基线 median | 候选 median | AB 中位变化 | A/A 最大绝对波动 |
@@ -677,11 +677,11 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 - **解读。** 小 M 主形状与宽/窄 N 形状方向稳定：M=1/2/3 在 `K=N=4096` 的聚焦中位变化分别为 −42.58%/−39.26%/−68.49%，`M=3,K=512,N=512` 为 −60.60%，`M=3,K=512,N=65` 为 −58.20%，`M=2,K=512,N=79` 为 −44.26%，`M=4,K=64,N=65` 为 −55.41%。blocked 控制组与本轮无关的入口/策略代码共享同一组 16 列内核与主体循环指令；本轮 WSL2 控制组 A/A 波动偏大（正式 `1/512/512` 67.41%、聚焦 `16/4096/4096` 24.46%），`4/4096/4096` 聚焦 −1.77%、`16/4096/4096` 正式 +2.23%、`64/4096/4096` 正式 +2.09% 方向混合；`16/512/79` 正式 +8.58%（A/A 1.80%）单独列为 Needs More Data，不据此宣称回退或收益。`M=1,K=128,N=65` 等极小边界在 0.4 µs 量级，变化落在 A/A 范围；低于新谓词的 `M=1,N<64` 与 `N<8` 形状仍由 scalar 兜底。
 - **raw：** `benchmark-results/operators/gemm/20261217T020218Z_575fb4df_54h5mmi_ncontig-plan-smallm/`（`metadata.json`、`bench.cpp`、`run_ab.py`、`baseline_source/`、`candidate_source/`、`source.patch`、`library.sha256`、`linear_results.json`、`focused_results.json`、`linear_ab.log`、`focused_ab.log`）。
-- **结论。** Accepted（本机 prepared Linear：N 连续 plan 分派、小 M `kSmallM` 策略与收紧后的选核谓词；覆盖正式 25 形状与聚焦 8 形状；Release 全量单测通过、聚焦测试通过）。blocked 大形状控制与跨机器阈值需在裸机复核，仍为 Needs More Data。
+- **结论。** Accepted（本机 prepared Linear：N 连续 plan 分派、小 M `kTinyM` 策略与收紧后的选核谓词；覆盖正式 25 形状与聚焦 8 形状；Release 全量单测通过、聚焦测试通过）。blocked 大形状控制与跨机器阈值需在裸机复核，仍为 Needs More Data。
 
 ## FP32 AVX2 小 M 余列共用 K panel 循环
 
-- `kSmallM` 剩余 17～31 列时，在同一个 KC=128 循环内执行完整 `Nx16` 块和剩余的 masked `Nx8` 块，以减少第二次遍历 K 的循环开销。恰好 16 列使用编译期特化移除 masked 分支。验收以独立 reference 对拍通过、对照形状在 A/A 噪声范围内为准。
+- `kTinyM` 剩余 17～31 列时，在同一个 KC=128 循环内执行完整 `Nx16` 块和剩余的 masked `Nx8` 块，以减少第二次遍历 K 的循环开销。恰好 16 列使用编译期特化移除 masked 分支。验收以独立 reference 对拍通过、对照形状在 A/A 噪声范围内为准。
 - 基线为 `73476e39` 加起始工作树的参数重命名，候选补丁和两侧库的校验和保存在原始目录。环境为本机 WSL2、GCC 14.2.0 Release。用 `run_ab.py` 测量 `cpu::linear_f32_w32_avx2_fma` 的 N 连续权重热缓存路径，`taskset -c 2`，准备、绑定与 double oracle 校验在计时外。每进程预热 2 次，记录 5 个目标 20 ms 批次的 CPU 时间。正式矩阵 14 个形状各 6 对 AB/BA 和 3 对 A/A，聚焦 5 个形状各 8 对 AB/BA 和 4 对 A/A。
 - 78 项 GEMM、Linear、MatMul 相关单测通过。小 M 对拍覆盖 `M=1/2/3, K=129`，新增 `N=49/56/57/63` 检查 32 列主体之后的混合余列和输出 padding。反汇编确认最终实现的恰好 16 列 K 循环和通用 masked driver 的指令与基线一致。
 - 第一版在 K 循环内判断是否有 masked 列，`M/K/N=3/512/48` 聚焦中位延迟增加 6.84%（A/A 最大 9.76%，8 对中 7 对变慢）。特化后，该形状正式为 −1.98%、聚焦为 +1.21%（A/A 最大分别为 8.28% 和 23.19%）。混合余列的 `3/512/57`、`3/512/63` 聚焦分别为 +1.91% 和 +0.82%，对应 A/A 为 6.13% 和 7.53%。`3/129/31` 的正式中位延迟下降 9.40%，聚焦下降 7.50%，聚焦 A/A 为 11.54%。

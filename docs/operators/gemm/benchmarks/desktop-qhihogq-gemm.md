@@ -118,7 +118,7 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 ## FP32 AVX2 小 M 余列拆分 16 列块与独立尾块遍历
 
-- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContigSmallMRemainder16WithTailAvx2<true>` 的单 K-panel 循环拆成独立的 16 列块遍历加 `RunNContigTailAvx2(args, n_full + 16)` 二次遍历；验证“复用尾块函数、简化模板”是否值得。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContigTinyMRemainder16WithTailAvx2<true>` 的单 K-panel 循环拆成独立的 16 列块遍历加 `RunNContigTailAvx2(args, n_full + 16)` 二次遍历；验证“复用尾块函数、简化模板”是否值得。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 - 身份：基线为上一条 Nx8 奇偶双链候选库（`64641344...`），候选为同一 `e0dd98fb` 工作树上叠加余列拆分后的库（`63293a60...`）；两侧均 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
 - 命令与边界：`python3 <raw>/run_ab.py` 与 `python3 <raw>/run_focused.py` 复用 `bench_ncontig`，固定 guest CPU 2，通过 `LD_LIBRARY_PATH` 切换两侧库；实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个目标 20 ms 批次。正式矩阵每形状 4 对交替 AB/BA + 2 对 A/A，聚焦复测 8 对 AB/BA + 3 对 A/A；全输出与 double oracle 对照通过。
 - correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过。
@@ -140,7 +140,7 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 
 ## FP32 AVX2 N 连续小 M 主体 KC 64 尝试统一到 128
 
-- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContigSmallMDriverAvx2` 的 32 列主体从 `KC=64` 改为与尾块一致的 `KC=128`，并删除 `kNContigSmallMKC`；验证统一 K panel 是否有利。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
+- 范围：N 连续权重、FP32、单线程 hot prepared Linear。将 `RunNContigTinyMDriverAvx2` 的 32 列主体从 `KC=64` 改为与尾块一致的 `KC=128`，并删除 `kNContigTinyMKC`；验证统一 K panel 是否有利。[实现](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp)
 - 身份：基线为 `ada62066` 的 KC=64 共享库（`64641344...`），候选为仅改主体 KC=128 后的库（`469b817e...`）；均 GCC 14.2 Release（`-O3 -DNDEBUG -mavx2 -mfma -fno-lto`），校验和见 raw `library.sha256`。
 - 命令与边界：`python3 <raw>/run_ab.py` 复用 `bench_ncontig`，固定 guest CPU 2、通过 `LD_LIBRARY_PATH` 切换两侧库，实际注册并绑定 `cpu::linear_f32_w32_avx2_fma` 的 prepared 调用，N 连续权重 `[N,K]`、strides `{1,N}`，热缓存；每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 5 个目标 20 ms 批次；每形状 4 对交替 AB/BA + 2 对基线 A/A，全输出与 double oracle 对照通过。
 - correctness：Release 聚焦 GEMM/Linear/MatMul 测试 893 项通过。

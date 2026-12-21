@@ -28,10 +28,10 @@ namespace aethermind::cpu::detail {
 namespace {
 
 constexpr int64_t kAvx2RowMR = 3;
-constexpr int64_t kNContigSmallMKC = 64;
+constexpr int64_t kNContigTinyMKC = 64;
 
 static_assert(kF32Avx2NBlock == kGemmAvx2NR);
-static_assert(kF32Avx2SmallMNBlock % 8 == 0);
+static_assert(kF32Avx2TinyMNBlock % 8 == 0);
 
 // NOLINTBEGIN(portability-simd-intrinsics)
 
@@ -381,49 +381,49 @@ AM_NOINLINE void RunKContigSplitNKWithTailAvx2(const GemmArgs& args,
     }
 }
 
-// Covers the 32-column aligned N core of the small-M strategy; the caller owns
+// Covers the 32-column aligned N core of the tiny-M strategy; the caller owns
 // the remainder.
-AM_NOINLINE void RunNContigSmallMDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2SmallMMaxM);
-    AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kF32Avx2SmallMNBlock == 0);
+AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2TinyMaxM);
+    AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kF32Avx2TinyMNBlock == 0);
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
 
     for (int64_t kb = 0; kb < args.k;) {
-        const int64_t kc_len = std::min(kNContigSmallMKC, args.k - kb);
+        const int64_t kc_len = std::min(kNContigTinyMKC, args.k - kb);
         const bool accumulate = kb != 0;
-        for (int64_t col = 0; col < n_full; col += kF32Avx2SmallMNBlock) {
+        for (int64_t col = 0; col < n_full; col += kF32Avx2TinyMNBlock) {
             const float* const lhs_row = lhs + kb;
             const float* const rhs_block = rhs + kb * args.b_k_stride + col;
             float* const output_block = output + col;
             if (args.m == 1) {
-                AccumulateF32SmallMTileNx32Avx2<1, 2>(lhs_row,
-                                                      rhs_block,
-                                                      output_block,
-                                                      args.a_m_stride,
-                                                      args.b_k_stride,
-                                                      args.c_m_stride,
-                                                      kc_len,
-                                                      accumulate);
+                AccumulateF32TinyMTileNx32Avx2<1, 2>(lhs_row,
+                                                     rhs_block,
+                                                     output_block,
+                                                     args.a_m_stride,
+                                                     args.b_k_stride,
+                                                     args.c_m_stride,
+                                                     kc_len,
+                                                     accumulate);
             } else if (args.m == 2) {
-                AccumulateF32SmallMTileNx32Avx2<2, 2>(lhs_row,
-                                                      rhs_block,
-                                                      output_block,
-                                                      args.a_m_stride,
-                                                      args.b_k_stride,
-                                                      args.c_m_stride,
-                                                      kc_len,
-                                                      accumulate);
+                AccumulateF32TinyMTileNx32Avx2<2, 2>(lhs_row,
+                                                     rhs_block,
+                                                     output_block,
+                                                     args.a_m_stride,
+                                                     args.b_k_stride,
+                                                     args.c_m_stride,
+                                                     kc_len,
+                                                     accumulate);
             } else {
-                AccumulateF32SmallMTileNx32Avx2<3, 2>(lhs_row,
-                                                      rhs_block,
-                                                      output_block,
-                                                      args.a_m_stride,
-                                                      args.b_k_stride,
-                                                      args.c_m_stride,
-                                                      kc_len,
-                                                      accumulate);
+                AccumulateF32TinyMTileNx32Avx2<3, 2>(lhs_row,
+                                                     rhs_block,
+                                                     output_block,
+                                                     args.a_m_stride,
+                                                     args.b_k_stride,
+                                                     args.c_m_stride,
+                                                     kc_len,
+                                                     accumulate);
             }
         }
         kb += kc_len;
@@ -432,8 +432,8 @@ AM_NOINLINE void RunNContigSmallMDriverAvx2(const GemmArgs& args, int64_t n_full
 
 // Process the 16-column block and tail columns together in each K panel.
 template<bool HasTail>
-AM_NOINLINE void RunNContigSmallMRemainder16WithTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2SmallMMaxM);
+AM_NOINLINE void RunNContigTinyMRemainder16WithTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2TinyMaxM);
     const int64_t tail_cols = HasTail ? args.n - n_full - kGemmAvx2NR : 0;
     const int64_t full_cols = tail_cols >= 8 ? 8 : 0;
     const int64_t remaining_cols = tail_cols - full_cols;
@@ -507,16 +507,16 @@ AM_NOINLINE void RunNContigSmallMRemainder16WithTailAvx2(const GemmArgs& args, i
     }
 }
 
-AM_NOINLINE void RunNContigSmallMRemainderAvx2(const GemmArgs& args,
-                                               int64_t n_full) noexcept {
+AM_NOINLINE void RunNContigTinyMRemainderAvx2(const GemmArgs& args,
+                                              int64_t n_full) noexcept {
     const int64_t remainder_cols = args.n - n_full;
-    AM_DCHECK(remainder_cols > 0 && remainder_cols < kF32Avx2SmallMNBlock);
+    AM_DCHECK(remainder_cols > 0 && remainder_cols < kF32Avx2TinyMNBlock);
     if (remainder_cols < kGemmAvx2NR) {
         RunNContigTailAvx2(args, n_full);
     } else if (remainder_cols == kGemmAvx2NR) {
-        RunNContigSmallMRemainder16WithTailAvx2<false>(args, n_full);
+        RunNContigTinyMRemainder16WithTailAvx2<false>(args, n_full);
     } else {
-        RunNContigSmallMRemainder16WithTailAvx2<true>(args, n_full);
+        RunNContigTinyMRemainder16WithTailAvx2<true>(args, n_full);
     }
 }
 
@@ -543,13 +543,13 @@ void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexce
 
 void RunNContigPlanAvx2(const GemmArgs& args, const F32NContigPlan& plan) noexcept {
     switch (plan.strategy) {
-        case F32NContigStrategy::kSmallM:
+        case F32NContigStrategy::kTinyM:
             if (plan.n_full > 0) {
-                RunNContigSmallMDriverAvx2(args, plan.n_full);
+                RunNContigTinyMDriverAvx2(args, plan.n_full);
             }
 
             if (plan.n_full < args.n) {
-                RunNContigSmallMRemainderAvx2(args, plan.n_full);
+                RunNContigTinyMRemainderAvx2(args, plan.n_full);
             }
             return;
         case F32NContigStrategy::kBlockedPanel:

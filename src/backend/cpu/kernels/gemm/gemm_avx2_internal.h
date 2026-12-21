@@ -881,19 +881,19 @@ void AccumulateF32NContigTileNx8Avx2(const float* lhs,
     }
 }
 
-// Exact 1/2/3-row x 32-column N-contiguous tiles for the small-M strategy.
+// Exact 1/2/3-row x 32-column N-contiguous tiles for the tiny-M strategy.
 // Four 8-wide vectors per row replace the 2/1-row split, so each B stripe is
 // read once and the wider contiguous row access amortizes bounded K panels.
 // `accumulate=false` overwrites the first panel; later panels add at store time.
 template<int Rows, int KUnroll = 2>
-void AccumulateF32SmallMTileNx32Avx2(const float* buf_a,
-                                     const float* buf_b,
-                                     float* output,
-                                     int64_t lhs_m_stride,
-                                     int64_t rhs_k_stride,
-                                     int64_t output_m_stride,
-                                     int64_t kc_len,
-                                     bool accumulate) noexcept {
+void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
+                                    const float* buf_b,
+                                    float* output,
+                                    int64_t lhs_m_stride,
+                                    int64_t rhs_k_stride,
+                                    int64_t output_m_stride,
+                                    int64_t kc_len,
+                                    bool accumulate) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     const float* const r0 = buf_a;

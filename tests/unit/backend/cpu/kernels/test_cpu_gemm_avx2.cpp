@@ -241,7 +241,7 @@ TEST(CPUKernelGemmAvx2, NContigMacroBlocksPreserveResultsAndPadding) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, NContigSmallMAndMaskedRemaindersMatchReference) {
+TEST(CPUKernelGemmAvx2, NContigTinyMAndMaskedRemaindersMatchReference) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -297,7 +297,7 @@ TEST(CPUKernelGemmAvx2, NContigSmallMAndMaskedRemaindersMatchReference) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, NContigSmallMHandlesSmallKAndShortKRuns) {
+TEST(CPUKernelGemmAvx2, NContigTinyMHandlesSmallKAndShortKRuns) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -337,7 +337,7 @@ TEST(CPUKernelGemmAvx2, NContigSmallMHandlesSmallKAndShortKRuns) {
     }
 }
 
-TEST(CPUKernelGemmAvx2, RoutesSmallMNContigThroughSelector) {
+TEST(CPUKernelGemmAvx2, RoutesTinyMContigThroughSelector) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
@@ -1602,12 +1602,12 @@ TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {
     const cpu::detail::GemmArgs small = MakePlanArgs(1, 65, 129, 7, 1);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(small), F32RhsContiguity::kNContig);
     const auto small_plan = cpu::detail::PlanF32NContigAvx2(small);
-    EXPECT_EQ(small_plan.strategy, F32NContigStrategy::kSmallM);
+    EXPECT_EQ(small_plan.strategy, F32NContigStrategy::kTinyM);
     EXPECT_EQ(small_plan.n_full, 64);
 
     const auto two_row_plan =
             cpu::detail::PlanF32NContigAvx2(MakePlanArgs(2, 33, 65, 4, 1));
-    EXPECT_EQ(two_row_plan.strategy, F32NContigStrategy::kSmallM);
+    EXPECT_EQ(two_row_plan.strategy, F32NContigStrategy::kTinyM);
     EXPECT_EQ(two_row_plan.n_full, 32);
 
     const auto blocked_plan =
@@ -1617,7 +1617,7 @@ TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {
 
     const auto narrow_wide =
             cpu::detail::PlanF32NContigAvx2(MakePlanArgs(3, 31, 128, 5, 1));
-    EXPECT_EQ(narrow_wide.strategy, F32NContigStrategy::kSmallM);
+    EXPECT_EQ(narrow_wide.strategy, F32NContigStrategy::kTinyM);
     EXPECT_EQ(narrow_wide.n_full, 0);
 
     const auto masked_only =
@@ -1631,7 +1631,7 @@ TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {
     EXPECT_EQ(blocked_narrow.n_full, 16);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsNContigForProfitableSmallMShapes) {
+TEST(CPUKernelGemmPolicy, SelectsNContigForProfitableTinyMShapes) {
     using cpu::detail::F32RhsContiguity;
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(3, 64, 128, 7, 1)),
               F32RhsContiguity::kNContig);

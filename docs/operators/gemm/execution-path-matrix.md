@@ -6,7 +6,7 @@
 
 - `GemmArgs` 是显式 stride 执行视图：指针 + `m/n/k` + 六个元素 stride；没有 layout/transpose 标志，也没有 `alpha`/`beta`（合同债务已随简化删除）。契约固定为覆盖写 `C = A × B`。
 - `IsSupportedGemmStridePair` 是绑定期的支持判定（每个被访问操作数恰含一个单位 stride）：MatMul 在绑定期拒绝不支持的组合（[matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)），Linear 在三处参数构建处检查（[linear_entry.cpp](../../../src/backend/cpu/kernels/linear/linear_entry.cpp)）；逐 batch / 逐调用的构造只有 `AM_DCHECK`。
-- 布局选择是纯函数：`SelectF32Avx2RhsContiguity`（K 连续优先；N 连续需 `b_n_stride==1` 且满足 `CanUseF32NContigAvx2`：`K>=8`、`M==1?N>=64:N>=8`；空尺寸或非单位 A-K / C-N 步长返回 unsupported）。K 连续内部策略由 `PlanF32KContigAvx2` 决定，N 连续内部策略由 `PlanF32NContigAvx2` 决定（`kMaskedTailOnly`/`kSmallM`/`kBlockedPanel` 与 `n_full`），packed-B 由 `PlanPackedB` 决定（均见 [gemm_a32_b32_policy.h](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)）。
+- 布局选择是纯函数：`SelectF32Avx2RhsContiguity`（K 连续优先；N 连续需 `b_n_stride==1` 且满足 `CanUseF32NContigAvx2`：`K>=8`、`M==1?N>=64:N>=8`；空尺寸或非单位 A-K / C-N 步长返回 unsupported）。K 连续内部策略由 `PlanF32KContigAvx2` 决定，N 连续内部策略由 `PlanF32NContigAvx2` 决定（`kMaskedTailOnly`/`kTinyM`/`kBlockedPanel` 与 `n_full`），packed-B 由 `PlanPackedB` 决定（均见 [gemm_a32_b32_policy.h](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)）。
 
 ## 消费者矩阵
 

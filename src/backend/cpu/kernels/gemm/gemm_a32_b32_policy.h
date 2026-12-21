@@ -25,9 +25,9 @@ inline constexpr int64_t kF32Avx2SplitNMinM = 3;
 inline constexpr int64_t kF32Avx2SplitNMaxM = 9;
 inline constexpr int64_t kF32Avx2SplitNMinK = 128;
 
-// N-contiguous small-M tile width and exact-row limit.
-inline constexpr int64_t kF32Avx2SmallMNBlock = 32;
-inline constexpr int64_t kF32Avx2SmallMMaxM = 3;
+// N-contiguous tiny-M tile width and exact-row limit.
+inline constexpr int64_t kF32Avx2TinyMNBlock = 32;
+inline constexpr int64_t kF32Avx2TinyMaxM = 3;
 
 // N-contiguous driver entry thresholds.
 inline constexpr int64_t kF32Avx2NContigMinK = 8;
@@ -83,10 +83,10 @@ constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
 
 /// @brief Compute strategy for the selected N-contiguous RHS.
 enum class F32NContigStrategy {
-    /// Small M: exact 1/2/3-row tiles over 32-column N blocks with bounded K
+    /// Tiny M: exact 1/2/3-row tiles over 32-column N blocks with bounded K
     /// panels. When `n_full` is zero the remainder path still covers all
     /// columns through 16-column blocks and tail tiles.
-    kSmallM,
+    kTinyM,
     /// 16-column 6/4/2/1-row panel core; the caller owns the remaining N tail.
     kBlockedPanel,
     /// Fewer than 16 columns: tail tiles only. A full 8-column block uses
@@ -97,7 +97,7 @@ enum class F32NContigStrategy {
 /// @brief Pure N-contiguous strategy decision and its full-width core extent.
 ///
 /// `n_full` is a multiple of the selected strategy's N block width. The caller
-/// owns the remaining columns below that alignment: the small-M strategy leaves
+/// owns the remaining columns below that alignment: the tiny-M strategy leaves
 /// fewer than 32 columns (or all columns when `n_full == 0`) for 16-column
 /// blocks and tail tiles; the blocked strategy leaves fewer than 16 columns for
 /// tail tiles; and the tail-only strategy sets `n_full` to zero so tail tiles
@@ -113,9 +113,9 @@ constexpr F32NContigPlan PlanF32NContigAvx2(const GemmArgs& args) noexcept {
         return {.strategy = F32NContigStrategy::kMaskedTailOnly, .n_full = 0};
     }
 
-    if (args.m <= kF32Avx2SmallMMaxM) {
-        return {.strategy = F32NContigStrategy::kSmallM,
-                .n_full = args.n - args.n % kF32Avx2SmallMNBlock};
+    if (args.m <= kF32Avx2TinyMaxM) {
+        return {.strategy = F32NContigStrategy::kTinyM,
+                .n_full = args.n - args.n % kF32Avx2TinyMNBlock};
     }
 
     return {.strategy = F32NContigStrategy::kBlockedPanel,
@@ -125,7 +125,7 @@ constexpr F32NContigPlan PlanF32NContigAvx2(const GemmArgs& args) noexcept {
 /// @brief Whether the N-contiguous AVX2 driver amortizes its setup.
 ///
 /// Multi-row shapes need at least one 8-lane column vector; single-row shapes
-/// stay on scalar until two 32-column small-M blocks are present, where measured
+/// stay on scalar until two 32-column tiny-M blocks are present, where measured
 /// prepared Linear calls start beating the scalar row driver.
 constexpr bool CanUseF32NContigAvx2(int64_t m, int64_t k, int64_t n) noexcept {
     if (k < kF32Avx2NContigMinK) {
@@ -142,7 +142,7 @@ constexpr bool CanUseF32NContigAvx2(int64_t m, int64_t k, int64_t n) noexcept {
 ///
 /// Empty extents and non-unit lhs K / output N strides are rejected first, and
 /// K-contiguous RHS wins over N-contiguous RHS. The N-contiguous driver's
-/// amortization threshold and plan own small-M, narrow-N and K-panel strategy
+/// amortization threshold and plan own tiny-M, narrow-N and K-panel strategy
 /// selection. Callers own the scalar or reference fallback for `kUnsupported`.
 constexpr F32RhsContiguity SelectF32Avx2RhsContiguity(const GemmArgs& args) noexcept {
     if (args.m <= 0 || args.n <= 0 || args.k <= 0 ||

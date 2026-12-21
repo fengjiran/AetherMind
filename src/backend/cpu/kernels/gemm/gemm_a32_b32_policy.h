@@ -139,9 +139,8 @@ constexpr F32NContigPlan PlanF32NContigAvx2(const GemmArgs& args) noexcept {
 
 /// @brief Whether the N-contiguous AVX2 driver amortizes its setup.
 ///
-/// Multi-row shapes need at least one 8-lane column vector; single-row shapes
-/// stay on scalar until two 32-column tiny-M blocks are present, where measured
-/// prepared Linear calls start beating the scalar row driver.
+/// Single-row shapes need two 32-column tiny-M blocks. Most multi-row shapes
+/// need an 8-column block; tall matrices amortize a masked tile as well.
 constexpr bool CanUseF32NContigAvx2(int64_t m, int64_t k, int64_t n) noexcept {
     if (k < kF32Avx2NContigMinK) {
         return false;
@@ -150,7 +149,15 @@ constexpr bool CanUseF32NContigAvx2(int64_t m, int64_t k, int64_t n) noexcept {
     if (m == 1) {
         return n >= kF32Avx2NContigSingleRowMinN;
     }
-    return n >= kF32Avx2NContigMultiRowMinN;
+
+    // The scalar driver has a dedicated four-column tile that wins near the
+    // narrow AVX2 cutoff when K is short and the row count is still modest.
+    constexpr int64_t kNarrowTailMinM = 128;
+    constexpr int64_t kFourColumnTailMinM = 512;
+    constexpr int64_t kFourColumnTailMinK = 32;
+    const bool prefer_scalar_four_columns = n == 4 && m < kFourColumnTailMinM && k < kFourColumnTailMinK;
+    return n >= kF32Avx2NContigMultiRowMinN ||
+           (m >= kNarrowTailMinM && n > 0 && !prefer_scalar_four_columns);
 }
 
 /// @brief Selects the RHS contiguity an AVX2 GEMM can use for pre-validated args.

@@ -306,6 +306,34 @@ TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContigShapesBelowFormerGate) {
     EXPECT_EQ(output.front(), -0x1p-46F);
 }
 
+TEST_F(CPUKernelMatMulAvx2, UsesMaskedFmaForTallNarrowRhs) {
+    constexpr int64_t m = 128;
+    constexpr int64_t k = 8;
+    constexpr int64_t n = 5;
+    constexpr float delta = 0x1p-23F;
+    constexpr int64_t lhs_shape[]{m, k};
+    constexpr int64_t lhs_strides[]{k, 1};
+    constexpr int64_t rhs_shape[]{k, n};
+    constexpr int64_t output_shape[]{m, n};
+    constexpr int64_t row_strides[]{n, 1};
+    std::array<float, m * k> lhs{};
+    std::array<float, k * n> rhs{};
+    std::array<float, m * n> output{};
+    lhs[0] = 1.0F;
+    lhs[2] = 1.0F + delta;
+    rhs[0] = -1.0F;
+    rhs[2 * n] = 1.0F - delta;
+
+    const auto dtype = DataType::Float32();
+    const Status status = RunMatMulEntry({
+            .lhs = TensorView{lhs.data(), dtype, lhs_shape, lhs_strides},
+            .rhs = TensorView{rhs.data(), dtype, rhs_shape, row_strides},
+            .output = MutableTensorView{output.data(), dtype, output_shape, row_strides},
+    });
+    EXPECT_TRUE(status.ok()) << status.ToString();
+    EXPECT_EQ(output.front(), -0x1p-46F);
+}
+
 TEST_F(CPUKernelMatMulAvx2, StridedReductionFallsBackToDoubleAccumulation) {
     ExpectStridedReductionFallsBackToDoubleAccumulation(&cpu::detail::RunMatMulA32B32Avx2Fma);
 }

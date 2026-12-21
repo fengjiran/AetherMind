@@ -195,6 +195,9 @@ TEST(CPUKernelGemmAvx2, NContigMacroBlocksPreserveResultsAndPadding) {
                                      {97, 259, 145, 150},
                                      {101, 257, 263, 268},
                                      {197, 129, 271, 276},
+                                     {129, 129, 1, 3},
+                                     {129, 129, 4, 7},
+                                     {129, 129, 7, 10},
                                      {97, 2049, 3089, 3328}};
     constexpr float padding = 13.0F;
     for (const auto& [m, k, n, rhs_stride]: shapes) {
@@ -234,8 +237,7 @@ TEST(CPUKernelGemmAvx2, NContigMacroBlocksPreserveResultsAndPadding) {
         };
         auto reference_args = args;
         reference_args.c = reinterpret_cast<std::byte*>(reference.data() + 1);
-        ExpectGemmNearReference(args, reference_args,
-                                &cpu::detail::RunGemmA32B32RhsNContigAvx2);
+        ExpectGemmNearReference(args, reference_args, &RunGemmViaSelector);
         EXPECT_EQ(actual.front(), padding);
         EXPECT_EQ(actual.back(), padding);
         for (int64_t row = 0; row < m; ++row) {
@@ -1673,6 +1675,27 @@ TEST(CPUKernelGemmPolicy, RejectsNContigBelowVectorAndRowGates) {
               F32RhsContiguity::kUnsupported);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(4, 15, 128, 7, 1)),
               F32RhsContiguity::kNContig);
+}
+
+TEST(CPUKernelGemmPolicy, RoutesTallNarrowNContigToMaskedTail) {
+    using cpu::detail::F32RhsContiguity;
+    for (int64_t n = 1; n < 8; ++n) {
+        const auto args = MakePlanArgs(128, n, 32, n + 1, 1);
+        EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kNContig);
+        EXPECT_EQ(cpu::detail::PlanF32NContigAvx2(args).strategy, cpu::detail::F32NContigStrategy::kMaskedTailOnly);
+    }
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(128, 5, 8, 5, 1)), F32RhsContiguity::kNContig);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(127, 5, 8, 5, 1)), F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(128, 5, 7, 5, 1)), F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(128, 1, 8, 1, 1)), F32RhsContiguity::kKContig);
+}
+
+TEST(CPUKernelGemmPolicy, RetainsScalarFourColumnTileForShortReductions) {
+    using cpu::detail::F32RhsContiguity;
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(128, 4, 31, 4, 1)), F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(128, 4, 32, 4, 1)), F32RhsContiguity::kNContig);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(511, 4, 8, 4, 1)), F32RhsContiguity::kUnsupported);
+    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(MakePlanArgs(512, 4, 8, 4, 1)), F32RhsContiguity::kNContig);
 }
 
 TEST(CPUKernelGemmPolicy, PrefersKContigWhenBothStridesAreUnit) {

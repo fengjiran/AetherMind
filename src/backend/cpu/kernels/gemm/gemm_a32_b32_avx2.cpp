@@ -412,12 +412,12 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
     auto* output = reinterpret_cast<float*>(args.c);
 
     for (int64_t kb = 0; kb < args.k;) {
-        const int64_t kc_len = std::min(kNContigTinyMKC, args.k - kb);
+        const int64_t kc = std::min(kNContigTinyMKC, args.k - kb);
         const bool accumulate = kb != 0;
-        for (int64_t col = 0; col < n_full; col += kF32Avx2TinyMNBlock) {
+        for (int64_t nb = 0; nb < n_full; nb += kF32Avx2TinyMNBlock) {
             const float* const lhs_row = lhs + kb;
-            const float* const rhs_block = rhs + kb * args.b_k_stride + col;
-            float* const output_block = output + col;
+            const float* const rhs_block = rhs + kb * args.b_k_stride + nb;
+            float* const output_block = output + nb;
             if (args.m == 1) {
                 AccumulateF32TinyMTileNx32Avx2<1, 2>(lhs_row,
                                                      rhs_block,
@@ -425,7 +425,7 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
                                                      args.a_m_stride,
                                                      args.b_k_stride,
                                                      args.c_m_stride,
-                                                     kc_len,
+                                                     kc,
                                                      accumulate);
             } else if (args.m == 2) {
                 AccumulateF32TinyMTileNx32Avx2<2, 2>(lhs_row,
@@ -434,7 +434,7 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
                                                      args.a_m_stride,
                                                      args.b_k_stride,
                                                      args.c_m_stride,
-                                                     kc_len,
+                                                     kc,
                                                      accumulate);
             } else {
                 AccumulateF32TinyMTileNx32Avx2<3, 2>(lhs_row,
@@ -443,11 +443,11 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
                                                      args.a_m_stride,
                                                      args.b_k_stride,
                                                      args.c_m_stride,
-                                                     kc_len,
+                                                     kc,
                                                      accumulate);
             }
         }
-        kb += kc_len;
+        kb += kc;
     }
 }
 

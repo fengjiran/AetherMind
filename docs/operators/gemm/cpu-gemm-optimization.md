@@ -477,6 +477,12 @@ descriptor-owned recipe、inference 注入和 exact artifact key 已实现。`cp
 
 退出条件：Prefill canonical geomean 稳定提升；block/tile 参数有反汇编、cache counter 和 benchmark 支持；workspace size/alignment/lifetime 端到端验证；Execute 保持零分配。
 
+### FP32 AVX2 N 连续直连五层循环
+
+命中 N 连续 AVX2 且 `M>=4, N>=16` 时，`kBlockedPanel` 的 16 列对齐主体按 `Nc → Kc → Mc → Nr → Mr` 遍历，取 `NC=128, KC=128, MC=96`。`Nc` 缩短 C 跨 K 面板的重访距离，每个列宏块会重访 A。`Mc` 缩小单次复用的 A 工作集，每个行宏块会重访该 B 面板。驱动直接读取 A/B，复用现有微核，无额外工作区。每个输出块保持升序 K，首面板覆盖，后续累加。小 M、窄 N 和余列使用各自的驱动。
+
+历史实验通过 registered/prepared N 连续 Linear 和 MatMul，对照了热缓存与 streaming 下的旧三层驱动和五层方案，并分别测了 `Nc`、`Mc`。结果覆盖较大 M/N、短 K、不同 B 行距及宏块边界，记录了大 M 的收益和部分较小 M 的回退。临时 B 打包需单独测量复制开销和工作区成本。[历史 A/B](benchmarks/54h5mmi-gemm.md#fp32-avx2-n-连续五层直连宏分块)
+
 ### fused Linear consumers
 
 目标是让 fused semantic operators 复用同一 GEMM engine，同时保持 graph/operator 与 backend 边界。

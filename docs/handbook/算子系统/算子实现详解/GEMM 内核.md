@@ -569,8 +569,8 @@ N 尾和 M 尾的语义：
 当 RHS 是 `[K, N]` 行主序（`b_n_stride == 1`，`b_k_stride` 可大于 1）且满足 `CanUseF32NContigAvx2`（`K>=8`；`M==1` 要求 `N>=64`，`M>=2` 要求 `N>=8`）时，调用方选择 `RunGemmA32B32RhsNContigAvx2`。入口先调用 `PlanF32NContigAvx2`，按形状选择 `kMaskedTailOnly`、`kSmallM` 或 `kBlockedPanel`，再由 `RunNContigPlanAvx2` 分发；计划只含纯策略与 `n_full`，没有运行期 autotune。
 
 - `kMaskedTailOnly`（`N<16`）：主体不运行，`RunNContigTailAvx2` 用 8 列尾块覆盖全部列；8～15 列的首个 8 列块走满宽路径。
-- `kSmallM`（`M<=3`、`N>=16`）：`RunNContigSmallMDriverAvx2` 以 `n_full = N - N%32` 覆盖 32 列对齐区，使用 KC=64 和精确 1/2/3 行 tile `AccumulateF32SmallMTileNx32Avx2<Rows, 2>`。每个 K 步加载四个 8-wide B 向量并广播 A 行（Rows=3 按单向量更新累加器，避免 12 个累加器与临时向量溢出）；`kb==0` 覆盖写输出，后续 panel 在 store 时累加。余下不足 32 列由 `RunNContigSmallMRemainderAvx2` 处理：若余量 >=16 先走独立的 16 列共享 Nx16 内核块，再对余下不足 16 列调用尾块；`M=3` 时 16 列块使用 `AccumulateF32TileNx16Avx2<3>`，尾块使用 3 行 `AccumulateF32NContigTileNx8Avx2<3>`。16 列余块使用独立 helper，避免给 `RunNContigDriverAvx2` 增加调用者而改变 blocked 入口的内联与寄存器分配。
-- `kBlockedPanel`（`M>=4`、`N>=16`）：核心 `RunNContigDriverAvx2` 覆盖 `n_full = N - N%16`，`RunNContigTailAvx2` 以独立函数覆盖不足 16 列的 N 尾，保持主体内联代码生成不变。
+- `kSmallM`（`M<=3`、`N>=16`）：`RunNContigSmallMDriverAvx2` 以 `n_full = N - N%32` 覆盖 32 列对齐区，使用 KC=64 和精确 1/2/3 行 tile `AccumulateF32SmallMTileNx32Avx2<Rows, 2>`。每个 K 步加载四个 8-wide B 向量并广播 A 行（Rows=3 按单向量更新累加器，避免 12 个累加器与临时向量溢出）；`kb==0` 覆盖写输出，后续 panel 在 store 时累加。余下不足 32 列由 `RunNContigSmallMRemainderAvx2` 处理：若余量 >=16 先走独立的 16 列共享 Nx16 内核块，再对余下不足 16 列调用尾块；`M=3` 时 16 列块使用 `AccumulateF32TileNx16Avx2<3>`，尾块使用 3 行 `AccumulateF32NContigTileNx8Avx2<3>`。
+- `kBlockedPanel`（`M>=4`、`N>=16`）：核心默认由 `RunNContigDriverAvx2` 按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 五层分块覆盖 `n_full = N - N%16`，`RunNContigTailAvx2` 以独立函数覆盖不足 16 列的 N 尾，保持主体内联代码生成不变。
 - 16 列主体与 F32 blocked、packed-B、A32×B16、A16×B16 共用模板 `AccumulateF32TileNx16Avx2`，通过 `rhs_k_stride` 访问原始 RHS 行距；每列块内用两个 8-wide load 读取 16 个权重，A 行广播，blocked 按 6/4/2/1 行贪心累加（6/4 行 K 展开 2，2/1 行 K 展开 4），小 M 余块在 `M=3` 时使用 3 行实例。每个 K panel 深度 128；`kb == 0` 的首个 panel 覆盖写输出，后续 panel 先计算本 panel 的 K 归约，在写回时加到已有输出部分和上。
 - 不足 16 列的 N 尾由 `RunNContigTailAvx2` 调用独立的 8 列 `AccumulateF32NContigTileNx8Avx2`：按 8 列分块；每行在 K 方向按奇偶 K 步维护两条独立累加链，`KUnroll=4` 主循环依次推进偶数、奇数、偶数、奇数步，余数步沿用奇偶链，写回前先合并两条链；8～15 列时在 K 循环外分派到 `Masked=false` 的满宽版本，首个 8 列块用 `_mm256_loadu_ps` / `_mm256_storeu_ps`，剩余 1..7 列仍走对应列 mask 的 `maskload` / `maskstore`；1～7 列直接走 masked 尾块。尾块同样按 6/4/3/2/1 行贪心与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足 `CanUseF32NContigAvx2`，或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。该阈值的来源：`N<8` 或单行 `N<64` 的窄形状在 prepared Linear 对照中仍由 scalar 更快，多行与单行大 N 的小 M 形状改用 `kSmallM` 后稳定领先。
@@ -808,7 +808,7 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 |---|---|---|---|
 | F32 K 连续 16 列复用 | `col(16) → row(3/2/1) → col(4/2/1) → K` | 每组 16 个权重行跨全部 3/2/1 行块 | 无 B panel；短 K/窄 N 不走 |
 | F32 N 连续 `kSmallM` | `kb(64) → col(32) → exact row(1/2/3) → K` | 同一 32 列权重在精确 M 行间复用 | 余下 <32 列走独立 16 列块 + masked 尾块；每 KC=64 panel 读改写 C |
-| F32 N 连续 `kBlockedPanel` | `kb(128) → col(16) → row(6/4/2/1) → K` | 同一 16 列权重在 6/4/2/1 行间复用 | 每个 K panel 读改写 C；N 尾 masked AVX2 独立 kb 循环；步长敏感 |
+| F32 N 连续 `kBlockedPanel` | `Nc(128) → Kc(128) → Mc(96) → Nr(16) → Mr(6/4/2/1) → K` | 在推进 N 宏块前完成同一 C 列块的全部 K 面板 | 每个 K 面板读改写 C，N 尾走独立 AVX2 驱动，性能对形状和步幅敏感 |
 | F32 direct-A blocked | `nb(16) → kb → 6/4/3/2/1 行` | 16 列 B 行跨整个 K 顺序读取，C 的 M×16 切片跨 K panel 复用 | A 行按 N 块重复读 |
 | F32 packed-B blocked | `kb → mb(48) → nb(16)` | A panel 跨全部 N | B artifact 按 M 块重复读 |
 | B16 direct-A | `kb → mb(252) → nb` | B panel 跨 252 行 | A 足迹最多 504 KiB |

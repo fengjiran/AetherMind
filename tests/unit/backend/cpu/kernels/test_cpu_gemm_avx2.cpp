@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <limits>
 #include <memory>
@@ -178,6 +179,63 @@ TEST(CPUKernelGemmAvx2, NContigPaddedRowsAndTailsMatchReference) {
         for (int64_t row = 0; row < m; ++row) {
             for (int64_t col = n; col < output_m_stride; ++col) {
                 EXPECT_EQ(candidate_output[static_cast<size_t>(row * output_m_stride + col)], 13.0F);
+            }
+        }
+    }
+}
+
+TEST(CPUKernelGemmAvx2, NContigMacroBlocksPreserveResultsAndPadding) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
+
+    constexpr int64_t shapes[][3] = {{95, 127, 127}, {96, 128, 128}, {97, 129, 129}, {97, 259, 145}, {101, 257, 263}, {197, 129, 271}};
+    constexpr float padding = 13.0F;
+    for (const auto& [m, k, n]: shapes) {
+        SCOPED_TRACE(testing::Message() << "M=" << m << " K=" << k << " N=" << n);
+        const int64_t lhs_stride = k + 3;
+        const int64_t rhs_stride = n + 5;
+        const int64_t output_stride = n + 4;
+        std::vector<float> lhs(static_cast<size_t>(m * lhs_stride));
+        std::vector<float> rhs(static_cast<size_t>(k * rhs_stride));
+        FillValues(lhs);
+        FillValues(rhs);
+        for (float& value: lhs) {
+            value /= 7.0F;
+        }
+        for (float& value: rhs) {
+            value /= 11.0F;
+        }
+
+        std::vector<float> actual(static_cast<size_t>(m * output_stride + 2), padding);
+        for (int64_t row = 0; row < m; ++row) {
+            std::fill_n(actual.data() + 1 + row * output_stride, n,
+                        std::numeric_limits<float>::quiet_NaN());
+        }
+        auto reference = actual;
+        const cpu::detail::GemmArgs args{
+                .a = reinterpret_cast<const std::byte*>(lhs.data()),
+                .b = reinterpret_cast<const std::byte*>(rhs.data()),
+                .c = reinterpret_cast<std::byte*>(actual.data() + 1),
+                .m = m,
+                .n = n,
+                .k = k,
+                .a_m_stride = lhs_stride,
+                .a_k_stride = 1,
+                .b_k_stride = rhs_stride,
+                .b_n_stride = 1,
+                .c_m_stride = output_stride,
+                .c_n_stride = 1,
+        };
+        auto reference_args = args;
+        reference_args.c = reinterpret_cast<std::byte*>(reference.data() + 1);
+        ExpectGemmNearReference(args, reference_args,
+                                &cpu::detail::RunGemmA32B32RhsNContigAvx2);
+        EXPECT_EQ(actual.front(), padding);
+        EXPECT_EQ(actual.back(), padding);
+        for (int64_t row = 0; row < m; ++row) {
+            for (int64_t col = n; col < output_stride; ++col) {
+                EXPECT_EQ(actual[static_cast<size_t>(1 + row * output_stride + col)], padding);
             }
         }
     }

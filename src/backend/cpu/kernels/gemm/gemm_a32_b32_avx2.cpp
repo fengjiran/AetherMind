@@ -247,67 +247,77 @@ void RunKContigDriverAvx2(const GemmArgs& args,
     }
 }
 
-// Covers the 16-aligned N core only; the caller owns the N tail.
-void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
+// Finish all K panels of a C column block before advancing N. Split M on
+// multiples of MR so interior macro blocks do not introduce smaller tiles.
+AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    static_assert(kGemmAvx2NContigMC % kGemmAvx2MR6 == 0 &&
+                  kGemmAvx2NContigNC % kGemmAvx2NR == 0);
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
-    // Limit the number of strided rhs rows touched before advancing N.
-    for (int64_t kb = 0; kb < args.k;) {
-        const int64_t kc_len = std::min(kGemmAvx2NContigKC, args.k - kb);
-        const bool accumulate = kb != 0;
-        for (int64_t col = 0; col < n_full; col += kGemmAvx2NR) {
-            const float* rhs_block = rhs + kb * args.b_k_stride + col;
-            for (int64_t row = 0; row < args.m;) {
-                if (const int64_t remaining = args.m - row; remaining >= kGemmAvx2MR6) {
-                    AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 2>(
-                            lhs + row * args.a_m_stride + kb,
-                            rhs_block,
-                            kc_len,
-                            args.c_m_stride,
-                            output + row * args.c_m_stride + col,
-                            args.a_m_stride,
-                            args.b_k_stride,
-                            accumulate);
-                    row += kGemmAvx2MR6;
-                } else if (remaining >= 4) {
-                    AccumulateF32TileNx16Avx2<4, 2>(
-                            lhs + row * args.a_m_stride + kb,
-                            rhs_block,
-                            kc_len,
-                            args.c_m_stride,
-                            output + row * args.c_m_stride + col,
-                            args.a_m_stride,
-                            args.b_k_stride,
-                            accumulate);
-                    row += 4;
-                } else if (remaining >= 2) {
-                    AccumulateF32TileNx16Avx2<2>(
-                            lhs + row * args.a_m_stride + kb,
-                            rhs_block,
-                            kc_len,
-                            args.c_m_stride,
-                            output + row * args.c_m_stride + col,
-                            args.a_m_stride,
-                            args.b_k_stride,
-                            accumulate);
-                    row += 2;
-                } else {
-                    AccumulateF32TileNx16Avx2<1>(
-                            lhs + row * args.a_m_stride + kb,
-                            rhs_block,
-                            kc_len,
-                            args.c_m_stride,
-                            output + row * args.c_m_stride + col,
-                            args.a_m_stride,
-                            args.b_k_stride,
-                            accumulate);
-                    row += 1;
+
+    for (int64_t col_begin = 0; col_begin < n_full;) {
+        const int64_t col_end = col_begin + std::min(kGemmAvx2NContigNC, n_full - col_begin);
+        for (int64_t kb = 0; kb < args.k;) {
+            const int64_t kc_len = std::min(kGemmAvx2NContigKC, args.k - kb);
+            const bool accumulate = kb != 0;
+            for (int64_t row_begin = 0; row_begin < args.m;) {
+                const int64_t row_end = row_begin + std::min(kGemmAvx2NContigMC, args.m - row_begin);
+                for (int64_t col = col_begin; col < col_end; col += kGemmAvx2NR) {
+                    const float* rhs_block = rhs + kb * args.b_k_stride + col;
+                    for (int64_t row = row_begin; row < row_end;) {
+                        if (const int64_t remaining = row_end - row; remaining >= kGemmAvx2MR6) {
+                            AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 2>(
+                                    lhs + row * args.a_m_stride + kb,
+                                    rhs_block,
+                                    kc_len,
+                                    args.c_m_stride,
+                                    output + row * args.c_m_stride + col,
+                                    args.a_m_stride,
+                                    args.b_k_stride,
+                                    accumulate);
+                            row += kGemmAvx2MR6;
+                        } else if (remaining >= 4) {
+                            AccumulateF32TileNx16Avx2<4, 2>(
+                                    lhs + row * args.a_m_stride + kb,
+                                    rhs_block,
+                                    kc_len,
+                                    args.c_m_stride,
+                                    output + row * args.c_m_stride + col,
+                                    args.a_m_stride,
+                                    args.b_k_stride,
+                                    accumulate);
+                            row += 4;
+                        } else if (remaining >= 2) {
+                            AccumulateF32TileNx16Avx2<2>(
+                                    lhs + row * args.a_m_stride + kb,
+                                    rhs_block,
+                                    kc_len,
+                                    args.c_m_stride,
+                                    output + row * args.c_m_stride + col,
+                                    args.a_m_stride,
+                                    args.b_k_stride,
+                                    accumulate);
+                            row += 2;
+                        } else {
+                            AccumulateF32TileNx16Avx2<1>(
+                                    lhs + row * args.a_m_stride + kb,
+                                    rhs_block,
+                                    kc_len,
+                                    args.c_m_stride,
+                                    output + row * args.c_m_stride + col,
+                                    args.a_m_stride,
+                                    args.b_k_stride,
+                                    accumulate);
+                            row += 1;
+                        }
+                    }
                 }
+                row_begin = row_end;
             }
+            kb += kc_len;
         }
-        kb += kc_len;
+        col_begin = col_end;
     }
 }
 

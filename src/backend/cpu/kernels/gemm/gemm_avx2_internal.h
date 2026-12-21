@@ -22,6 +22,8 @@ namespace aethermind::cpu::detail {
 
 inline constexpr int64_t kGemmAvx2PanelKC = 512;
 inline constexpr int64_t kGemmAvx2NContigKC = 128;
+inline constexpr int64_t kGemmAvx2NContigNC = 128;
+inline constexpr int64_t kGemmAvx2NContigMC = 96;
 inline constexpr int64_t kGemmAvx2NR = 16;
 inline constexpr int64_t kGemmAvx2MR6 = 6;
 inline constexpr int64_t kGemmAvx2MB = 48;

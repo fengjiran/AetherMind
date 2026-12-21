@@ -389,42 +389,39 @@ AM_NOINLINE void RunNContigSmallMDriverAvx2(const GemmArgs& args, int64_t n_full
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t lhs_m_stride = args.a_m_stride;
-    const int64_t rhs_k_stride = args.b_k_stride;
-    const int64_t output_m_stride = args.c_m_stride;
 
     for (int64_t kb = 0; kb < args.k;) {
         const int64_t kc_len = std::min(kNContigSmallMKC, args.k - kb);
         const bool accumulate = kb != 0;
         for (int64_t col = 0; col < n_full; col += kF32Avx2SmallMNBlock) {
             const float* const lhs_row = lhs + kb;
-            const float* const rhs_block = rhs + kb * rhs_k_stride + col;
+            const float* const rhs_block = rhs + kb * args.b_k_stride + col;
             float* const output_block = output + col;
             if (args.m == 1) {
                 AccumulateF32SmallMTileNx32Avx2<1, 2>(lhs_row,
                                                       rhs_block,
                                                       output_block,
-                                                      lhs_m_stride,
-                                                      rhs_k_stride,
-                                                      output_m_stride,
+                                                      args.a_m_stride,
+                                                      args.b_k_stride,
+                                                      args.c_m_stride,
                                                       kc_len,
                                                       accumulate);
             } else if (args.m == 2) {
                 AccumulateF32SmallMTileNx32Avx2<2, 2>(lhs_row,
                                                       rhs_block,
                                                       output_block,
-                                                      lhs_m_stride,
-                                                      rhs_k_stride,
-                                                      output_m_stride,
+                                                      args.a_m_stride,
+                                                      args.b_k_stride,
+                                                      args.c_m_stride,
                                                       kc_len,
                                                       accumulate);
             } else {
                 AccumulateF32SmallMTileNx32Avx2<3, 2>(lhs_row,
                                                       rhs_block,
                                                       output_block,
-                                                      lhs_m_stride,
-                                                      rhs_k_stride,
-                                                      output_m_stride,
+                                                      args.a_m_stride,
+                                                      args.b_k_stride,
+                                                      args.c_m_stride,
                                                       kc_len,
                                                       accumulate);
             }

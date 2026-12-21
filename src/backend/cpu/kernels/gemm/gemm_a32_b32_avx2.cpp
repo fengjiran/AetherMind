@@ -247,24 +247,45 @@ void RunKContigDriverAvx2(const GemmArgs& args,
     }
 }
 
+// Store each 16-column block as consecutive 16-float rows in K order.
+void PackNContigBPanelAvx2(const float* rhs, int64_t rhs_k_stride,
+                           int64_t kc_len, int64_t columns, float* packed) noexcept {
+    const int64_t tile_stride = kc_len * kGemmAvx2NR;
+    for (int64_t k = 0; k < kc_len; ++k) {
+        const float* row = rhs + k * rhs_k_stride;
+        for (int64_t col = 0; col < columns; col += kGemmAvx2NR) {
+            float* out = packed + col / kGemmAvx2NR * tile_stride + k * kGemmAvx2NR;
+            _mm256_store_ps(out, _mm256_loadu_ps(row + col));
+            _mm256_store_ps(out + 8, _mm256_loadu_ps(row + col + 8));
+        }
+    }
+}
+
 // Finish all K panels of a C column block before advancing N. Split M on
 // multiples of MR so interior macro blocks do not introduce smaller tiles.
+template<bool PackB>
 AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    static_assert(kGemmAvx2NContigMC % kGemmAvx2MR6 == 0 &&
-                  kGemmAvx2NContigNC % kGemmAvx2NR == 0);
+    static_assert(kGemmAvx2NContigMC % kGemmAvx2MR6 == 0 && kGemmAvx2NContigNC % kGemmAvx2NR == 0);
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
+    const int64_t rhs_k_stride = PackB ? kGemmAvx2NR : args.b_k_stride;
+    alignas(64) float packed_b[PackB ? kGemmAvx2NContigNC * kGemmAvx2NContigKC : 1];
 
     for (int64_t col_begin = 0; col_begin < n_full;) {
         const int64_t col_end = col_begin + std::min(kGemmAvx2NContigNC, n_full - col_begin);
         for (int64_t kb = 0; kb < args.k;) {
             const int64_t kc_len = std::min(kGemmAvx2NContigKC, args.k - kb);
             const bool accumulate = kb != 0;
+            if constexpr (PackB) {
+                PackNContigBPanelAvx2(rhs + kb * args.b_k_stride + col_begin,
+                                      args.b_k_stride, kc_len, col_end - col_begin, packed_b);
+            }
             for (int64_t row_begin = 0; row_begin < args.m;) {
                 const int64_t row_end = row_begin + std::min(kGemmAvx2NContigMC, args.m - row_begin);
                 for (int64_t col = col_begin; col < col_end; col += kGemmAvx2NR) {
-                    const float* rhs_block = rhs + kb * args.b_k_stride + col;
+                    const float* rhs_block = PackB ? packed_b + (col - col_begin) * kc_len
+                                                   : rhs + kb * args.b_k_stride + col;
                     for (int64_t row = row_begin; row < row_end;) {
                         if (const int64_t remaining = row_end - row; remaining >= kGemmAvx2MR6) {
                             AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 2>(
@@ -274,7 +295,7 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                                     args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
-                                    args.b_k_stride,
+                                    rhs_k_stride,
                                     accumulate);
                             row += kGemmAvx2MR6;
                         } else if (remaining >= 4) {
@@ -285,7 +306,7 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                                     args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
-                                    args.b_k_stride,
+                                    rhs_k_stride,
                                     accumulate);
                             row += 4;
                         } else if (remaining >= 2) {
@@ -296,7 +317,7 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                                     args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
-                                    args.b_k_stride,
+                                    rhs_k_stride,
                                     accumulate);
                             row += 2;
                         } else {
@@ -307,7 +328,7 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                                     args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
-                                    args.b_k_stride,
+                                    rhs_k_stride,
                                     accumulate);
                             row += 1;
                         }
@@ -553,7 +574,12 @@ void RunNContigPlanAvx2(const GemmArgs& args, const F32NContigPlan& plan) noexce
             }
             return;
         case F32NContigStrategy::kBlockedPanel:
-            RunNContigDriverAvx2(args, plan.n_full);
+            if (ShouldPackB(args)) {
+                RunNContigDriverAvx2<true>(args, plan.n_full);
+            } else {
+                RunNContigDriverAvx2<false>(args, plan.n_full);
+            }
+
             if (plan.n_full < args.n) {
                 RunNContigTailAvx2(args, plan.n_full);
             }

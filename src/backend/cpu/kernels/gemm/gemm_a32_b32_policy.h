@@ -83,14 +83,18 @@ constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
 
 /// @brief Compute strategy for the selected N-contiguous RHS.
 enum class F32NContigStrategy {
-    /// Tiny M: exact 1/2/3-row tiles over 32-column N blocks with bounded K
-    /// panels. When `n_full` is zero the remainder path still covers all
-    /// columns through 16-column blocks and tail tiles.
+    /// Tiny M: exact 1/2/3-row tiles over 32-column N blocks with KC=64
+    /// K panels. The remainder path covers a 16-column block when at least
+    /// 16 columns remain plus 8-column full/masked tail tiles; when `n_full`
+    /// is zero it covers all columns.
     kTinyM,
-    /// 16-column 6/4/2/1-row panel core; the caller owns the remaining N tail.
+    /// 16-column 6/4/2/1-row register-blocked core with Nc/Kc/Mc/Nr/Mr
+    /// blocking and optional local B packing for large strided shapes; the
+    /// caller owns the remaining N tail.
     kBlockedPanel,
-    /// Fewer than 16 columns: tail tiles only. A full 8-column block uses
-    /// unmasked vector loads/stores and the remaining columns use masks.
+    /// Fewer than 16 columns: tail tiles only. When at least 8 columns exist,
+    /// the first 8-column block uses unmasked vector loads/stores and the
+    /// remaining columns use masked loads/stores; shorter tails are all masked.
     kMaskedTailOnly
 };
 
@@ -106,6 +110,17 @@ struct F32NContigPlan {
     F32NContigStrategy strategy;
     int64_t n_full;
 };
+
+/// @brief Whether large strided N-contiguous shapes benefit from local B packing.
+constexpr bool ShouldPackB(const GemmArgs& args) noexcept {
+    constexpr int64_t kPackBMinM = 8;
+    constexpr int64_t kPackBMinK = 2048;
+    constexpr int64_t kPackBMinN = 3072;
+    constexpr int64_t kPackBStrideMultiple = 1024 / sizeof(float);
+    return args.m >= kPackBMinM && args.k >= kPackBMinK &&
+           args.n >= kPackBMinN && args.b_k_stride >= args.n &&
+           args.b_k_stride % kPackBStrideMultiple == 0;
+}
 
 /// @brief Selects the ordered N-contiguous strategy for pre-validated args.
 constexpr F32NContigPlan PlanF32NContigAvx2(const GemmArgs& args) noexcept {

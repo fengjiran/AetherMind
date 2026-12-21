@@ -189,15 +189,20 @@ TEST(CPUKernelGemmAvx2, NContigMacroBlocksPreserveResultsAndPadding) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
 
-    constexpr int64_t shapes[][3] = {{95, 127, 127}, {96, 128, 128}, {97, 129, 129}, {97, 259, 145}, {101, 257, 263}, {197, 129, 271}};
+    constexpr int64_t shapes[][4] = {{95, 127, 127, 132},
+                                     {96, 128, 128, 133},
+                                     {97, 129, 129, 134},
+                                     {97, 259, 145, 150},
+                                     {101, 257, 263, 268},
+                                     {197, 129, 271, 276},
+                                     {97, 2049, 3089, 3328}};
     constexpr float padding = 13.0F;
-    for (const auto& [m, k, n]: shapes) {
+    for (const auto& [m, k, n, rhs_stride]: shapes) {
         SCOPED_TRACE(testing::Message() << "M=" << m << " K=" << k << " N=" << n);
         const int64_t lhs_stride = k + 3;
-        const int64_t rhs_stride = n + 5;
         const int64_t output_stride = n + 4;
-        std::vector<float> lhs(static_cast<size_t>(m * lhs_stride));
-        std::vector<float> rhs(static_cast<size_t>(k * rhs_stride));
+        std::vector<float> lhs(static_cast<size_t>((m - 1) * lhs_stride + k));
+        std::vector<float> rhs(static_cast<size_t>(1 + (k - 1) * rhs_stride + n));
         FillValues(lhs);
         FillValues(rhs);
         for (float& value: lhs) {
@@ -215,7 +220,7 @@ TEST(CPUKernelGemmAvx2, NContigMacroBlocksPreserveResultsAndPadding) {
         auto reference = actual;
         const cpu::detail::GemmArgs args{
                 .a = reinterpret_cast<const std::byte*>(lhs.data()),
-                .b = reinterpret_cast<const std::byte*>(rhs.data()),
+                .b = reinterpret_cast<const std::byte*>(rhs.data() + 1),
                 .c = reinterpret_cast<std::byte*>(actual.data() + 1),
                 .m = m,
                 .n = n,
@@ -1629,6 +1634,19 @@ TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {
             cpu::detail::PlanF32NContigAvx2(MakePlanArgs(4, 31, 128, 5, 1));
     EXPECT_EQ(blocked_narrow.strategy, F32NContigStrategy::kBlockedPanel);
     EXPECT_EQ(blocked_narrow.n_full, 16);
+}
+
+TEST(CPUKernelGemmPolicy, LimitsNContigBPackingToLargeStridedShapes) {
+    const auto plan = cpu::detail::PlanF32NContigAvx2(MakePlanArgs(8, 3072, 2048, 3072, 1));
+    EXPECT_EQ(plan.strategy, cpu::detail::F32NContigStrategy::kBlockedPanel);
+    EXPECT_TRUE(cpu::detail::ShouldPackB(MakePlanArgs(8, 3072, 2048, 3072, 1)));
+    EXPECT_TRUE(cpu::detail::ShouldPackB(MakePlanArgs(97, 3089, 2049, 3328, 1)));
+    EXPECT_FALSE(cpu::detail::ShouldPackB(MakePlanArgs(7, 3072, 2048, 3072, 1)));
+    EXPECT_FALSE(cpu::detail::ShouldPackB(MakePlanArgs(8, 3071, 2048, 3072, 1)));
+    EXPECT_FALSE(cpu::detail::ShouldPackB(MakePlanArgs(8, 3072, 2047, 3072, 1)));
+    EXPECT_FALSE(cpu::detail::ShouldPackB(MakePlanArgs(8, 3072, 2048, 3073, 1)));
+    EXPECT_FALSE(cpu::detail::ShouldPackB(MakePlanArgs(8, 3072, 2048, 0, 1)));
+    EXPECT_FALSE(cpu::detail::ShouldPackB(MakePlanArgs(8, 3072, 2048, 2560, 1)));
 }
 
 TEST(CPUKernelGemmPolicy, SelectsNContigForProfitableTinyMShapes) {

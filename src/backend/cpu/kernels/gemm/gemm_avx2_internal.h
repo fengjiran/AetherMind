@@ -960,21 +960,57 @@ void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
         b_row += rhs_k_stride;
     };
 
-    int64_t k = 0;
-    for (; k + KUnroll <= kc_len; k += KUnroll) {
-        process_k(k);
-        if constexpr (KUnroll >= 2) {
-            process_k(k + 1);
+    if constexpr (Rows == 1 && KUnroll == 2) {
+        // Pair K steps into even/odd chains to hide FMA latency with four
+        // output vectors, then merge before the store.
+        __m256 o00 = _mm256_setzero_ps();
+        __m256 o01 = _mm256_setzero_ps();
+        __m256 o02 = _mm256_setzero_ps();
+        __m256 o03 = _mm256_setzero_ps();
+        auto process_odd_k = [&](int64_t inner_k) noexcept {
+            const __m256 b0 = _mm256_loadu_ps(b_row);
+            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+            const __m256 b2 = _mm256_loadu_ps(b_row + 16);
+            const __m256 b3 = _mm256_loadu_ps(b_row + 24);
+            const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
+            o00 = _mm256_fmadd_ps(a0, b0, o00);
+            o01 = _mm256_fmadd_ps(a0, b1, o01);
+            o02 = _mm256_fmadd_ps(a0, b2, o02);
+            o03 = _mm256_fmadd_ps(a0, b3, o03);
+            b_row += rhs_k_stride;
+        };
+
+        int64_t k = 0;
+        for (; k + 2 <= kc_len; k += 2) {
+            process_k(k);
+            process_odd_k(k + 1);
         }
 
-        if constexpr (KUnroll >= 4) {
-            process_k(k + 2);
-            process_k(k + 3);
+        if (k < kc_len) {
+            process_k(k);
         }
-    }
 
-    for (; k < kc_len; ++k) {
-        process_k(k);
+        s00 = _mm256_add_ps(s00, o00);
+        s01 = _mm256_add_ps(s01, o01);
+        s02 = _mm256_add_ps(s02, o02);
+        s03 = _mm256_add_ps(s03, o03);
+    } else {
+        int64_t k = 0;
+        for (; k + KUnroll <= kc_len; k += KUnroll) {
+            process_k(k);
+            if constexpr (KUnroll >= 2) {
+                process_k(k + 1);
+            }
+
+            if constexpr (KUnroll >= 4) {
+                process_k(k + 2);
+                process_k(k + 3);
+            }
+        }
+
+        for (; k < kc_len; ++k) {
+            process_k(k);
+        }
     }
 
     float* out = output;

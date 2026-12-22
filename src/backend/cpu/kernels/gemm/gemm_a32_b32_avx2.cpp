@@ -44,104 +44,104 @@ __m256i MakeTailMaskAvx2(int64_t active_lanes) noexcept {
 }
 
 template<bool Masked>
-void RunNContigRemainder8ColAvx2(const float* lhs,
-                                 const float* rhs,
+void RunNContigRemainder8ColAvx2(const float* buf_a,
+                                 const float* buf_b,
                                  float* output,
-                                 int64_t m,
+                                 int64_t rows,
                                  int64_t lhs_m_stride,
                                  int64_t rhs_k_stride,
                                  int64_t output_m_stride,
                                  int64_t kc,
                                  __m256i mask,
                                  bool accumulate) noexcept {
-    for (int64_t row = 0; row < m;) {
-        if (const int64_t remaining = m - row; remaining >= kGemmAvx2MR6) {
+    for (int64_t mb = 0; mb < rows;) {
+        if (const int64_t remaining = rows - mb; remaining >= kGemmAvx2MR6) {
             AccumulateF32TileNx8Avx2<kGemmAvx2MR6, 4, Masked>(
-                    lhs + row * lhs_m_stride,
-                    rhs,
-                    output + row * output_m_stride,
+                    buf_a + mb * lhs_m_stride,
+                    buf_b,
+                    output + mb * output_m_stride,
                     lhs_m_stride,
                     rhs_k_stride,
                     output_m_stride,
                     kc,
                     mask,
                     accumulate);
-            row += kGemmAvx2MR6;
+            mb += kGemmAvx2MR6;
         } else if (remaining >= 4) {
             AccumulateF32TileNx8Avx2<4, 4, Masked>(
-                    lhs + row * lhs_m_stride,
-                    rhs,
-                    output + row * output_m_stride,
+                    buf_a + mb * lhs_m_stride,
+                    buf_b,
+                    output + mb * output_m_stride,
                     lhs_m_stride,
                     rhs_k_stride,
                     output_m_stride,
                     kc,
                     mask,
                     accumulate);
-            row += 4;
+            mb += 4;
         } else if (remaining >= 3) {
             AccumulateF32TileNx8Avx2<3, 4, Masked>(
-                    lhs + row * lhs_m_stride,
-                    rhs,
-                    output + row * output_m_stride,
+                    buf_a + mb * lhs_m_stride,
+                    buf_b,
+                    output + mb * output_m_stride,
                     lhs_m_stride,
                     rhs_k_stride,
                     output_m_stride,
                     kc,
                     mask,
                     accumulate);
-            row += 3;
+            mb += 3;
         } else if (remaining >= 2) {
             AccumulateF32TileNx8Avx2<2, 4, Masked>(
-                    lhs + row * lhs_m_stride,
-                    rhs,
-                    output + row * output_m_stride,
+                    buf_a + mb * lhs_m_stride,
+                    buf_b,
+                    output + mb * output_m_stride,
                     lhs_m_stride,
                     rhs_k_stride,
                     output_m_stride,
                     kc,
                     mask,
                     accumulate);
-            row += 2;
+            mb += 2;
         } else {
             AccumulateF32TileNx8Avx2<1, 4, Masked>(
-                    lhs + row * lhs_m_stride,
-                    rhs,
-                    output + row * output_m_stride,
+                    buf_a + mb * lhs_m_stride,
+                    buf_b,
+                    output + mb * output_m_stride,
                     lhs_m_stride,
                     rhs_k_stride,
                     output_m_stride,
                     kc,
                     mask,
                     accumulate);
-            row += 1;
+            mb += 1;
         }
     }
 }
 
 // Tiny-M 16-column remainder tile, dispatching the exact 1/2/3-row kernels.
-void RunNContigRemainder16ColAvx2(const float* lhs,
-                                  const float* rhs,
+void RunNContigRemainder16ColAvx2(const float* buf_a,
+                                  const float* buf_b,
                                   float* output,
-                                  int64_t m,
+                                  int64_t rows,
                                   int64_t lhs_m_stride,
                                   int64_t rhs_k_stride,
                                   int64_t output_m_stride,
                                   int64_t kc,
                                   bool accumulate) noexcept {
-    AM_DCHECK(m >= 1 && m <= kF32Avx2TinyMaxM);
-    if (m == 1) {
-        AccumulateF32TileNx16Avx2<1>(lhs,
-                                     rhs,
+    AM_DCHECK(rows >= 1 && rows <= kF32Avx2TinyMaxM);
+    if (rows == 1) {
+        AccumulateF32TileNx16Avx2<1>(buf_a,
+                                     buf_b,
                                      output,
                                      lhs_m_stride,
                                      rhs_k_stride,
                                      output_m_stride,
                                      kc,
                                      accumulate);
-    } else if (m == 2) {
-        AccumulateF32TileNx16Avx2<2>(lhs,
-                                     rhs,
+    } else if (rows == 2) {
+        AccumulateF32TileNx16Avx2<2>(buf_a,
+                                     buf_b,
                                      output,
                                      lhs_m_stride,
                                      rhs_k_stride,
@@ -149,8 +149,8 @@ void RunNContigRemainder16ColAvx2(const float* lhs,
                                      kc,
                                      accumulate);
     } else {
-        AccumulateF32TileNx16Avx2<3>(lhs,
-                                     rhs,
+        AccumulateF32TileNx16Avx2<3>(buf_a,
+                                     buf_b,
                                      output,
                                      lhs_m_stride,
                                      rhs_k_stride,

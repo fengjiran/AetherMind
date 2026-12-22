@@ -119,6 +119,7 @@ void RunNContigTailCol8Avx2(const float* lhs,
     }
 }
 
+
 // ---- L3 drivers -----------------------------------------------------------
 // Blocking over K/N/M extents. No scalar/reference fallback and no capability
 // checks; the entry or an L4 helper owns both.
@@ -150,44 +151,56 @@ void RunKContigSplitNKDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept 
                     AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 1>(
                             lhs + row * lhs_m_stride + kb,
                             buf_b,
-                            kc_len,
-                            output_m_stride,
                             output + row * output_m_stride + nb,
                             lhs_m_stride,
                             kGemmAvx2NR,
+                            output_m_stride,
+                            kc_len,
                             accumulate);
                     row += kGemmAvx2MR6;
                 } else if (remaining >= 4) {
                     AccumulateF32TileNx16Avx2<4>(
                             lhs + row * lhs_m_stride + kb,
                             buf_b,
-                            kc_len,
-                            output_m_stride,
                             output + row * output_m_stride + nb,
                             lhs_m_stride,
                             kGemmAvx2NR,
+                            output_m_stride,
+                            kc_len,
                             accumulate);
                     row += 4;
                 } else if (remaining >= 3) {
                     AccumulateF32TileNx16Avx2<3>(
                             lhs + row * lhs_m_stride + kb,
-                            buf_b, kc_len, output_m_stride,
+                            buf_b,
                             output + row * output_m_stride + nb,
-                            lhs_m_stride, kGemmAvx2NR, accumulate);
+                            lhs_m_stride,
+                            kGemmAvx2NR,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
                     row += 3;
                 } else if (remaining >= 2) {
                     AccumulateF32TileNx16Avx2<2>(
                             lhs + row * lhs_m_stride + kb,
-                            buf_b, kc_len, output_m_stride,
+                            buf_b,
                             output + row * output_m_stride + nb,
-                            lhs_m_stride, kGemmAvx2NR, accumulate);
+                            lhs_m_stride,
+                            kGemmAvx2NR,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
                     row += 2;
                 } else {
                     AccumulateF32TileNx16Avx2<1>(
                             lhs + row * lhs_m_stride + kb,
-                            buf_b, kc_len, output_m_stride,
+                            buf_b,
                             output + row * output_m_stride + nb,
-                            lhs_m_stride, kGemmAvx2NR, accumulate);
+                            lhs_m_stride,
+                            kGemmAvx2NR,
+                            output_m_stride,
+                            kc_len,
+                            accumulate);
                     row += 1;
                 }
             }
@@ -291,44 +304,44 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                             AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 2>(
                                     lhs + row * args.a_m_stride + kb,
                                     rhs_block,
-                                    kc_len,
-                                    args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
                                     rhs_k_stride,
+                                    args.c_m_stride,
+                                    kc_len,
                                     accumulate);
                             row += kGemmAvx2MR6;
                         } else if (remaining >= 4) {
                             AccumulateF32TileNx16Avx2<4, 2>(
                                     lhs + row * args.a_m_stride + kb,
                                     rhs_block,
-                                    kc_len,
-                                    args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
                                     rhs_k_stride,
+                                    args.c_m_stride,
+                                    kc_len,
                                     accumulate);
                             row += 4;
                         } else if (remaining >= 2) {
                             AccumulateF32TileNx16Avx2<2>(
                                     lhs + row * args.a_m_stride + kb,
                                     rhs_block,
-                                    kc_len,
-                                    args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
                                     rhs_k_stride,
+                                    args.c_m_stride,
+                                    kc_len,
                                     accumulate);
                             row += 2;
                         } else {
                             AccumulateF32TileNx16Avx2<1>(
                                     lhs + row * args.a_m_stride + kb,
                                     rhs_block,
-                                    kc_len,
-                                    args.c_m_stride,
                                     output + row * args.c_m_stride + col,
                                     args.a_m_stride,
                                     rhs_k_stride,
+                                    args.c_m_stride,
+                                    kc_len,
                                     accumulate);
                             row += 1;
                         }
@@ -436,29 +449,29 @@ AM_NOINLINE void RunNContigRemainderAvx2(const GemmArgs& args, int64_t n_full) n
             if (args.m == 1) {
                 AccumulateF32TileNx16Avx2<1>(lhs_block,
                                              rhs_block,
-                                             kc_len,
-                                             args.c_m_stride,
                                              output_block,
                                              args.a_m_stride,
                                              args.b_k_stride,
+                                             args.c_m_stride,
+                                             kc_len,
                                              accumulate);
             } else if (args.m == 2) {
                 AccumulateF32TileNx16Avx2<2>(lhs_block,
                                              rhs_block,
-                                             kc_len,
-                                             args.c_m_stride,
                                              output_block,
                                              args.a_m_stride,
                                              args.b_k_stride,
+                                             args.c_m_stride,
+                                             kc_len,
                                              accumulate);
             } else {
                 AccumulateF32TileNx16Avx2<3>(lhs_block,
                                              rhs_block,
-                                             kc_len,
-                                             args.c_m_stride,
                                              output_block,
                                              args.a_m_stride,
                                              args.b_k_stride,
+                                             args.c_m_stride,
+                                             kc_len,
                                              accumulate);
             }
         }

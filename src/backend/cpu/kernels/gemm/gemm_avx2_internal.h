@@ -556,18 +556,18 @@ void ComputeF32KContigBlockAvx2(const float* lhs, int64_t lhs_m_stride,
 // accumulator chains per row span the 16 output columns. Rows=6/4 unroll K by 2
 // (blocked callers may use K1/K4) and Rows=3/2/1 use K4. A is read directly from
 // strided rows via scalar broadcast; B rows are read via `_mm256_loadu_ps`
-// with `rhs_k_stride` (default NR=16 for k-major blocks). `accumulate=false`
+// with `rhs_k_stride` (`kGemmAvx2NR` for k-major blocks). `accumulate=false`
 // overwrites the output tile and is used by the first K panel; later panels add
 // their partial sums at store time. Explicit named accumulators keep the chains
 // in YMM instead of materializing an indexed array on the stack.
 template<int Rows, int KUnroll = 4>
 void AccumulateF32TileNx16Avx2(const float* buf_a,
                                const float* buf_b,
-                               int64_t kc_len,
-                               int64_t output_m_stride,
-                               float* out_row0,
+                               float* output,
                                int64_t lhs_m_stride,
-                               int64_t rhs_k_stride = kGemmAvx2NR,
+                               int64_t rhs_k_stride,
+                               int64_t output_m_stride,
+                               int64_t kc,
                                bool accumulate = true) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
@@ -644,7 +644,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     };
 
     int64_t k = 0;
-    for (; k + KUnroll <= kc_len; k += KUnroll) {
+    for (; k + KUnroll <= kc; k += KUnroll) {
         process_k(k);
         if constexpr (KUnroll >= 2) {
             process_k(k + 1);
@@ -656,11 +656,11 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         }
     }
 
-    for (; k < kc_len; ++k) {
+    for (; k < kc; ++k) {
         process_k(k);
     }
 
-    float* out = out_row0;
+    float* out = output;
     auto store_row = [&](__m256 s0, __m256 s1) noexcept {
         if (accumulate) {
             s0 = _mm256_add_ps(_mm256_loadu_ps(out), s0);

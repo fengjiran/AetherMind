@@ -477,7 +477,7 @@ K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调�
 blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 且 `N==16`，或 `M=9` 且 `K<128 && N>16` 的形状；同时要求 A 的 K stride、RHS 的 K stride 与输出 N stride 均为 1。`M=9` 且 `N<16` 仍走 full-N 直连微核。
 
 1. `n_full = n - n % 16`，blocked 驱动覆盖全部 M 行，奇数 M 的最后一行也由 blocked 内核完成。
-2. `RunKContigSplitNKWithTailAvx2` 直接调用 `RunKContigSplitNKDriverAvx2`；核心自行覆盖写完整的 `m × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
+2. `RunKContigPlanAvx2` 的 `kSplitNK` 分支直接调用 `RunKContigSplitNKDriverAvx2`；核心自行覆盖写完整的 `m × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
 3. 外层 `nb` 以 16 切 N；内层 `kb` 以 512 切 K。每个 `(nb, kb)` 调用 `BuildGemmBKMajorAvx2`，把 16 个权重行的 `kc_len` 个 K 元素转成 `[kc][16]` 面板。
 4. 行循环按 `remaining = m - row` 贪心分解 6/4/3/2 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/3/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
 5. K 面板之间的部分和通过输出读改写传递：首个 panel 直接 store 覆盖核心，后续 panel load-add-store。外部语义仍是覆盖写，不再预清零。

@@ -397,21 +397,6 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
 
 // ---- L4 orchestration -----------------------------------------------------
 
-// Runs the blocked core over the full M and aligned n_full rectangle, then
-// overwrites the N tail with the row driver. The core must write every
-// element of the rectangle itself: its first K panel overwrites the output and
-// later panels accumulate into it. Keep it out of line to limit code size in
-// the dispatcher.
-AM_NOINLINE void RunKContigSplitNKWithTailAvx2(const GemmArgs& args,
-                                               int64_t n_full) noexcept {
-    AM_DCHECK(n_full >= 0 && n_full <= args.n);
-    RunKContigSplitNKDriverAvx2(args, n_full);
-    if (n_full < args.n) {
-        RunKContigDriverAvx2(
-                args, 0, args.m, n_full, args.n);
-    }
-}
-
 // Covers the 32-column aligned N core of the tiny-M strategy; the caller owns
 // the remainder.
 AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
@@ -531,17 +516,21 @@ void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexce
             RunKContigDriverAvx2(args, 0, args.m, 0, args.n);
             return;
         case F32KContigStrategy::kSplitN: {
-            int64_t col_begin = 0;
-            while (col_begin < args.n) {
-                const int64_t col_len = std::min(kF32Avx2NBlock, args.n - col_begin);
+            int64_t nb = 0;
+            while (nb < args.n) {
+                const int64_t nc = std::min(kF32Avx2NBlock, args.n - nb);
                 RunKContigDriverAvx2(args, 0, args.m,
-                                     col_begin, col_begin + col_len);
-                col_begin += col_len;
+                                     nb, nb + nc);
+                nb += nc;
             }
             return;
         }
         case F32KContigStrategy::kSplitNK:
-            RunKContigSplitNKWithTailAvx2(args, plan.n_full);
+            RunKContigSplitNKDriverAvx2(args, plan.n_full);
+            if (plan.n_full < args.n) {
+                RunKContigDriverAvx2(args, 0, args.m,
+                                     plan.n_full, args.n);
+            }
             return;
     }
 }

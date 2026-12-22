@@ -81,7 +81,7 @@ graph TB
 
 **图示来源**
 - [docs/architecture.md](../../architecture.md)
-- [gemm_internal.h:1-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L1-L194)
+- [gemm_internal.h:1-225](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L1-L225)
 
 **章节来源**
 - [docs/architecture.md](../../architecture.md)
@@ -178,7 +178,7 @@ flowchart TD
 
 **图示来源**
 - [src/backend/cpu/kernels/dot_product/dot_product_internal.h:50-53](../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h#L50-L53)
-- [src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp:213-215](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L213-L215)
+- [src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp:200-248](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L200-L248)
 
 AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素，尾部按 32、16、8 分段处理，最后用标量收尾。
 
@@ -246,9 +246,9 @@ classDiagram
 ```
 
 **图示来源**
-- [gemm_internal.h:20-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L194)
-- [gemm_avx2_internal.h:1-221](../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L1-L221)
-- [gemm_a32_b32_avx2.cpp:1-676](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L676)
+- [gemm_internal.h:20-225](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L225)
+- [gemm_avx2_internal.h:1-691](../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L1-L691)
+- [gemm_a32_b32_avx2.cpp:1-569](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L569)
 
 #### 数据对齐与输入合同
 - `GemmArgs` 使用字节指针，不放宽 dtype、对齐或对象访问规则。
@@ -272,8 +272,8 @@ classDiagram
 - KC=256、更宽 N 分块或更大 M block 尚未完成对照，不能宣称当前常量是跨平台最优值。
 
 **章节来源**
-- [gemm_internal.h:20-194](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L194)
-- [gemm_a32_b32_avx2.cpp:1-676](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L676)
+- [gemm_internal.h:20-225](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L225)
+- [gemm_a32_b32_avx2.cpp:1-569](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L569)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### RMSNorm 内核
@@ -501,7 +501,7 @@ AetherMind 的 CPU SIMD 内核采用“构建期工具链检测 + 运行期 CPU 
 - 小 M 直连路径的 K-panel 分块因面板级归约开销大于复用收益被移除；blocked 路径保留 KC=512，但 KC=256 尚未完成对照。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:1-676](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L676)
+- [gemm_a32_b32_avx2.cpp:1-569](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L569)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### 安全回退与数值稳健性

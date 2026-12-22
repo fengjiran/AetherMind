@@ -413,14 +413,14 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
 
     for (int64_t kb = 0; kb < args.k;) {
         const int64_t kc = std::min(kNContigTinyMKC, args.k - kb);
+        const float* const buf_a = lhs + kb;
         const bool accumulate = kb != 0;
         for (int64_t nb = 0; nb < n_full; nb += kF32Avx2TinyMNBlock) {
-            const float* const lhs_row = lhs + kb;
-            const float* const rhs_block = rhs + kb * args.b_k_stride + nb;
+            const float* const buf_b = rhs + kb * args.b_k_stride + nb;
             float* const output_block = output + nb;
             if (args.m == 1) {
-                AccumulateF32TinyMTileNx32Avx2<1, 2>(lhs_row,
-                                                     rhs_block,
+                AccumulateF32TinyMTileNx32Avx2<1, 2>(buf_a,
+                                                     buf_b,
                                                      output_block,
                                                      args.a_m_stride,
                                                      args.b_k_stride,
@@ -428,8 +428,8 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
                                                      kc,
                                                      accumulate);
             } else if (args.m == 2) {
-                AccumulateF32TinyMTileNx32Avx2<2, 2>(lhs_row,
-                                                     rhs_block,
+                AccumulateF32TinyMTileNx32Avx2<2, 2>(buf_a,
+                                                     buf_b,
                                                      output_block,
                                                      args.a_m_stride,
                                                      args.b_k_stride,
@@ -437,8 +437,8 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
                                                      kc,
                                                      accumulate);
             } else {
-                AccumulateF32TinyMTileNx32Avx2<3, 2>(lhs_row,
-                                                     rhs_block,
+                AccumulateF32TinyMTileNx32Avx2<3, 2>(buf_a,
+                                                     buf_b,
                                                      output_block,
                                                      args.a_m_stride,
                                                      args.b_k_stride,

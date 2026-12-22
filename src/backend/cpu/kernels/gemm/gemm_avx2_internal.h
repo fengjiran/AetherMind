@@ -892,7 +892,7 @@ void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
                                     int64_t lhs_m_stride,
                                     int64_t rhs_k_stride,
                                     int64_t output_m_stride,
-                                    int64_t kc_len,
+                                    int64_t kc,
                                     bool accumulate) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
@@ -921,22 +921,23 @@ void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
     __m256 s23 = _mm256_setzero_ps();
 
     const float* b_row = buf_b;
-    auto process_k = [&](int64_t inner_k) noexcept {
+    auto process_k = [&](int64_t inner_k, __m256& sum0, __m256& sum1,
+                         __m256& sum2, __m256& sum3) noexcept {
         if constexpr (Rows == 3) {
             const __m256 b0 = _mm256_loadu_ps(b_row);
-            s00 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b0, s00);
+            sum0 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b0, sum0);
             s10 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b0, s10);
             s20 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b0, s20);
             const __m256 b1 = _mm256_loadu_ps(b_row + 8);
-            s01 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b1, s01);
+            sum1 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b1, sum1);
             s11 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b1, s11);
             s21 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b1, s21);
             const __m256 b2 = _mm256_loadu_ps(b_row + 16);
-            s02 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b2, s02);
+            sum2 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b2, sum2);
             s12 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b2, s12);
             s22 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b2, s22);
             const __m256 b3 = _mm256_loadu_ps(b_row + 24);
-            s03 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b3, s03);
+            sum3 = _mm256_fmadd_ps(_mm256_broadcast_ss(r0 + inner_k), b3, sum3);
             s13 = _mm256_fmadd_ps(_mm256_broadcast_ss(r1 + inner_k), b3, s13);
             s23 = _mm256_fmadd_ps(_mm256_broadcast_ss(r2 + inner_k), b3, s23);
         } else {
@@ -945,11 +946,11 @@ void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
             const __m256 b2 = _mm256_loadu_ps(b_row + 16);
             const __m256 b3 = _mm256_loadu_ps(b_row + 24);
             const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
-            s00 = _mm256_fmadd_ps(a0, b0, s00);
-            s01 = _mm256_fmadd_ps(a0, b1, s01);
-            s02 = _mm256_fmadd_ps(a0, b2, s02);
-            s03 = _mm256_fmadd_ps(a0, b3, s03);
-            if constexpr (Rows >= 2) {
+            sum0 = _mm256_fmadd_ps(a0, b0, sum0);
+            sum1 = _mm256_fmadd_ps(a0, b1, sum1);
+            sum2 = _mm256_fmadd_ps(a0, b2, sum2);
+            sum3 = _mm256_fmadd_ps(a0, b3, sum3);
+            if constexpr (Rows == 2) {
                 const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
                 s10 = _mm256_fmadd_ps(a1, b0, s10);
                 s11 = _mm256_fmadd_ps(a1, b1, s11);
@@ -967,27 +968,15 @@ void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
         __m256 o01 = _mm256_setzero_ps();
         __m256 o02 = _mm256_setzero_ps();
         __m256 o03 = _mm256_setzero_ps();
-        auto process_odd_k = [&](int64_t inner_k) noexcept {
-            const __m256 b0 = _mm256_loadu_ps(b_row);
-            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
-            const __m256 b2 = _mm256_loadu_ps(b_row + 16);
-            const __m256 b3 = _mm256_loadu_ps(b_row + 24);
-            const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
-            o00 = _mm256_fmadd_ps(a0, b0, o00);
-            o01 = _mm256_fmadd_ps(a0, b1, o01);
-            o02 = _mm256_fmadd_ps(a0, b2, o02);
-            o03 = _mm256_fmadd_ps(a0, b3, o03);
-            b_row += rhs_k_stride;
-        };
 
         int64_t k = 0;
-        for (; k + 2 <= kc_len; k += 2) {
-            process_k(k);
-            process_odd_k(k + 1);
+        for (; k + 2 <= kc; k += 2) {
+            process_k(k, s00, s01, s02, s03);
+            process_k(k + 1, o00, o01, o02, o03);
         }
 
-        if (k < kc_len) {
-            process_k(k);
+        if (k < kc) {
+            process_k(k, s00, s01, s02, s03);
         }
 
         s00 = _mm256_add_ps(s00, o00);
@@ -996,20 +985,20 @@ void AccumulateF32TinyMTileNx32Avx2(const float* buf_a,
         s03 = _mm256_add_ps(s03, o03);
     } else {
         int64_t k = 0;
-        for (; k + KUnroll <= kc_len; k += KUnroll) {
-            process_k(k);
+        for (; k + KUnroll <= kc; k += KUnroll) {
+            process_k(k, s00, s01, s02, s03);
             if constexpr (KUnroll >= 2) {
-                process_k(k + 1);
+                process_k(k + 1, s00, s01, s02, s03);
             }
 
             if constexpr (KUnroll >= 4) {
-                process_k(k + 2);
-                process_k(k + 3);
+                process_k(k + 2, s00, s01, s02, s03);
+                process_k(k + 3, s00, s01, s02, s03);
             }
         }
 
-        for (; k < kc_len; ++k) {
-            process_k(k);
+        for (; k < kc; ++k) {
+            process_k(k, s00, s01, s02, s03);
         }
     }
 

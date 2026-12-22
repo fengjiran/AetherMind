@@ -73,7 +73,7 @@ output[m, n] = sum(k = 0..K-1) lhs[m, k] * rhs[k, n]
 **章节来源**
 - [gemm_internal.h:24-225](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L225)
 - [gemm_a32_b32_policy.h:45-82](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L45-L82)
-- [gemm_a32_b32_avx2.cpp:577-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L577-L600)
+- [gemm_a32_b32_avx2.cpp:562-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L562-L585)
 - [cpu-gemm-optimization.md](../../../operators/gemm/cpu-gemm-optimization.md)
 
 ## 文件与职责
@@ -262,7 +262,7 @@ N 连续路径要求 `b_n_stride == 1` 且满足 `CanUseF32NContigAvx2`（`K>=8`
 - [gemm_internal.h:145-225](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L145-L225)
 - [gemm_a32_b32_policy.h:45-82](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L45-L82)
 - [gemm_a32_b32_scalar.cpp:332-368](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_scalar.cpp#L332-L368)
-- [gemm_a32_b32_avx2.cpp:577-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L577-L600)
+- [gemm_a32_b32_avx2.cpp:562-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L562-L585)
 - [gemm_a16_b16_avx2.cpp:153-190](../../../../src/backend/cpu/kernels/gemm/gemm_a16_b16_avx2.cpp#L153-L190)
 
 ## 执行路径与数据流
@@ -380,8 +380,8 @@ K 连续 16 列路径只覆盖 `M=3..9`；M=9 在 `K>=128,N>16` 时不再进入 
 
 **图示来源**
 - [gemm_a32_b32_policy.h:45-82](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L45-L82)
-- [gemm_a32_b32_avx2.cpp:549-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L549-L600)
-- [gemm_a32_b32_avx2.cpp:549-571](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L549-L571)
+- [gemm_a32_b32_avx2.cpp:534-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L534-L585)
+- [gemm_a32_b32_avx2.cpp:534-556](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L534-L556)
 - [gemm_a32_b32_scalar.cpp:332-368](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_scalar.cpp#L332-L368)
 
 ### 数据布局变换
@@ -401,8 +401,8 @@ C (row-major, M×N) ◄────────────── 覆盖写 / K 
 
 **章节来源**
 - [gemm_avx2_internal.h:46-127](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L46-L127)
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
-- [gemm_a32_b32_avx2.cpp:549-571](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L549-L571)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
+- [gemm_a32_b32_avx2.cpp:534-556](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L534-L556)
 - [gemm_a32_b32_packed_b_avx2.cpp:126-196](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_packed_b_avx2.cpp#L126-L196)
 - [gemm_a16_b16_avx2.cpp:80-151](../../../../src/backend/cpu/kernels/gemm/gemm_a16_b16_avx2.cpp#L80-L151)
 
@@ -455,7 +455,7 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 
 K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调用 `ComputeF32KContigTileNx4Avx2<3>`、`<2>` 和 `<1>`。每个实例每次覆盖 4 个输出列。
 
-- `3 <= M <= 9 && K >= 128 && N > 16`：外层按 16 列分组调用 `RunKContigDriverAvx2`，每组权重行服务全部 3 行块与 2/1 行余数；M=9 长形状走这里，不再进 blocked。
+- `3 <= M <= 9 && K >= 128 && N > 16`：外层按 16 列分组调用 `RunKContigRawRowsAvx2`，每组权重行服务全部 3 行块与 2/1 行余数；M=9 长形状走这里，不再进 blocked。
 - `M <= 8` 或 `N < 16`：按 full-N 的直连微核；`M=1` 由 1×4 余数 kernel 覆盖，`M=2` 由 2×4 余数 kernel 覆盖。
 - 其余：进入 6×16 blocked（见下一节）。
 
@@ -469,8 +469,8 @@ K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调�
 
 **章节来源**
 - [gemm_avx2_internal.h 中的四列微内核](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L129-L309)
-- [gemm_a32_b32_avx2.cpp 中的尾列微内核与行块分派](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L212-L332)
-- [gemm_a32_b32_avx2.cpp 中的 K 连续策略执行](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L182-L205)
+- [gemm_a32_b32_avx2.cpp 中的尾列微内核与行块分派](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L202-L322)
+- [gemm_a32_b32_avx2.cpp 中的 K 连续策略执行](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L46-L195)
 
 ### F32 AVX2 blocked 6×16（F32 direct K1）
 
@@ -481,20 +481,20 @@ blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 
 3. 外层 `nb` 以 16 切 N；内层 `kb` 以 512 切 K。每个 `(nb, kb)` 调用 `BuildGemmBKMajorAvx2`，把 16 个权重行的 `kc_len` 个 K 元素转成 `[kc][16]` 面板。
 4. 行循环按 `remaining = m - row` 贪心分解 6/4/3/2 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/3/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
 5. K 面板之间的部分和通过输出读改写传递：首个 panel 直接 store 覆盖核心，后续 panel load-add-store。外部语义仍是覆盖写，不再预清零。
-6. N 尾（最多 15 列）交给 `RunKContigDriverAvx2`，由 3/2/1 行块与 4/2/1 列余数 kernel 覆盖。尾块都不使用 blocked 内核。
+6. N 尾（最多 15 列）交给 `RunKContigRawRowsAvx2`，由 3/2/1 行块与 4/2/1 列余数 kernel 覆盖。尾块都不使用 blocked 内核。
 
 ```mermaid
 flowchart LR
     A["A 行（row-major）"] -->|"broadcast_ss"| Core["6/4/3/2 × 16 累加核心<br/>F32 6 行 direct K1"]
     W["W 行（row-major, N×K）"] --> Pack["BuildGemmBKMajorAvx2<br/>8×8 转置"] --> Panel["B panel [kc][16]"] -->|"_mm256_loadu_ps"| Core
     Core -->|"首 panel 覆盖，后续 load-add-store"| C["C 核心 m × n_full"]
-    C -->|"N 尾 ≤15 列"| RP["RunKContigDriverAvx2"]
+    C -->|"N 尾 ≤15 列"| RP["RunKContigRawRowsAvx2"]
     C -->|"奇数 M 最后 1 行"| Odd["1×16 core（同一 B panel pass）"]
 ```
 
 **图示来源**
-- [gemm_a32_b32_avx2.cpp:38-178](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L38-L178)
-- [gemm_a32_b32_avx2.cpp:549-571](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L549-L571)
+- [gemm_a32_b32_avx2.cpp:38-172](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L38-L172)
+- [gemm_a32_b32_avx2.cpp:534-556](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L534-L556)
 - [gemm_avx2_internal.h:730-866](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L730-L866)
 
 微内核结构：
@@ -553,15 +553,15 @@ N 尾和 M 尾的语义：
 
 - 若 `N < 16`，生产入口直接用直连微核覆盖全部输出。
 - 所有 M 行走 blocked；奇数 M 的最后一行由 blocked 内的 1×16 core 在同一 B panel pass 内处理，不再保留 M 尾。
-- `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContigDriverAvx2`（4/2/1 列余数 kernel）覆盖，与核心互不重叠。
+- `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContigRawRowsAvx2`（4/2/1 列余数 kernel）覆盖，与核心互不重叠。
 - M=9 是否进入本路径取决于 K/N：`K>=128 && N>16` 时走 16 列分组直连微核，不进入 blocked。
 
 直接 A 的测量使用生产入口 `RunGemmA32B32RhsKContigAvx2`。要测 blocked，可选 `M=16/64, K=N=4096`。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
-- [gemm_a32_b32_avx2.cpp:49-126](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L126)
-- [gemm_a32_b32_avx2.cpp:577-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L577-L600)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
+- [gemm_a32_b32_avx2.cpp:95-172](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L172)
+- [gemm_a32_b32_avx2.cpp:562-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L562-L585)
 - [gemm_avx2_internal.h:730-866](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L730-L866)
 
 ### F32 AVX2 N 连续 direct
@@ -579,8 +579,8 @@ N 尾和 M 尾的语义：
 - [gemm_a32_b32_policy.h:19-161](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L19-L161)
 - [gemm_avx2_internal.h:730-866](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L730-L866)
 - [gemm_avx2_internal.h:555-1013](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L555-L1013)
-- [gemm_a32_b32_avx2.cpp:438-571](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L438-L571)
-- [gemm_a32_b32_avx2.cpp:339-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L339-L600)
+- [gemm_a32_b32_avx2.cpp:425-556](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L425-L556)
+- [gemm_a32_b32_avx2.cpp:329-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L329-L585)
 - [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)
 
 ### F32 packed-B
@@ -724,8 +724,8 @@ GEMM 的吞吐首先取决于“同时有多少条独立 FMA 链”。AVX2 只�
 
 **章节来源**
 - [gemm_avx2_internal.h:730-866](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L730-L866)
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
-- [gemm_a32_b32_avx2.cpp:38-178](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L38-L178)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
+- [gemm_a32_b32_avx2.cpp:38-172](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L38-L172)
 
 ### 分块与缓存
 
@@ -781,7 +781,7 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 
 **章节来源**
 - [gemm_avx2_internal.h:46-127](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L46-L127)
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
 - [cpu-gemm-optimization.md](../../../operators/gemm/cpu-gemm-optimization.md)
 
 ### 指令集利用与门控
@@ -821,8 +821,8 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 
 **章节来源**
 - [cpu-gemm-optimization.md](../../../operators/gemm/cpu-gemm-optimization.md)
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
-- [gemm_a32_b32_avx2.cpp:549-571](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L549-L571)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
+- [gemm_a32_b32_avx2.cpp:534-556](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L534-L556)
 - [gemm_a32_b32_packed_b_avx2.cpp:200-242](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_packed_b_avx2.cpp#L200-L242)
 
 ### 尾部分解
@@ -830,15 +830,15 @@ scalar 的 32×128 panel 是同一思想的标量版本：把 32 个输出列转
 GEMM 的性能回归通常发生在尾块，而不是主块：
 
 - 奇数 M 的最后一行由 blocked 内的 6/4/3/2 贪心分解加 1×16 core 覆盖，不再保留 M 尾。
-- `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContigDriverAvx2`（4/2/1 列余数 kernel）。
+- `n_full = n - n%16` 保证 blocked 内核不会写越界；最多 15 列给 `RunKContigRawRowsAvx2`（4/2/1 列余数 kernel）。
 - M=9 在 `K>=128,N>16` 时走 16 列分组直连微核，不进入 blocked；只有 `N==16`，或 `N>16 && K<128` 的 M=9 才按 8 行 blocked + 1 行尾处理；`M=9,N<16` 仍走 full-N 直连微核。
 - 当 `N=17` 时，16 列走 blocked（M>8）或直连分组（M<=9），1 列走 2/1 列余数 kernel；此时尾列占比虽小，但仍会拉低总吞吐。
 - F32 N 连续路径：`kBlockedPanel` 的 N 尾不足 16 列由独立函数中的 8 列 masked AVX2 尾块覆盖；`kTinyM` 的余列不足 32 列，先由独立的 16 列共享 Nx16 块覆盖前 16 列（若存在），余下不足 16 列再走 masked 尾块；`kMaskedTailOnly` 直接覆盖全部 N<16 列。它不使用 blocked 的 `n_full` 语义。
 - A16 把行补齐到偶数、列补齐到 16，只对 scratch 的无效 lane 补零，写回限制在实际 shape。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:49-126](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L126)
-- [gemm_a32_b32_avx2.cpp:549-571](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L549-L571)
+- [gemm_a32_b32_avx2.cpp:95-172](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L172)
+- [gemm_a32_b32_avx2.cpp:534-556](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L534-L556)
 - [gemm_a16_b16_avx2.cpp:94-149](../../../../src/backend/cpu/kernels/gemm/gemm_a16_b16_avx2.cpp#L94-L149)
 
 ### 调度与绑定期特化
@@ -885,7 +885,7 @@ optimized 路径只在能证明数值语义不受损的域内运行：
 这些缓冲都在栈上，容量由编译期常量决定。热路径没有 heap allocation，也没有 workspace 依赖。代价是线程栈必须足够大；在把 GEMM 放进自定义线程池前，必须先确认 worker 栈预算。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
 - [gemm_a32_b32_packed_b_avx2.cpp:200-242](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_packed_b_avx2.cpp#L200-L242)
 - [gemm_a32_b16_avx2_internal.h:148-154](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b16_avx2_internal.h#L148-L154)
 - [gemm_a16_b16_avx2.cpp:84-90](../../../../src/backend/cpu/kernels/gemm/gemm_a16_b16_avx2.cpp#L84-L90)
@@ -989,7 +989,7 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 
 **章节来源**
 - [54h5mmi-gemm.md:433-473](../../../operators/gemm/benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)
-- [gemm_a32_b32_avx2.cpp:577-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L577-L600)
+- [gemm_a32_b32_avx2.cpp:562-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L562-L585)
 - [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)
 
 ### scalar 优化前后
@@ -1033,7 +1033,7 @@ WSL2 下 `taskset` 只是咨询性绑定，且 CPU 频率会在持续负载下�
 这些值只说明旧分派下仍走 blocked 的形状；旧 Tile6 钩子已移除，M=9 长形状的旧 2 行微核 vs 固定 blocked 对拍需要另行建立基准，不能引用本表。顺序 A/B 曾经显示的“12% 提升”主要是频率漂移，不能作为收益证据。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:49-126](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L126)
+- [gemm_a32_b32_avx2.cpp:95-172](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L172)
 - [54h5mmi-gemm.md:501-506](../../../operators/gemm/benchmarks/54h5mmi-gemm.md#移除-fp32-avx2-的强制-tile6-测量入口)
 
 ### Linear prepared 前后（2026-11-24 旧分派）
@@ -1136,7 +1136,7 @@ graph LR
 
 **章节来源**
 - [gemm_internal.h:145-225](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L145-L225)
-- [gemm_a32_b32_avx2.cpp:577-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L577-L600)
+- [gemm_a32_b32_avx2.cpp:562-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L562-L585)
 - [gemm_a32_b32_packed_b_reference.cpp:11-41](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_packed_b_reference.cpp#L11-L41)
 - [gemm_a16_b16_avx2.cpp:153-190](../../../../src/backend/cpu/kernels/gemm/gemm_a16_b16_avx2.cpp#L153-L190)
 
@@ -1175,8 +1175,8 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 2026-11-24 旧分派在 285H/WSL2 上，F32 blocked 在 M=128..512 达到约 97–100 GF，约为同机 cpufp FMA 上限的 79%–81%；M=1 约 12.1 GF，已接近权重流带宽上限。该快照早于 11-26 的 16 列复用/N 连续 direct/direct K1，不能作为当前分派结论。11-26 prepared Linear 对照中，M=9/4096/4096 从 9.621 ms 降到 6.889 ms，N 连续 64/4096/4096 从 88.646 ms 降到 46.441 ms（该组 A/A 波动较大，仅作观察）；完整数据见 [54h5mmi-gemm.md](../../../operators/gemm/benchmarks/54h5mmi-gemm.md#fp32-avx2-权重复用与-n-连续路径)。scalar 优化在 M=4/8/16 提升 1.62×/2.31×/2.76×，M=1 基本持平。所有 promotion 结论都需要在裸机上用交错 A/B 复测后才能跨机引用。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:577-600](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L577-L600)
-- [gemm_a32_b32_avx2.cpp:49-547](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L49-L547)
+- [gemm_a32_b32_avx2.cpp:562-585](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L562-L585)
+- [gemm_a32_b32_avx2.cpp:95-532](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L95-L532)
 - [gemm_a32_b32_scalar.cpp:332-368](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_scalar.cpp#L332-L368)
 - [54h5mmi-gemm.md](../../../operators/gemm/benchmarks/54h5mmi-gemm.md)
 

@@ -178,7 +178,7 @@ flowchart TD
 
 **图示来源**
 - [src/backend/cpu/kernels/dot_product/dot_product_internal.h:50-53](../../../src/backend/cpu/kernels/dot_product/dot_product_internal.h#L50-L53)
-- [src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp:130-178](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L130-L178)
+- [src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp:46-88](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L46-L88)
 
 AVX2 实现使用 8 个独立累加器链，主循环每次处理 64 个元素，尾部按 32、16、8 分段处理，最后用标量收尾。
 
@@ -248,7 +248,7 @@ classDiagram
 **图示来源**
 - [gemm_internal.h:20-225](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L225)
 - [gemm_avx2_internal.h:1-866](../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L1-L866)
-- [gemm_a32_b32_avx2.cpp:1-602](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L602)
+- [gemm_a32_b32_avx2.cpp:1-587](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L587)
 
 #### 数据对齐与输入合同
 - `GemmArgs` 使用字节指针，不放宽 dtype、对齐或对象访问规则。
@@ -273,7 +273,7 @@ classDiagram
 
 **章节来源**
 - [gemm_internal.h:20-225](../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L20-L225)
-- [gemm_a32_b32_avx2.cpp:1-602](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L602)
+- [gemm_a32_b32_avx2.cpp:1-587](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L587)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### RMSNorm 内核
@@ -501,7 +501,7 @@ AetherMind 的 CPU SIMD 内核采用“构建期工具链检测 + 运行期 CPU 
 - 小 M 直连路径的 K-panel 分块因面板级归约开销大于复用收益被移除；blocked 路径保留 KC=512，但 KC=256 尚未完成对照。
 
 **章节来源**
-- [gemm_a32_b32_avx2.cpp:1-602](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L602)
+- [gemm_a32_b32_avx2.cpp:1-587](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L1-L587)
 - [docs/operators/gemm/cpu-gemm-optimization.md](../../operators/gemm/cpu-gemm-optimization.md)
 
 ### 安全回退与数值稳健性

@@ -38,8 +38,54 @@ static_assert(kF32Avx2TinyMNBlock % 8 == 0);
 // ---- K-contiguous branch --------------------------------------------------
 
 // ---- L3 drivers -----------------------------------------------------------
-// Blocking over K/N/M extents. No scalar/reference fallback and no capability
+// Blocking over output extents. No scalar/reference fallback and no capability
 // checks; the entry or an L4 helper owns both.
+
+// Overwrites all M rows of the nc columns starting at nb directly from
+// K-contiguous rhs rows, tiling M by 3 rows with 2/1-row remainder kernels.
+void RunKContigRawRowsAvx2(const GemmArgs& args, int64_t nb, int64_t nc) noexcept {
+    AM_DCHECK(nb >= 0 && nc > 0 && nb + nc <= args.n);
+    const auto* lhs = reinterpret_cast<const float*>(args.a);
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const auto* rhs = reinterpret_cast<const float*>(args.b) + nb * rhs_n_stride;
+    auto* output = reinterpret_cast<float*>(args.c) + nb;
+    int64_t row = 0;
+    for (; row + kAvx2RowMR <= args.m; row += kAvx2RowMR) {
+        ComputeF32KContigBlockAvx2<kAvx2RowMR>(lhs + row * lhs_m_stride,
+                                               lhs_m_stride,
+                                               rhs,
+                                               rhs_n_stride,
+                                               args.k,
+                                               nc,
+                                               output + row * output_m_stride,
+                                               output_m_stride);
+    }
+
+    if (row + 2 <= args.m) {
+        ComputeF32KContigBlockAvx2<2>(lhs + row * lhs_m_stride,
+                                      lhs_m_stride,
+                                      rhs,
+                                      rhs_n_stride,
+                                      args.k,
+                                      nc,
+                                      output + row * output_m_stride,
+                                      output_m_stride);
+        row += 2;
+    }
+
+    if (row < args.m) {
+        ComputeF32KContigBlockAvx2<1>(lhs + row * lhs_m_stride,
+                                      lhs_m_stride,
+                                      rhs,
+                                      rhs_n_stride,
+                                      args.k,
+                                      nc,
+                                      output + row * output_m_stride,
+                                      output_m_stride);
+    }
+}
 
 // The production 6x16 micro-kernel keeps twelve independent accumulator
 // chains. The 6/4/3/2/1-row decomposition minimizes B-block rereads for M tails.
@@ -125,82 +171,26 @@ void RunKContigSplitNKDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept 
     }
 }
 
-// Overwrites a nonempty rectangle directly from K-contiguous rhs rows,
-// tiling M by 3 rows with specialized 2/1-row remainder kernels.
-void RunKContigDriverAvx2(const GemmArgs& args,
-                          int64_t row_begin,
-                          int64_t row_end,
-                          int64_t col_begin,
-                          int64_t col_end) noexcept {
-    AM_DCHECK(row_begin < row_end);
-    AM_DCHECK(col_begin < col_end);
-    const int64_t cols = col_end - col_begin;
-    const auto* lhs = reinterpret_cast<const float*>(args.a);
-    const int64_t lhs_m_stride = args.a_m_stride;
-    const int64_t rhs_n_stride = args.b_n_stride;
-    const int64_t output_m_stride = args.c_m_stride;
-    const auto* rhs = reinterpret_cast<const float*>(args.b) + col_begin * rhs_n_stride;
-    auto* output = reinterpret_cast<float*>(args.c) + col_begin;
-    int64_t row = row_begin;
-    for (; row + kAvx2RowMR <= row_end; row += kAvx2RowMR) {
-        ComputeF32KContigBlockAvx2<kAvx2RowMR>(lhs + row * lhs_m_stride,
-                                               lhs_m_stride,
-                                               rhs,
-                                               rhs_n_stride,
-                                               args.k,
-                                               cols,
-                                               output + row * output_m_stride,
-                                               output_m_stride);
-    }
-
-    if (row + 2 <= row_end) {
-        ComputeF32KContigBlockAvx2<2>(lhs + row * lhs_m_stride,
-                                      lhs_m_stride,
-                                      rhs,
-                                      rhs_n_stride,
-                                      args.k,
-                                      cols,
-                                      output + row * output_m_stride,
-                                      output_m_stride);
-        row += 2;
-    }
-
-    if (row < row_end) {
-        ComputeF32KContigBlockAvx2<1>(lhs + row * lhs_m_stride,
-                                      lhs_m_stride,
-                                      rhs,
-                                      rhs_n_stride,
-                                      args.k,
-                                      cols,
-                                      output + row * output_m_stride,
-                                      output_m_stride);
-    }
-}
-
 // ---- L4 orchestration -----------------------------------------------------
 
 void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexcept {
     switch (plan.strategy) {
         case F32KContigStrategy::kFullN:
-            RunKContigDriverAvx2(args, 0, args.m, 0, args.n);
-            return;
-        case F32KContigStrategy::kSplitN: {
-            int64_t nb = 0;
-            while (nb < args.n) {
-                const int64_t nc = std::min(kF32Avx2NBlock, args.n - nb);
-                RunKContigDriverAvx2(args, 0, args.m,
-                                     nb, nb + nc);
-                nb += nc;
+            RunKContigRawRowsAvx2(args, 0, plan.n_full);
+            break;
+        case F32KContigStrategy::kSplitN:
+            for (int64_t nb = 0; nb < plan.n_full; nb += kF32Avx2NBlock) {
+                const int64_t nc = std::min(kF32Avx2NBlock, plan.n_full - nb);
+                RunKContigRawRowsAvx2(args, nb, nc);
             }
-            return;
-        }
+            break;
         case F32KContigStrategy::kSplitNK:
             RunKContigSplitNKDriverAvx2(args, plan.n_full);
-            if (plan.n_full < args.n) {
-                RunKContigDriverAvx2(args, 0, args.m,
-                                     plan.n_full, args.n);
-            }
-            return;
+            break;
+    }
+
+    if (plan.n_full < args.n) {
+        RunKContigRawRowsAvx2(args, plan.n_full, args.n - plan.n_full);
     }
 }
 

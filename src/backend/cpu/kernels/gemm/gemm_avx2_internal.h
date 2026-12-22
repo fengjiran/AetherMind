@@ -516,11 +516,11 @@ void ComputeF32KContigRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
 template<int Rows>
 void ComputeF32KContigBlockAvx2(const float* lhs, int64_t lhs_m_stride,
                                 const float* rhs, int64_t rhs_n_stride,
-                                int64_t k, int64_t cols,
+                                int64_t k, int64_t nc,
                                 float* out, int64_t out_m_stride) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     int64_t col = 0;
-    for (constexpr int64_t kColBlock = 4; col + kColBlock <= cols; col += kColBlock) {
+    for (constexpr int64_t kColBlock = 4; col + kColBlock <= nc; col += kColBlock) {
         ComputeF32KContigTileNx4Avx2<Rows>(lhs,
                                            lhs_m_stride,
                                            rhs + col * rhs_n_stride,
@@ -530,7 +530,7 @@ void ComputeF32KContigBlockAvx2(const float* lhs, int64_t lhs_m_stride,
                                            out_m_stride);
     }
 
-    if (col + 2 <= cols) {
+    if (col + 2 <= nc) {
         ComputeF32KContigRemainderTileAvx2<Rows, 2>(lhs,
                                                     lhs_m_stride,
                                                     rhs + col * rhs_n_stride,
@@ -541,7 +541,7 @@ void ComputeF32KContigBlockAvx2(const float* lhs, int64_t lhs_m_stride,
         col += 2;
     }
 
-    if (col < cols) {
+    if (col < nc) {
         ComputeF32KContigRemainderTileAvx2<Rows, 1>(lhs,
                                                     lhs_m_stride,
                                                     rhs + col * rhs_n_stride,

@@ -56,7 +56,7 @@ void RunNContigRemainder8ColAvx2(const float* lhs,
                                  bool accumulate) noexcept {
     for (int64_t row = 0; row < m;) {
         if (const int64_t remaining = m - row; remaining >= kGemmAvx2MR6) {
-            AccumulateF32NContigTileNx8Avx2<kGemmAvx2MR6, 4, Masked>(
+            AccumulateF32TileNx8Avx2<kGemmAvx2MR6, 4, Masked>(
                     lhs + row * lhs_m_stride,
                     rhs,
                     output + row * output_m_stride,
@@ -68,7 +68,7 @@ void RunNContigRemainder8ColAvx2(const float* lhs,
                     accumulate);
             row += kGemmAvx2MR6;
         } else if (remaining >= 4) {
-            AccumulateF32NContigTileNx8Avx2<4, 4, Masked>(
+            AccumulateF32TileNx8Avx2<4, 4, Masked>(
                     lhs + row * lhs_m_stride,
                     rhs,
                     output + row * output_m_stride,
@@ -80,7 +80,7 @@ void RunNContigRemainder8ColAvx2(const float* lhs,
                     accumulate);
             row += 4;
         } else if (remaining >= 3) {
-            AccumulateF32NContigTileNx8Avx2<3, 4, Masked>(
+            AccumulateF32TileNx8Avx2<3, 4, Masked>(
                     lhs + row * lhs_m_stride,
                     rhs,
                     output + row * output_m_stride,
@@ -92,7 +92,7 @@ void RunNContigRemainder8ColAvx2(const float* lhs,
                     accumulate);
             row += 3;
         } else if (remaining >= 2) {
-            AccumulateF32NContigTileNx8Avx2<2, 4, Masked>(
+            AccumulateF32TileNx8Avx2<2, 4, Masked>(
                     lhs + row * lhs_m_stride,
                     rhs,
                     output + row * output_m_stride,
@@ -104,7 +104,7 @@ void RunNContigRemainder8ColAvx2(const float* lhs,
                     accumulate);
             row += 2;
         } else {
-            AccumulateF32NContigTileNx8Avx2<1, 4, Masked>(
+            AccumulateF32TileNx8Avx2<1, 4, Masked>(
                     lhs + row * lhs_m_stride,
                     rhs,
                     output + row * output_m_stride,
@@ -429,32 +429,32 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
             const float* const buf_b = rhs + kb * args.b_k_stride + nb;
             float* const output_block = output + nb;
             if (args.m == 1) {
-                AccumulateF32TinyMTileNx32Avx2<1, 2>(buf_a,
-                                                     buf_b,
-                                                     output_block,
-                                                     args.a_m_stride,
-                                                     args.b_k_stride,
-                                                     args.c_m_stride,
-                                                     kc,
-                                                     accumulate);
+                AccumulateF32TileNx32Avx2<1, 2>(buf_a,
+                                                buf_b,
+                                                output_block,
+                                                args.a_m_stride,
+                                                args.b_k_stride,
+                                                args.c_m_stride,
+                                                kc,
+                                                accumulate);
             } else if (args.m == 2) {
-                AccumulateF32TinyMTileNx32Avx2<2, 2>(buf_a,
-                                                     buf_b,
-                                                     output_block,
-                                                     args.a_m_stride,
-                                                     args.b_k_stride,
-                                                     args.c_m_stride,
-                                                     kc,
-                                                     accumulate);
+                AccumulateF32TileNx32Avx2<2, 2>(buf_a,
+                                                buf_b,
+                                                output_block,
+                                                args.a_m_stride,
+                                                args.b_k_stride,
+                                                args.c_m_stride,
+                                                kc,
+                                                accumulate);
             } else {
-                AccumulateF32TinyMTileNx32Avx2<3, 2>(buf_a,
-                                                     buf_b,
-                                                     output_block,
-                                                     args.a_m_stride,
-                                                     args.b_k_stride,
-                                                     args.c_m_stride,
-                                                     kc,
-                                                     accumulate);
+                AccumulateF32TileNx32Avx2<3, 2>(buf_a,
+                                                buf_b,
+                                                output_block,
+                                                args.a_m_stride,
+                                                args.b_k_stride,
+                                                args.c_m_stride,
+                                                kc,
+                                                accumulate);
             }
         }
         kb += kc;

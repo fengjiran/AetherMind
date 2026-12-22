@@ -350,9 +350,9 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
     const int64_t rhs_k_stride = PackB ? kGemmAvx2NR : args.b_k_stride;
     alignas(64) float packed_b[PackB ? kGemmAvx2NContigNC * kGemmAvx2NContigKC : 1];
 
-    for (int64_t nb = 0; nb < n_full;) {
+    for (int64_t nb = 0; nb < n_full; nb += kGemmAvx2NContigNC) {
         const int64_t nc = std::min(kGemmAvx2NContigNC, n_full - nb);
-        for (int64_t kb = 0; kb < args.k;) {
+        for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2NContigKC) {
             const int64_t kc = std::min(kGemmAvx2NContigKC, args.k - kb);
             const bool accumulate = kb != 0;
             if constexpr (PackB) {
@@ -360,7 +360,7 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                                args.b_k_stride, kc, nc, packed_b);
             }
 
-            for (int64_t mb = 0; mb < args.m;) {
+            for (int64_t mb = 0; mb < args.m; mb += kGemmAvx2NContigMC) {
                 const int64_t mc = std::min(kGemmAvx2NContigMC, args.m - mb);
                 for (int64_t col = nb; col < nb + nc; col += kGemmAvx2NR) {
                     const float* buf_b = PackB ? packed_b + (col - nb) * kc
@@ -413,11 +413,8 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
                         }
                     }
                 }
-                mb += mc;
             }
-            kb += kc;
         }
-        nb += nc;
     }
 }
 
@@ -432,7 +429,7 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
 
-    for (int64_t kb = 0; kb < args.k;) {
+    for (int64_t kb = 0; kb < args.k; kb += kNContigTinyMKC) {
         const int64_t kc = std::min(kNContigTinyMKC, args.k - kb);
         const float* const buf_a = lhs + kb;
         const bool accumulate = kb != 0;
@@ -468,7 +465,6 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
                                                 accumulate);
             }
         }
-        kb += kc;
     }
 }
 
@@ -488,7 +484,7 @@ AM_NOINLINE void RunNContigRemainderAvx2(const GemmArgs& args, int64_t n_full) n
     const auto* rhs = reinterpret_cast<const float*>(args.b);
     auto* output = reinterpret_cast<float*>(args.c);
 
-    for (int64_t kb = 0; kb < args.k;) {
+    for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2NContigKC) {
         const int64_t kc = std::min(kGemmAvx2NContigKC, args.k - kb);
         const bool accumulate = kb != 0;
         const float* const buf_a = lhs + kb;
@@ -532,7 +528,6 @@ AM_NOINLINE void RunNContigRemainderAvx2(const GemmArgs& args, int64_t n_full) n
                                               tail_mask,
                                               accumulate);
         }
-        kb += kc;
     }
 }
 

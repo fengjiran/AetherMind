@@ -342,49 +342,6 @@ AM_NOINLINE void RunNContigDriverAvx2(const GemmArgs& args, int64_t n_full) noex
     }
 }
 
-AM_NOINLINE void RunNContigTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    const int64_t tail_cols = args.n - n_full;
-    AM_DCHECK(tail_cols > 0 && tail_cols < kGemmAvx2NR);
-    const auto* lhs = reinterpret_cast<const float*>(args.a);
-    const auto* rhs = reinterpret_cast<const float*>(args.b);
-    auto* output = reinterpret_cast<float*>(args.c);
-    const int64_t full_cols = tail_cols >= 8 ? 8 : 0;
-    const int64_t remaining_cols = tail_cols - full_cols;
-    const __m256i remaining_mask = MakeTailMaskAvx2(remaining_cols);
-
-    for (int64_t kb = 0; kb < args.k;) {
-        const int64_t kc_len = std::min(kGemmAvx2NContigKC, args.k - kb);
-        const bool accumulate = kb != 0;
-        const float* tail_rhs = rhs + kb * args.b_k_stride + n_full;
-        if (full_cols != 0) {
-            RunNContigTailCol8Avx2<false>(lhs + kb,
-                                          tail_rhs,
-                                          output + n_full,
-                                          args.m,
-                                          args.a_m_stride,
-                                          args.b_k_stride,
-                                          args.c_m_stride,
-                                          kc_len,
-                                          remaining_mask,
-                                          accumulate);
-        }
-
-        if (remaining_cols > 0) {
-            RunNContigTailCol8Avx2<true>(lhs + kb,
-                                         tail_rhs + full_cols,
-                                         output + n_full + full_cols,
-                                         args.m,
-                                         args.a_m_stride,
-                                         args.b_k_stride,
-                                         args.c_m_stride,
-                                         kc_len,
-                                         remaining_mask,
-                                         accumulate);
-        }
-        kb += kc_len;
-    }
-}
-
 // ---- L4 orchestration -----------------------------------------------------
 
 // Runs the blocked core over the full M and aligned n_full rectangle, then
@@ -451,93 +408,87 @@ AM_NOINLINE void RunNContigTinyMDriverAvx2(const GemmArgs& args, int64_t n_full)
     }
 }
 
-// Process the 16-column block and tail columns together in each K panel.
-template<bool HasTail>
-AM_NOINLINE void RunNContigTinyMRemainder16WithTailAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    AM_DCHECK(args.m >= 1 && args.m <= kF32Avx2TinyMaxM);
-    const int64_t tail_cols = HasTail ? args.n - n_full - kGemmAvx2NR : 0;
+// Covers the N remainder after n_full in one K panel loop: the tiny-M
+// 16-column tile when at least 16 columns remain, followed by full-width and
+// masked 8-column tail tiles.
+AM_NOINLINE void RunNContigRemainderAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    const int64_t remainder_cols = args.n - n_full;
+    AM_DCHECK(remainder_cols > 0 && remainder_cols < kF32Avx2TinyMNBlock);
+    const bool has_16_cols = remainder_cols >= kGemmAvx2NR;
+    const int64_t tail_cols = remainder_cols - (has_16_cols ? kGemmAvx2NR : 0);
+    const int64_t tail_offset = has_16_cols ? kGemmAvx2NR : 0;
     const int64_t full_cols = tail_cols >= 8 ? 8 : 0;
-    const int64_t remaining_cols = tail_cols - full_cols;
-    const __m256i remaining_mask = MakeTailMaskAvx2(remaining_cols);
+    const int64_t masked_cols = tail_cols - full_cols;
+    const __m256i tail_mask = MakeTailMaskAvx2(masked_cols);
+    AM_DCHECK(!has_16_cols || (args.m >= 1 && args.m <= kF32Avx2TinyMaxM));
     const auto* lhs = reinterpret_cast<const float*>(args.a);
     const auto* rhs = reinterpret_cast<const float*>(args.b);
-    auto* const output_block = reinterpret_cast<float*>(args.c) + n_full;
+    auto* output = reinterpret_cast<float*>(args.c);
 
     for (int64_t kb = 0; kb < args.k;) {
         const int64_t kc_len = std::min(kGemmAvx2NContigKC, args.k - kb);
         const bool accumulate = kb != 0;
         const float* const lhs_block = lhs + kb;
         const float* const rhs_block = rhs + kb * args.b_k_stride + n_full;
-        if (args.m == 1) {
-            AccumulateF32TileNx16Avx2<1>(lhs_block,
-                                         rhs_block,
-                                         kc_len,
-                                         args.c_m_stride,
-                                         output_block,
-                                         args.a_m_stride,
-                                         args.b_k_stride,
-                                         accumulate);
-        } else if (args.m == 2) {
-            AccumulateF32TileNx16Avx2<2>(lhs_block,
-                                         rhs_block,
-                                         kc_len,
-                                         args.c_m_stride,
-                                         output_block,
-                                         args.a_m_stride,
-                                         args.b_k_stride,
-                                         accumulate);
-        } else {
-            AccumulateF32TileNx16Avx2<3>(lhs_block,
-                                         rhs_block,
-                                         kc_len,
-                                         args.c_m_stride,
-                                         output_block,
-                                         args.a_m_stride,
-                                         args.b_k_stride,
-                                         accumulate);
-        }
+        auto* const output_block = output + n_full;
 
-        if constexpr (HasTail) {
-            if (full_cols != 0) {
-                RunNContigTailCol8Avx2<false>(lhs_block,
-                                              rhs_block + kGemmAvx2NR,
-                                              output_block + kGemmAvx2NR,
-                                              args.m,
-                                              args.a_m_stride,
-                                              args.b_k_stride,
-                                              args.c_m_stride,
-                                              kc_len,
-                                              remaining_mask,
-                                              accumulate);
-            }
-
-            if (remaining_cols > 0) {
-                RunNContigTailCol8Avx2<true>(lhs_block,
-                                             rhs_block + kGemmAvx2NR + full_cols,
-                                             output_block + kGemmAvx2NR + full_cols,
-                                             args.m,
+        if (has_16_cols) {
+            if (args.m == 1) {
+                AccumulateF32TileNx16Avx2<1>(lhs_block,
+                                             rhs_block,
+                                             kc_len,
+                                             args.c_m_stride,
+                                             output_block,
                                              args.a_m_stride,
                                              args.b_k_stride,
-                                             args.c_m_stride,
+                                             accumulate);
+            } else if (args.m == 2) {
+                AccumulateF32TileNx16Avx2<2>(lhs_block,
+                                             rhs_block,
                                              kc_len,
-                                             remaining_mask,
+                                             args.c_m_stride,
+                                             output_block,
+                                             args.a_m_stride,
+                                             args.b_k_stride,
+                                             accumulate);
+            } else {
+                AccumulateF32TileNx16Avx2<3>(lhs_block,
+                                             rhs_block,
+                                             kc_len,
+                                             args.c_m_stride,
+                                             output_block,
+                                             args.a_m_stride,
+                                             args.b_k_stride,
                                              accumulate);
             }
         }
-        kb += kc_len;
-    }
-}
 
-AM_NOINLINE void RunNContigTinyMRemainderAvx2(const GemmArgs& args,
-                                              int64_t n_full) noexcept {
-    const int64_t remainder_cols = args.n - n_full;
-    AM_DCHECK(remainder_cols > 0 && remainder_cols < kF32Avx2TinyMNBlock);
-    if (remainder_cols < kGemmAvx2NR) {
-        RunNContigTailAvx2(args, n_full);
-    } else if (remainder_cols == kGemmAvx2NR) {
-        RunNContigTinyMRemainder16WithTailAvx2<false>(args, n_full);
-    } else {
-        RunNContigTinyMRemainder16WithTailAvx2<true>(args, n_full);
+        if (full_cols != 0) {
+            RunNContigTailCol8Avx2<false>(lhs_block,
+                                          rhs_block + tail_offset,
+                                          output_block + tail_offset,
+                                          args.m,
+                                          args.a_m_stride,
+                                          args.b_k_stride,
+                                          args.c_m_stride,
+                                          kc_len,
+                                          tail_mask,
+                                          accumulate);
+        }
+
+        if (masked_cols > 0) {
+            RunNContigTailCol8Avx2<true>(lhs_block,
+                                         rhs_block + tail_offset + full_cols,
+                                         output_block + tail_offset + full_cols,
+                                         args.m,
+                                         args.a_m_stride,
+                                         args.b_k_stride,
+                                         args.c_m_stride,
+                                         kc_len,
+                                         tail_mask,
+                                         accumulate);
+        }
+        kb += kc_len;
     }
 }
 
@@ -568,26 +519,21 @@ void RunNContigPlanAvx2(const GemmArgs& args, const F32NContigPlan& plan) noexce
             if (plan.n_full > 0) {
                 RunNContigTinyMDriverAvx2(args, plan.n_full);
             }
-
-            if (plan.n_full < args.n) {
-                RunNContigTinyMRemainderAvx2(args, plan.n_full);
-            }
-            return;
+            break;
         case F32NContigStrategy::kBlockedPanel:
             if (ShouldPackB(args)) {
                 RunNContigDriverAvx2<true>(args, plan.n_full);
             } else {
                 RunNContigDriverAvx2<false>(args, plan.n_full);
             }
-
-            if (plan.n_full < args.n) {
-                RunNContigTailAvx2(args, plan.n_full);
-            }
-            return;
+            break;
         case F32NContigStrategy::kMaskedTailOnly:
             AM_DCHECK(plan.n_full == 0);
-            RunNContigTailAvx2(args, 0);
-            return;
+            break;
+    }
+
+    if (plan.n_full < args.n) {
+        RunNContigRemainderAvx2(args, plan.n_full);
     }
 }
 

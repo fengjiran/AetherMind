@@ -891,3 +891,10 @@ Arrow Lake 的寄存器 YMM FP32 FMA 每条完成 16 FLOP。公开指令实测�
 
 - Release 916 项聚焦测试通过，包括 `M=128` 的实际 MatMul 掩码 FMA 和跨 K 面板的最短有效 B 存储边界。GEMM 翻译单元及 harness 的 ASan/UBSan 对照通过 10 个边界用例，含 B 广播和带 padding 的视图。沙箱运行使用 `detect_leaks=0`。原始样本、补测、库校验和、补丁和命令位于 `benchmark-results/operators/gemm/20261221T084752Z_a4f803da_54h5mmi_ncontig-tall-narrow/`。
 - **Accepted（所列生产分派）。** 高 M 的极窄 N 复用现有 AVX2 尾核，四列短 K 的实测退化形状继续用 scalar。最终直连控制组的配对中位变化均在 A/A 波动内，结论限于所测 prepared 路径。
+
+## FP32 AVX2 tiny-M 奇偶步共用累加更新
+
+- 基线为 `e9d6dee7` 加原有 tiny-M 局部整理，补丁保存在原始记录。将第一行的四个累加器作为 `process_k` 的参数，偶数步和奇数步分别传入自己的四个寄存器。两步各推进一次 B，奇数 K 尾步与面板末尾的合并顺序保持一致。
+- GCC 14.2 Release 的 `1×32` K2 热循环仍为 14 条指令、8 个独立 FMA 目标寄存器，且无 YMM 栈访问。`2×32` 和 `3×32` 的函数体逐字节一致。916 项 Release 聚焦测试通过，所有 prepared A/B 对的全输出哈希一致。
+- 单线程固定 WSL2 guest CPU 2。注册的 FP32 plain Linear 热缓存与权重轮转共测 8 组，每组 4 对 AB/BA 和 3 对 A/A，每进程采 5 批 CPU 时间。`1/4097/4097` 首轮增加 5.75%（A/A 3.42%），独立复测 8 对后为 −0.27%（A/A 10.61%）。`1/8/64` 首轮 −9.39%，同样复测后为 −0.99%（A/A 51.89%）。其余测点的变化均在组内 A/A 波动内。
+- **Accepted（合并奇偶步的重复实现）。** 汇编保持原热循环结构。双链合并前后的整算子表现没有可重复的差异。源文件、补丁、库校验和及逐进程样本位于 `benchmark-results/operators/gemm/20261222T013957Z_e9d6dee7_54h5mmi_tinym-merge-k-step/`。

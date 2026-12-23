@@ -569,10 +569,33 @@ N 尾和 M 尾的语义：
 
 - `kMaskedTailOnly`（`N<16`）：主体不运行，`RunNContigRemainderAvx2` 用 8 列尾块覆盖全部列；8～15 列的首个 8 列块走满宽路径。
 - `kTinyM`（`M<=3`、`N>=16`）：`RunNContigTinyMDriverAvx2` 以 `n_full = N - N%32` 覆盖 32 列对齐区，使用 KC=64 和精确 1/2/3 行 tile `AccumulateF32TileNx32Avx2<Rows, 2>`。每个 K 步加载四个 8-wide B 向量并广播 A 行（Rows=3 按单向量更新累加器，避免 12 个累加器与临时向量溢出）；`kb==0` 覆盖写输出，后续 panel 在 store 时累加。余下不足 32 列由 `RunNContigRemainderAvx2` 在同一 K panel 循环内处理：若余量 >=16 先走独立的 16 列共享 Nx16 内核块，再对余下不足 16 列执行满宽/掩码 8 列尾块；`M=3` 时 16 列块使用 `AccumulateF32TileNx16Avx2<3>`，尾块使用 3 行 `AccumulateF32TileNx8Avx2<3>`。
-- `kBlockedPanel`（`M>=4`、`N>=16`）：`RunNContigDriverAvx2` 按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 五层分块覆盖 `n_full = N - N%16`。`M>=8, K>=2048, N>=3072` 且 B 行距至少为 `N` 个元素并为 1 KiB 的倍数时，驱动把每个 B 宏面板写入同一个 64 KiB 栈缓冲供全部 `Mc` 复用。A 保持原步幅。`RunNContigRemainderAvx2` 独立覆盖不足 16 列的尾列（仅启用尾列路径）。
+- `kBlockedPanel`（`M>=4`、`N>=16`）：`RunNContigDriverAvx2` 按 `Nc=128 → Kc=128 → Mc=96 → Nr=16 → Mr=6/4/2/1` 五层分块覆盖 `n_full = N - N%16`。`M>=8, K>=2048, N>=3072` 且 B 行距至少为 `N` 个元素并为 1 KiB 的倍数时，驱动把每个 B 宏面板写入同一个 64 KiB 栈缓冲供全部行宏块复用。A 保持原步幅。`RunNContigRemainderAvx2` 独立覆盖不足 16 列的尾列（仅启用尾列路径）。
 - 16 列主体与 F32 blocked、packed-B、A32×B16、A16×B16 共用模板 `AccumulateF32TileNx16Avx2`，通过 `rhs_k_stride` 访问原始 RHS 行距；每列块内用两个 8-wide load 读取 16 个权重，A 行广播，blocked 按 6/4/2/1 行贪心累加（6/4 行 K 展开 2，2/1 行 K 展开 4），小 M 余块在 `M=3` 时使用 3 行实例。每个 K panel 深度 128；`kb == 0` 的首个 panel 覆盖写输出，后续 panel 先计算本 panel 的 K 归约，在写回时加到已有输出部分和上。
 - 不足 16 列的 N 尾由 `RunNContigRemainderAvx2` 调用独立的 8 列 `AccumulateF32TileNx8Avx2`：按 8 列分块；每行在 K 方向按奇偶 K 步维护两条独立累加链，`KUnroll=4` 主循环依次推进偶数、奇数、偶数、奇数步，余数步沿用奇偶链，写回前先合并两条链；8～15 列时在 K 循环外分派到 `Masked=false` 的满宽版本，首个 8 列块用 `_mm256_loadu_ps` / `_mm256_storeu_ps`，剩余 1..7 列仍走对应列 mask 的 `maskload` / `maskstore`；1～7 列直接走 masked 尾块。尾块同样按 6/4/3/2/1 行贪心与 K panel 累加，不使用 scalar、B panel 或额外栈 scratch。
 - 不满足 `CanUseF32NContigAvx2`，或 `b_k_stride`/`b_n_stride` 都不连续时，回退到 scalar；scalar 再按自己的布局规则决定是否委托 reference。原门槛来自小 M 的 prepared Linear 对照。高 M 且窄 N 满足新增规则时，现有 `kMaskedTailOnly` 覆盖全部列。
+
+**N 连续五层循环（`kBlockedPanel`）**
+
+`RunNContigDriverAvx2` 的循环嵌套为：
+
+```text
+Nc：nb，步长 NC=128                   第 1 层（最外）
+ └─ Kc：kb，步长 KC=128                第 2 层
+      └─ Mc：mb，步长 MC=96            第 3 层
+           └─ Nr：col，步长 NR=16      第 4 层
+                └─ Mr：row，6/4/2/1 行块           第 5 层
+                     └─ 微内核内部 K 循环：C 累加器驻留 YMM
+```
+
+设计目标是让 C、A、B 各自获得合适的复用窗口，而不是让任意一块工作集持续膨胀。这里的“驻留缓存”是设计意图，不是对所有 M/N/K 和所有微架构都绝对成立。
+
+- **`Nc`（`nb`，128 列）**：对固定的 N 列宏块先完成全部 K 面板，再推进到下一个宏块。因为 K 被切成面板，C 在 `kb == 0` 覆盖写、后续面板通过 `accumulate` 读改写累加；跨 K 面板重访的 C 工作集是 `M × NC`。当前 WSL2 测试机每核实测为 L1d 48 KiB、L2 3 MiB、共享 L3 24 MiB；例如 `M=512` 时 C 宏块为 256 KiB，`M=4096` 时为 2 MiB，可放在 3 MiB L2。`Mc` 在 `Kc` 内部，不能限制这个跨 K 的工作集；M 很大时 `M × NC` 仍可能超过 L2。`Nc` 外置的代价是 A 按 `N/NC` 次重访，用于换取避免整个 `M × N` C 矩阵在每个 K 面板反复读写。
+- **`Kc`（`kb`，128 深度）**：控制 B 面板深度、A 切片深度和 C 的读改写次数。逻辑 B 面板为 `NC × KC × 4 = 64 KiB`，开启临时打包时正好对应 64 KiB 栈缓冲 `packed_b`；A 切片为 `MC × KC × 4 = 48 KiB`。`KC` 过大（例如 512）会把 A 切片推进到约 192 KiB，`KC` 过小则会增加 C 读改写遍数和微核调用次数；`KC=128` 是当前实测保留的折中值。
+- **`Mc`（`mb`，96 行）**：在 `Kc` 内部、`Nr` 外部再次切行块，把跨 `Nr` 复用的 A 工作集控制在 `MC × KC = 48 KiB`，同时让固定 `(Nc, Kc)` 的 B 面板被多个行宏块重复读取；`MC=96` 是 `MR=6` 的倍数，除最后一个不足 96 行的块外不会切出 4/2/1 行尾。需要注意，`PackBPanelAvx2` 在每个 `(Nc, Kc)` 进入 `mb` 循环之前只执行一次，打包结果覆盖全部 M 行，成本按整个 M 摊薄而不是按 `M/MC` 摊薄；`Mc` 的主要作用是约束 A 工作集并支持 A 在 `Nr` 间复用。
+- **`Nr`（`col`，16 列）**：在固定 `mc` 行段内以 16 列为步长遍历（最多 `128/16 = 8` 个列块）。同一个 `mc × kc` A 切片会被多个 `Nr` 列块重复读取；48 KiB 已等于整个 L1d 容量，加上 B 和 C 后不可能完整驻留 L1，因此 A 的跨 `Nr` 复用主要依靠 L2。固定一个 16 列块时，内层连续执行最多 `96/6 = 16` 个 6 行微核；该 B 块大小为 `128 × 16 × 4 = 8 KiB`，设计上应保持 L1 热，但 A 以 48 KiB 规模流过 L1，因此不能保证完全不被挤出。若交换 `Mc` 与 `Nr`，跨列块复用的 A 工作集会扩大到整个 `M × KC`，更难留在缓存中。
+- **`Mr`（`row`，6/4/2/1 行块）**：6×16 微核使用 `6 × 2 = 12` 个 YMM 累加器，加上 `b0/b1` 两个 B 向量和 1 个广播临时寄存器，共约 15 个 YMM，保留约 1 个余量；微内核内部完整 `kc` 循环期间 C 的累加器留在寄存器，直到写回时才访问 C。4/2/1 行实例覆盖 M 尾块；首个 K panel 覆盖写，后续 panel 通过 `load-add-store` 累加。
+
+`M<=3` 的 `kTinyM` 同样使用 `KC=64`，`K>64` 时也会通过 `accumulate` 对 C 做跨 K 面板读改写，并不是“不需要跨 K 面板累加 C”。它不套 `Nc/Mc` 的原因是：`M<=3` 时 B 的复用次数最多只有 3 次，`M × N` 输出条带很小，C 跨 K 面板重访代价低；K 外层让每个 64-K 的 A 片段在所有 N 块之间保持热缓存，同时让 B 顺序流过。历史 A/B 中 `M=512` 形状五层路径有约 20% 收益，而 `M=16` 全局强开五层曾出现约 61% 回退；临时 B 打包也只在 `M>=8, K>=2048, N>=3072` 等大 K、大 N 且行距满足条件时开启。
 
 **章节来源**
 - [gemm_a32_b32_policy.h:19-161](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h#L19-L161)

@@ -128,10 +128,13 @@ float BuildGemmBKMajorAvx2(const std::byte* rhs, size_t row_bytes,
 
 // Overwrites one Rows x 4 K-contiguous tile.
 template<int Rows>
-void ComputeF32KContigTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
-                                  const float* rhs, int64_t rhs_n_stride,
-                                  int64_t k, float* out,
-                                  int64_t out_m_stride) noexcept {
+void ComputeF32KContigTileNx4Avx2(const float* lhs,
+                                  const float* rhs,
+                                  float* out,
+                                  int64_t lhs_m_stride,
+                                  int64_t rhs_n_stride,
+                                  int64_t out_m_stride,
+                                  int64_t k) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     const float* const l0 = lhs;
     const float* l1 = nullptr;
@@ -310,10 +313,13 @@ void ComputeF32KContigTileNx4Avx2(const float* lhs, int64_t lhs_m_stride,
 
 // Named accumulators let the 1/2-column tiles reduce directly from registers.
 template<int Rows, int Cols>
-void ComputeF32KContigRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
-                                        const float* rhs, int64_t rhs_n_stride,
-                                        int64_t k, float* out,
-                                        int64_t out_m_stride) noexcept {
+void ComputeF32KContigRemainderTileAvx2(const float* lhs,
+                                        const float* rhs,
+                                        float* out,
+                                        int64_t lhs_m_stride,
+                                        int64_t rhs_n_stride,
+                                        int64_t out_m_stride,
+                                        int64_t k) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     static_assert(Cols == 1 || Cols == 2);
     const float* const l0 = lhs;
@@ -514,41 +520,45 @@ void ComputeF32KContigRemainderTileAvx2(const float* lhs, int64_t lhs_m_stride,
 // Covers a Rows x cols raw-row rectangle using full 4-column tiles and
 // 2/1-column remainder kernels for the N tail.
 template<int Rows>
-void ComputeF32KContigBlockAvx2(const float* lhs, int64_t lhs_m_stride,
-                                const float* rhs, int64_t rhs_n_stride,
-                                int64_t k, int64_t nc,
-                                float* out, int64_t out_m_stride) noexcept {
+void ComputeF32KContigBlockAvx2(const float* lhs,
+                                const float* rhs,
+                                float* out,
+                                int64_t lhs_m_stride,
+                                int64_t rhs_n_stride,
+                                int64_t out_m_stride,
+                                int64_t k,
+                                int64_t nc) noexcept {
     static_assert(Rows >= 1 && Rows <= 3);
     int64_t col = 0;
-    for (constexpr int64_t kColBlock = 4; col + kColBlock <= nc; col += kColBlock) {
+    for (constexpr int64_t nr = 4; col + nr <= nc; col += nr) {
         ComputeF32KContigTileNx4Avx2<Rows>(lhs,
-                                           lhs_m_stride,
                                            rhs + col * rhs_n_stride,
-                                           rhs_n_stride,
-                                           k,
                                            out + col,
-                                           out_m_stride);
+                                           lhs_m_stride,
+                                           rhs_n_stride,
+                                           out_m_stride,
+                                           k);
     }
 
     if (col + 2 <= nc) {
         ComputeF32KContigRemainderTileAvx2<Rows, 2>(lhs,
-                                                    lhs_m_stride,
                                                     rhs + col * rhs_n_stride,
-                                                    rhs_n_stride,
-                                                    k,
                                                     out + col,
-                                                    out_m_stride);
+                                                    lhs_m_stride,
+                                                    rhs_n_stride,
+                                                    out_m_stride,
+                                                    k);
         col += 2;
     }
 
     if (col < nc) {
         ComputeF32KContigRemainderTileAvx2<Rows, 1>(lhs,
-                                                    lhs_m_stride,
                                                     rhs + col * rhs_n_stride,
-                                                    rhs_n_stride,
-                                                    k,
                                                     out + col,
-                                                    out_m_stride);
+                                                    lhs_m_stride,
+                                                    rhs_n_stride,
+                                                    out_m_stride,
+                                                    k);
     }
 }
 

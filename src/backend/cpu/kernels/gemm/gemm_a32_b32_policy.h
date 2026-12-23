@@ -20,10 +20,10 @@ namespace aethermind::cpu::detail {
 inline constexpr int64_t kF32Avx2NBlock = 16;
 
 // K-contiguous strategy thresholds.
-inline constexpr int64_t kF32Avx2FullNMaxM = 8;
-inline constexpr int64_t kF32Avx2SplitNMinM = 3;
-inline constexpr int64_t kF32Avx2SplitNMaxM = 9;
-inline constexpr int64_t kF32Avx2SplitNMinK = 128;
+inline constexpr int64_t kF32Avx2RawRowsFullNMaxM = 8;
+inline constexpr int64_t kF32Avx2RawRowsBlockedNMinM = 3;
+inline constexpr int64_t kF32Avx2RawRowsBlockedNMaxM = 9;
+inline constexpr int64_t kF32Avx2RawRowsBlockedNMinK = 128;
 
 // N-contiguous tiny-M tile width and exact-row limit.
 inline constexpr int64_t kF32Avx2TinyMNBlock = 32;
@@ -44,12 +44,12 @@ enum class F32RhsContiguity {
 /// @brief Compute strategy for the selected K-contiguous RHS.
 enum class F32KContigStrategy {
     /// Raw K-contiguous RHS rows with full-N traversal and no K panels.
-    kFullN,
+    kRawRowsFullN,
     /// Raw K-contiguous RHS rows with outer 16-column N blocks and no K panels.
-    kSplitN,
+    kRawRowsBlockedN,
     /// 6x16 kernel over 16-column B blocks, with 16-column N blocks and
     /// 512-deep K panels.
-    kSplitNK
+    kPackBMicroPanel
 };
 
 /// @brief Pure K-contiguous strategy decision and its covered N extent.
@@ -65,20 +65,20 @@ struct F32KContigPlan {
 constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
     // Split-N: 3 <= M <= 9, K >= 128, N > 16; raw rows in 16-column N blocks.
     // Takes precedence at the M=9, N>16 boundary.
-    if (args.m >= kF32Avx2SplitNMinM && args.m <= kF32Avx2SplitNMaxM &&
-        args.k >= kF32Avx2SplitNMinK && args.n > kF32Avx2NBlock) {
-        return {.strategy = F32KContigStrategy::kSplitN, .n_full = args.n};
+    if (args.m >= kF32Avx2RawRowsBlockedNMinM && args.m <= kF32Avx2RawRowsBlockedNMaxM &&
+        args.k >= kF32Avx2RawRowsBlockedNMinK && args.n > kF32Avx2NBlock) {
+        return {.strategy = F32KContigStrategy::kRawRowsBlockedN, .n_full = args.n};
     }
 
     // Split-NK: M >= 10 with N >= 16, plus M == 9 with N >= 16 when Split-N
     // did not take it (K < 128 or N == 16).
-    if (args.m > kF32Avx2FullNMaxM && args.n >= kF32Avx2NBlock) {
-        return {.strategy = F32KContigStrategy::kSplitNK,
+    if (args.m > kF32Avx2RawRowsFullNMaxM && args.n >= kF32Avx2NBlock) {
+        return {.strategy = F32KContigStrategy::kPackBMicroPanel,
                 .n_full = args.n - args.n % kF32Avx2NBlock};
     }
 
     // Full-N: N < 16 for any M, or M <= 8 outside the Split-N shape.
-    return {.strategy = F32KContigStrategy::kFullN, .n_full = args.n};
+    return {.strategy = F32KContigStrategy::kRawRowsFullN, .n_full = args.n};
 }
 
 /// @brief Compute strategy for the selected N-contiguous RHS.

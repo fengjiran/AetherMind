@@ -92,7 +92,7 @@ void RunKContigRawRowsAvx2(const GemmArgs& args, int64_t nb, int64_t nc) noexcep
 // N-block outer keeps each 16-column B group streaming and the Mx16 C slice
 // cache resident across K blocks. Candidates can add layout variants without
 // changing this driver.
-void RunKContigSplitNKDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+void RunKContigPackBMicroPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
     const auto* const lhs = reinterpret_cast<const float*>(args.a);
     auto* const output = reinterpret_cast<float*>(args.c);
@@ -175,17 +175,17 @@ void RunKContigSplitNKDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept 
 
 void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexcept {
     switch (plan.strategy) {
-        case F32KContigStrategy::kFullN:
+        case F32KContigStrategy::kRawRowsFullN:
             RunKContigRawRowsAvx2(args, 0, plan.n_full);
             break;
-        case F32KContigStrategy::kSplitN:
+        case F32KContigStrategy::kRawRowsBlockedN:
             for (int64_t nb = 0; nb < plan.n_full; nb += kF32Avx2NBlock) {
                 const int64_t nc = std::min(kF32Avx2NBlock, plan.n_full - nb);
                 RunKContigRawRowsAvx2(args, nb, nc);
             }
             break;
-        case F32KContigStrategy::kSplitNK:
-            RunKContigSplitNKDriverAvx2(args, plan.n_full);
+        case F32KContigStrategy::kPackBMicroPanel:
+            RunKContigPackBMicroPanelDriverAvx2(args, plan.n_full);
             break;
     }
 

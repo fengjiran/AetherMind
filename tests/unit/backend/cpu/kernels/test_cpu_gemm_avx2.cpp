@@ -1526,24 +1526,24 @@ TEST(CPUKernelGemmPolicy, RejectsZeroDimensionsAndNonUnitStrides) {
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kUnsupported);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsFullNForNarrowColumns) {
+TEST(CPUKernelGemmPolicy, SelectsRawRowsFullNForNarrowColumns) {
     using cpu::detail::F32KContigStrategy;
     using cpu::detail::F32RhsContiguity;
     const cpu::detail::GemmArgs args = MakePlanArgs(9, 15, 128, 1, 1);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args), F32RhsContiguity::kKContig);
     const cpu::detail::F32KContigPlan plan = cpu::detail::PlanF32KContigAvx2(args);
-    EXPECT_EQ(plan.strategy, F32KContigStrategy::kFullN);
+    EXPECT_EQ(plan.strategy, F32KContigStrategy::kRawRowsFullN);
     EXPECT_EQ(plan.n_full, 15);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsSplitNForSmallM) {
+TEST(CPUKernelGemmPolicy, SelectsRawRowsBlockedNForSmallM) {
     using cpu::detail::F32KContigStrategy;
     const cpu::detail::F32KContigPlan boundary =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(3, 17, 128, 1, 1));
-    EXPECT_EQ(boundary.strategy, F32KContigStrategy::kSplitN);
+    EXPECT_EQ(boundary.strategy, F32KContigStrategy::kRawRowsBlockedN);
     const cpu::detail::F32KContigPlan upper =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(9, 17, 128, 1, 1));
-    EXPECT_EQ(upper.strategy, F32KContigStrategy::kSplitN);
+    EXPECT_EQ(upper.strategy, F32KContigStrategy::kRawRowsBlockedN);
 }
 
 TEST(CPUKernelGemmPolicy, SelectsNineRowStrategyAtColumnTileBoundary) {
@@ -1552,36 +1552,36 @@ TEST(CPUKernelGemmPolicy, SelectsNineRowStrategyAtColumnTileBoundary) {
     const cpu::detail::GemmArgs tile_args = MakePlanArgs(9, 16, 128, 1, 128);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(tile_args), F32RhsContiguity::kKContig);
     const cpu::detail::F32KContigPlan tile = cpu::detail::PlanF32KContigAvx2(tile_args);
-    EXPECT_EQ(tile.strategy, F32KContigStrategy::kSplitNK);
+    EXPECT_EQ(tile.strategy, F32KContigStrategy::kPackBMicroPanel);
     EXPECT_EQ(tile.n_full, 16);
 
     const cpu::detail::GemmArgs above_args = MakePlanArgs(9, 17, 128, 1, 128);
     EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(above_args), F32RhsContiguity::kKContig);
     const cpu::detail::F32KContigPlan above = cpu::detail::PlanF32KContigAvx2(above_args);
-    EXPECT_EQ(above.strategy, F32KContigStrategy::kSplitN);
+    EXPECT_EQ(above.strategy, F32KContigStrategy::kRawRowsBlockedN);
     EXPECT_EQ(above.n_full, 17);
 }
 
-TEST(CPUKernelGemmPolicy, KeepsFullNForShortKOrTinyM) {
+TEST(CPUKernelGemmPolicy, KeepsRawRowsFullNForShortKOrTinyM) {
     using cpu::detail::F32KContigStrategy;
     const cpu::detail::F32KContigPlan short_k =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(8, 17, 127, 1, 1));
-    EXPECT_EQ(short_k.strategy, F32KContigStrategy::kFullN);
+    EXPECT_EQ(short_k.strategy, F32KContigStrategy::kRawRowsFullN);
     const cpu::detail::F32KContigPlan tiny_m =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(2, 17, 128, 1, 1));
-    EXPECT_EQ(tiny_m.strategy, F32KContigStrategy::kFullN);
+    EXPECT_EQ(tiny_m.strategy, F32KContigStrategy::kRawRowsFullN);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsSplitNKAboveSmallM) {
+TEST(CPUKernelGemmPolicy, SelectsPackBMicroPanelAboveSmallM) {
     using cpu::detail::F32KContigStrategy;
     const cpu::detail::F32KContigPlan even =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(10, 64, 1024, 1, 1));
-    EXPECT_EQ(even.strategy, F32KContigStrategy::kSplitNK);
+    EXPECT_EQ(even.strategy, F32KContigStrategy::kPackBMicroPanel);
     EXPECT_EQ(even.n_full, 64);
 
     const cpu::detail::F32KContigPlan odd =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 64, 1024, 1, 1));
-    EXPECT_EQ(odd.strategy, F32KContigStrategy::kSplitNK);
+    EXPECT_EQ(odd.strategy, F32KContigStrategy::kPackBMicroPanel);
     EXPECT_EQ(odd.n_full, 64);
 }
 
@@ -1589,15 +1589,15 @@ TEST(CPUKernelGemmPolicy, AlignsBlockedRectangleToColumnTiles) {
     using cpu::detail::F32KContigStrategy;
     const cpu::detail::F32KContigPlan plan =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 1025, 2047, 1, 1));
-    EXPECT_EQ(plan.strategy, F32KContigStrategy::kSplitNK);
+    EXPECT_EQ(plan.strategy, F32KContigStrategy::kPackBMicroPanel);
     EXPECT_EQ(plan.n_full, 1024);
 }
 
-TEST(CPUKernelGemmPolicy, SelectsSplitNKForOddMWithSmallK) {
+TEST(CPUKernelGemmPolicy, SelectsPackBMicroPanelForOddMWithSmallK) {
     using cpu::detail::F32KContigStrategy;
     const cpu::detail::F32KContigPlan plan =
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
-    EXPECT_EQ(plan.strategy, F32KContigStrategy::kSplitNK);
+    EXPECT_EQ(plan.strategy, F32KContigStrategy::kPackBMicroPanel);
     EXPECT_EQ(plan.n_full, 1024);
 }
 

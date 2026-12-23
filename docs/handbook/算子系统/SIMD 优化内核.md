@@ -233,14 +233,14 @@ classDiagram
     class RunGemmA32B32PackedB
     class BuildGemmBKMajorAvx2
     class ComputeF32KContigTileNx4Avx2
-    class RunKContigSplitNKDriverAvx2
+    class RunKContigPackBMicroPanelDriverAvx2
 
     RunGemmA32B32Reference --> GemmArgs : "消费"
     RunGemmA32B32Scalar --> GemmArgs : "消费"
     RunGemmA32B32RhsKContigAvx2 --> GemmArgs : "消费"
     RunGemmA32B32RhsNContigAvx2 --> GemmArgs : "消费"
     RunGemmA32B32PackedB --> PackedGemmF32Args : "消费"
-    RunKContigSplitNKDriverAvx2 --> GemmArgs : "消费"
+    RunKContigPackBMicroPanelDriverAvx2 --> GemmArgs : "消费"
     BuildGemmBKMajorAvx2 --> GemmArgs : "生成 B panel"
     ComputeF32KContigTileNx4Avx2 --> GemmArgs : "小 M 直连路径"
 ```

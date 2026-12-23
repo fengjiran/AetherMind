@@ -95,64 +95,91 @@ void PackBPanelAvx2(const float* rhs, int64_t rhs_k_stride,
     }
 }
 
-enum class MacroPanelBMode {
-    kPackKContig,
-    kPackNContig,
-    kDirectNContig,
+enum class MacroPanelBSource {
+    kTransposeKContig,
+    kCopyNContig,
+    kRawNContig
 };
 
-// Finish a C column block across K before advancing N. The packed instances
+struct MacroPanelConfig {
+    MacroPanelBSource b_source;
+    int64_t nc;
+    int64_t kc;
+    int64_t mc;
+    int unroll6;
+    int unroll4_and3;
+};
+
+constexpr MacroPanelConfig kTransposeKContigMacroConfig{
+        .b_source = MacroPanelBSource::kTransposeKContig,
+        .nc = kKContigPackBMacroPanelNC,
+        .kc = kGemmAvx2PanelKC,
+        .mc = kKContigPackBMacroPanelMC,
+        .unroll6 = 1,
+        .unroll4_and3 = 4};
+constexpr MacroPanelConfig kCopyNContigMacroConfig{
+        .b_source = MacroPanelBSource::kCopyNContig,
+        .nc = kGemmAvx2NContigNC,
+        .kc = kGemmAvx2NContigKC,
+        .mc = kGemmAvx2NContigMC,
+        .unroll6 = 2,
+        .unroll4_and3 = 2};
+constexpr MacroPanelConfig kRawNContigMacroConfig{
+        .b_source = MacroPanelBSource::kRawNContig,
+        .nc = kGemmAvx2NContigNC,
+        .kc = kGemmAvx2NContigKC,
+        .mc = kGemmAvx2NContigMC,
+        .unroll6 = 2,
+        .unroll4_and3 = 2};
+
+// Finish a C column block across K before advancing N. The buffered sources
 // build each B macro panel once before Mc so every row block reuses its
-// 16-column micro-panels; the direct N-contiguous instance reads raw B rows.
-template<MacroPanelBMode Mode>
+// 16-column micro-panels; the raw source reads the N-contiguous B rows in place.
+template<MacroPanelConfig Config>
 AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
-    constexpr bool kKContig = Mode == MacroPanelBMode::kPackKContig;
-    constexpr bool kPackB = Mode != MacroPanelBMode::kDirectNContig;
-    constexpr int64_t kNC = kKContig ? kKContigPackBMacroPanelNC : kGemmAvx2NContigNC;
-    constexpr int64_t kKC = kKContig ? kGemmAvx2PanelKC : kGemmAvx2NContigKC;
-    constexpr int64_t kMC = kKContig ? kKContigPackBMacroPanelMC : kGemmAvx2NContigMC;
-    constexpr int kUnroll6 = kKContig ? 1 : 2;
-    constexpr int kUnroll4And3 = kKContig ? 4 : 2;
-    static_assert(kNC % kGemmAvx2NR == 0 && kMC % kGemmAvx2MR6 == 0);
+    static_assert(Config.nc % kGemmAvx2NR == 0 && Config.mc % kGemmAvx2MR6 == 0);
+    constexpr bool kTranspose = Config.b_source == MacroPanelBSource::kTransposeKContig;
+    constexpr bool kHasBuffer = Config.b_source == MacroPanelBSource::kTransposeKContig ||
+                                Config.b_source == MacroPanelBSource::kCopyNContig;
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
 
     const auto* const lhs = reinterpret_cast<const float*>(args.a);
     auto* const output = reinterpret_cast<float*>(args.c);
     const int64_t lhs_m_stride = args.a_m_stride;
     const int64_t output_m_stride = args.c_m_stride;
-    const int64_t rhs_k_stride = kPackB ? kGemmAvx2NR : args.b_k_stride;
+    const int64_t rhs_k_stride = kHasBuffer ? kGemmAvx2NR : args.b_k_stride;
     // K-contiguous packing transposes whole B rows through a byte row stride.
-    const size_t rhs_row_bytes = kKContig ? static_cast<size_t>(args.b_n_stride) * sizeof(float) : 0;
-    alignas(64) float packed_b[kPackB ? kNC * kKC : 1];
+    const size_t rhs_row_bytes = kTranspose ? static_cast<size_t>(args.b_n_stride) * sizeof(float) : 0;
+    alignas(64) float packed_b[kHasBuffer ? Config.nc * Config.kc : 1];
 
-    for (int64_t nb = 0; nb < n_full; nb += kNC) {
-        const int64_t nc = std::min(kNC, n_full - nb);
-        for (int64_t kb = 0; kb < args.k; kb += kKC) {
-            const int64_t kc = std::min(kKC, args.k - kb);
+    for (int64_t nb = 0; nb < n_full; nb += Config.nc) {
+        const int64_t nc = std::min(Config.nc, n_full - nb);
+        for (int64_t kb = 0; kb < args.k; kb += Config.kc) {
+            const int64_t kc = std::min(Config.kc, args.k - kb);
             const bool accumulate = kb != 0;
             const float* b_panel = packed_b;
-            const int64_t b_col_step = kPackB ? kc : 1;
+            const int64_t b_col_step = kHasBuffer ? kc : 1;
 
-            if constexpr (kKContig) {
+            if constexpr (kTranspose) {
                 for (int64_t col_offset = 0; col_offset < nc; col_offset += kGemmAvx2NR) {
                     const auto* const b_src =
                             args.b + ((nb + col_offset) * args.b_n_stride + kb) * sizeof(float);
                     BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(
                             b_src, rhs_row_bytes, kc, packed_b + col_offset * kc);
                 }
-            } else if constexpr (kPackB) {
+            } else if constexpr (kHasBuffer) {
                 PackBPanelAvx2(reinterpret_cast<const float*>(args.b) + kb * args.b_k_stride + nb,
                                args.b_k_stride, kc, nc, packed_b);
             } else {
                 b_panel = reinterpret_cast<const float*>(args.b) + kb * args.b_k_stride + nb;
             }
 
-            for (int64_t mb = 0; mb < args.m; mb += kMC) {
-                const int64_t mc = std::min(kMC, args.m - mb);
+            for (int64_t mb = 0; mb < args.m; mb += Config.mc) {
+                const int64_t mc = std::min(Config.mc, args.m - mb);
                 const float* const a_block = lhs + mb * lhs_m_stride + kb;
                 float* const c_block = output + mb * output_m_stride + nb;
                 for (int64_t col_offset = 0; col_offset < nc; col_offset += kGemmAvx2NR) {
-                    RunF32Nx16RowsAvx2<kUnroll6, kUnroll4And3>(
+                    RunF32Nx16RowsAvx2<Config.unroll6, Config.unroll4_and3>(
                             a_block,
                             b_panel + col_offset * b_col_step,
                             c_block + col_offset,
@@ -259,7 +286,7 @@ void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexce
             RunKContigPackBMicroPanelDriverAvx2(args, plan.n_full);
             break;
         case F32KContigStrategy::kPackBMacroPanel:
-            RunF32MacroPanelDriverAvx2<MacroPanelBMode::kPackKContig>(args, plan.n_full);
+            RunF32MacroPanelDriverAvx2<kTransposeKContigMacroConfig>(args, plan.n_full);
             break;
     }
 
@@ -525,9 +552,9 @@ void RunNContigPlanAvx2(const GemmArgs& args, const F32NContigPlan& plan) noexce
             break;
         case F32NContigStrategy::kBlockedPanel:
             if (ShouldPackB(args)) {
-                RunF32MacroPanelDriverAvx2<MacroPanelBMode::kPackNContig>(args, plan.n_full);
+                RunF32MacroPanelDriverAvx2<kCopyNContigMacroConfig>(args, plan.n_full);
             } else {
-                RunF32MacroPanelDriverAvx2<MacroPanelBMode::kDirectNContig>(args, plan.n_full);
+                RunF32MacroPanelDriverAvx2<kRawNContigMacroConfig>(args, plan.n_full);
             }
             break;
         case F32NContigStrategy::kMaskedTailOnly:

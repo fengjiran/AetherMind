@@ -474,22 +474,21 @@ K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调�
 
 ### F32 AVX2 blocked 6×16（F32 direct K1）
 
-blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 且 `N==16`，或 `M=9` 且 `K<128 && N>16` 的形状；同时要求 A 的 K stride、RHS 的 K stride 与输出 N stride 均为 1。`M=9` 且 `N<16` 仍走 full-N 直连微核。
+blocked 路径在 K 连续分派落到最后一行时处理 `M>=10`，或 `M=9` 且 `N==16`，或 `M=9` 且 `K<128 && N>16` 的形状；同时要求 A 的 K stride、RHS 的 K stride 与输出 N stride 均为 1。`M=9` 且 `N<16` 仍走 full-N 直连微核。`PlanF32KContigAvx2` 在进入主循环前按 M 选择分块驱动：`M<512` 使用三层 `kPackBMicroPanel`，`M>=512` 使用五层 `kPackBMacroPanel`。
 
-1. `n_full = n - n % 16`，blocked 驱动覆盖全部 M 行，奇数 M 的最后一行也由 blocked 内核完成。
-2. `RunKContigPlanAvx2` 的 `kPackBMicroPanel` 分支直接调用 `RunKContigPackBMicroPanelDriverAvx2`；核心自行覆盖写完整的 `m × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
-3. 外层 `nb` 以 16 切 N；内层 `kb` 以 512 切 K。每个 `(nb, kb)` 调用 `BuildGemmBKMajorAvx2`，把 16 个权重行的 `kc_len` 个 K 元素转成 `[kc][16]` 面板。
-4. 行循环按 `remaining = m - row` 贪心分解 6/4/3/2 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/3/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）。
+1. `n_full = n - n % 16`，分块驱动覆盖全部 M 行，奇数 M 的最后一行也由 16 列内核完成；N 尾由 `RunKContigPlanAvx2` 在分发驱动后统一交给 `RunKContigRawRowsAvx2`。
+2. 三层 `kPackBMicroPanel` 调用 `RunKContigPackBMicroPanelDriverAvx2`，循环为 `Nb(16) → Kc(512) → Mr(6/4/3/2/1)`：每个 `(Nb, Kc)` 把 16 个权重行转置为 `[kc][16]` B panel（32 KiB 对齐栈缓冲），并对全部 M 行复用；核心自行覆盖写完整的 `m × n_full` 矩形（首个 K panel 覆盖，后续 panel 累加）。
+3. 五层 `kPackBMacroPanel` 调用 `RunKContigPackBMacroPanelDriverAvx2`，循环为 `Nc(64) → Kc(512) → Mc(96) → Nr(16) → Mr(6/4/3/2/1)`：固定 `(Nc, Kc)` 面板时，先把 `nc/16` 个 16 列 B 微面板打包到 `[nc/16][kc][16]` 的 128 KiB 对齐栈缓冲中，供所有 `Mc` 行块和全部 M 行复用；每个 16 列微面板只调用 `BuildGemmBKMajorAvx2` 转置一次。
+4. 五层在固定 `(Nc, Kc)` 内按 `Mc=96` 切行块，再按 `Nr=16` 遍历列块；同一个 `mc × kc` 的 A 块连续服务最多四组 16 列。两层驱动的行循环都按 `remaining` 贪心分解 6/4/3/2/1 行：6 行走 `AccumulateF32TileNx16Avx2<6, 1>`（K 展开 1），4/3/2/1 行走同一模板的默认实例 `AccumulateF32TileNx16Avx2<Rows>`（K 展开 4）；`Mc=96` 是 6 的倍数，五层的 4/3/2/1 行尾只出现在最后一个不足 96 行的块。
 5. K 面板之间的部分和通过输出读改写传递：首个 panel 直接 store 覆盖核心，后续 panel load-add-store。外部语义仍是覆盖写，不再预清零。
-6. N 尾（最多 15 列）交给 `RunKContigRawRowsAvx2`，由 3/2/1 行块与 4/2/1 列余数 kernel 覆盖。尾块都不使用 blocked 内核。
+6. N 尾（最多 15 列）由 `RunKContigRawRowsAvx2` 统一覆盖，由 3/2/1 行块与 4/2/1 列余数 kernel 处理；两套分块驱动都不处理 N 尾。
 
 ```mermaid
 flowchart LR
-    A["A 行（row-major）"] -->|"broadcast_ss"| Core["6/4/3/2 × 16 累加核心<br/>F32 6 行 direct K1"]
-    W["W 行（row-major, N×K）"] --> Pack["BuildGemmBKMajorAvx2<br/>8×8 转置"] --> Panel["B panel [kc][16]"] -->|"_mm256_loadu_ps"| Core
+    A["A 行（row-major）"] -->|"broadcast_ss"| Core["6/4/3/2/1 行 × 16 列累加核心<br/>F32 6 行 direct K1"]
+    W["W 行（row-major, N×K）"] --> Pack["BuildGemmBKMajorAvx2<br/>三层单面板 / 五层 nc/16 微面板"] --> Panel["B panel [kc][16]（32 KiB）<br/>或 macro panel [nc/16][kc][16]（≤128 KiB）"] -->|"_mm256_loadu_ps"| Core
     Core -->|"首 panel 覆盖，后续 load-add-store"| C["C 核心 m × n_full"]
     C -->|"N 尾 ≤15 列"| RP["RunKContigRawRowsAvx2"]
-    C -->|"奇数 M 最后 1 行"| Odd["1×16 core（同一 B panel pass）"]
 ```
 
 **图示来源**
@@ -872,7 +871,8 @@ optimized 路径只在能证明数值语义不受损的域内运行：
 
 | 路径 | scratch | 说明 |
 |---|---:|---|
-| F32 blocked | 32 KiB | B panel `[512][16]` |
+| F32 blocked | 32 KiB | B panel `[512][16]`；三层 K 连续 `kPackBMicroPanel` 使用 |
+| F32 K 连续 splitNKBlocked 临时 B | 128 KiB | 宏面板 `[4][512][16]`；实际 `nc/16` 与 `kc` 紧凑排列 |
 | F32 N 连续临时 B 打包 | 64 KiB | B panel `[8][128][16]`，实际 K 面板按有效深度紧凑排列 |
 | F32 packed-B blocked | 96 KiB | A panel `[48][512]` |
 | scalar K-contiguous panel | 16 KiB | `[128][32]`；`-fstack-usage` 实测 TU 栈帧 16,832 B |

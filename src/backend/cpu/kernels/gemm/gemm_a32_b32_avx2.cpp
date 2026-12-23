@@ -28,10 +28,14 @@ namespace aethermind::cpu::detail {
 namespace {
 
 constexpr int64_t kAvx2RowMR = 3;
+constexpr int64_t kKContigPackBMacroPanelNC = 64;
+constexpr int64_t kKContigPackBMacroPanelMC = 96;
 constexpr int64_t kNContigTinyMKC = 64;
 
 static_assert(kF32Avx2NBlock == kGemmAvx2NR);
 static_assert(kF32Avx2TinyMNBlock % 8 == 0);
+static_assert(kKContigPackBMacroPanelNC % kGemmAvx2NR == 0);
+static_assert(kKContigPackBMacroPanelMC % kGemmAvx2MR6 == 0);
 
 // NOLINTBEGIN(portability-simd-intrinsics)
 
@@ -172,6 +176,107 @@ AM_NOINLINE void RunKContigPackBMicroPanelDriverAvx2(const GemmArgs& args, int64
     }
 }
 
+// The five-layer K-contiguous blocked driver traverses
+// Nc(64) -> Kc(512) -> Mc(96) -> Nr(16) -> Mr(6/4/3/2/1). Each (Nc, Kc) panel
+// packs its 16-column B micro-panels once into a stack buffer before the Mc
+// loop, so the packed B data is reused across all M rows and each Mc x Kc A
+// block serves all Nr column groups.
+AM_NOINLINE void RunKContigPackBMacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full) noexcept {
+    AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
+    const auto* const lhs = reinterpret_cast<const float*>(args.a);
+    auto* const output = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const size_t rhs_row_bytes = static_cast<size_t>(rhs_n_stride) * sizeof(float);
+
+    alignas(64) float packed_b[kKContigPackBMacroPanelNC * kGemmAvx2PanelKC];
+
+    for (int64_t nb = 0; nb < n_full; nb += kKContigPackBMacroPanelNC) {
+        const int64_t nc = std::min(kKContigPackBMacroPanelNC, n_full - nb);
+        for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2PanelKC) {
+            const int64_t kc = std::min(kGemmAvx2PanelKC, args.k - kb);
+            const bool accumulate = kb != 0;
+            for (int64_t col_offset = 0; col_offset < nc; col_offset += kGemmAvx2NR) {
+                const auto* const b_src =
+                        args.b + ((nb + col_offset) * rhs_n_stride + kb) * sizeof(float);
+                BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(
+                        b_src,
+                        rhs_row_bytes,
+                        kc,
+                        packed_b + col_offset / kGemmAvx2NR * kc * kGemmAvx2NR);
+            }
+
+            for (int64_t mb = 0; mb < args.m; mb += kKContigPackBMacroPanelMC) {
+                const int64_t row_end = std::min(mb + kKContigPackBMacroPanelMC, args.m);
+                for (int64_t col = nb; col < nb + nc; col += kGemmAvx2NR) {
+                    const float* const buf_b =
+                            packed_b + (col - nb) / kGemmAvx2NR * kc * kGemmAvx2NR;
+                    for (int64_t row = mb; row < row_end;) {
+                        const float* const a_row = lhs + row * lhs_m_stride + kb;
+                        float* const c_row = output + row * output_m_stride + col;
+                        if (const int64_t remaining = row_end - row; remaining >= kGemmAvx2MR6) {
+                            AccumulateF32TileNx16Avx2<kGemmAvx2MR6, 1>(
+                                    a_row,
+                                    buf_b,
+                                    c_row,
+                                    lhs_m_stride,
+                                    kGemmAvx2NR,
+                                    output_m_stride,
+                                    kc,
+                                    accumulate);
+                            row += kGemmAvx2MR6;
+                        } else if (remaining >= 4) {
+                            AccumulateF32TileNx16Avx2<4>(
+                                    a_row,
+                                    buf_b,
+                                    c_row,
+                                    lhs_m_stride,
+                                    kGemmAvx2NR,
+                                    output_m_stride,
+                                    kc,
+                                    accumulate);
+                            row += 4;
+                        } else if (remaining >= 3) {
+                            AccumulateF32TileNx16Avx2<3>(
+                                    a_row,
+                                    buf_b,
+                                    c_row,
+                                    lhs_m_stride,
+                                    kGemmAvx2NR,
+                                    output_m_stride,
+                                    kc,
+                                    accumulate);
+                            row += 3;
+                        } else if (remaining >= 2) {
+                            AccumulateF32TileNx16Avx2<2>(
+                                    a_row,
+                                    buf_b,
+                                    c_row,
+                                    lhs_m_stride,
+                                    kGemmAvx2NR,
+                                    output_m_stride,
+                                    kc,
+                                    accumulate);
+                            row += 2;
+                        } else {
+                            AccumulateF32TileNx16Avx2<1>(
+                                    a_row,
+                                    buf_b,
+                                    c_row,
+                                    lhs_m_stride,
+                                    kGemmAvx2NR,
+                                    output_m_stride,
+                                    kc,
+                                    accumulate);
+                            row += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 // ---- L4 orchestration -----------------------------------------------------
 
@@ -188,6 +293,9 @@ void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexce
             break;
         case F32KContigStrategy::kPackBMicroPanel:
             RunKContigPackBMicroPanelDriverAvx2(args, plan.n_full);
+            break;
+        case F32KContigStrategy::kPackBMacroPanel:
+            RunKContigPackBMacroPanelDriverAvx2(args, plan.n_full);
             break;
     }
 

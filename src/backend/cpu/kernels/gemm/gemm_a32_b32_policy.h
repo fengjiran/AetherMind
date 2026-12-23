@@ -24,6 +24,7 @@ inline constexpr int64_t kF32Avx2RawRowsFullNMaxM = 8;
 inline constexpr int64_t kF32Avx2RawRowsBlockedNMinM = 3;
 inline constexpr int64_t kF32Avx2RawRowsBlockedNMaxM = 9;
 inline constexpr int64_t kF32Avx2RawRowsBlockedNMinK = 128;
+inline constexpr int64_t kF32Avx2PackBMacroPanelMinM = 512;
 
 // N-contiguous tiny-M tile width and exact-row limit.
 inline constexpr int64_t kF32Avx2TinyMNBlock = 32;
@@ -42,14 +43,24 @@ enum class F32RhsContiguity {
 };
 
 /// @brief Compute strategy for the selected K-contiguous RHS.
+///
+/// `kRawRows*` read the K-contiguous RHS rows directly; `kPackB*` transpose
+/// them into K-major B panels first. A micro-panel covers one 16-column (Nr)
+/// block; a macro panel covers a whole Nc block of micro-panels.
 enum class F32KContigStrategy {
-    /// Raw K-contiguous RHS rows with full-N traversal and no K panels.
+    /// Raw rows, one pass over the whole N extent: 3/2/1-row tiles over
+    /// 4-column blocks plus 2/1-column remainder tiles. No K panels.
     kRawRowsFullN,
-    /// Raw K-contiguous RHS rows with outer 16-column N blocks and no K panels.
+    /// Raw rows in outer 16-column N blocks, same 3/2/1-row x 4-column tiles
+    /// inside each block. No K panels.
     kRawRowsBlockedN,
-    /// 6x16 kernel over 16-column B blocks, with 16-column N blocks and
-    /// 512-deep K panels.
-    kPackBMicroPanel
+    /// Three-layer core: 16-column N blocks -> 512-deep K panels packed into
+    /// one micro-panel -> 6/4/3/2/1-row x 16-column tiles.
+    kPackBMicroPanel,
+    /// Five-layer core for large M: 64-column N blocks -> 512-deep K panels
+    /// packed into a macro panel -> 96-row M blocks -> 16-column micro-panels
+    /// -> 6/4/3/2/1-row tiles.
+    kPackBMacroPanel
 };
 
 /// @brief Pure K-contiguous strategy decision and its covered N extent.
@@ -63,21 +74,24 @@ struct F32KContigPlan {
 
 /// @brief Selects the ordered K-contiguous strategy for pre-validated args.
 constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
-    // Split-N: 3 <= M <= 9, K >= 128, N > 16; raw rows in 16-column N blocks.
-    // Takes precedence at the M=9, N>16 boundary.
+    // RawRowsBlockedN: 3 <= M <= 9, K >= 128, N > 16; raw rows in 16-column N
+    // blocks. Takes precedence at the M=9, N>16 boundary.
     if (args.m >= kF32Avx2RawRowsBlockedNMinM && args.m <= kF32Avx2RawRowsBlockedNMaxM &&
         args.k >= kF32Avx2RawRowsBlockedNMinK && args.n > kF32Avx2NBlock) {
         return {.strategy = F32KContigStrategy::kRawRowsBlockedN, .n_full = args.n};
     }
 
-    // Split-NK: M >= 10 with N >= 16, plus M == 9 with N >= 16 when Split-N
-    // did not take it (K < 128 or N == 16).
+    // Packed B: M >= 10 with N >= 16, plus M == 9 with N >= 16 when the raw-row
+    // blocked path did not take it (K < 128 or N == 16). Large M uses the
+    // macro-panel five-layer core; smaller M keeps the micro-panel core.
     if (args.m > kF32Avx2RawRowsFullNMaxM && args.n >= kF32Avx2NBlock) {
-        return {.strategy = F32KContigStrategy::kPackBMicroPanel,
-                .n_full = args.n - args.n % kF32Avx2NBlock};
+        const auto strategy = args.m >= kF32Avx2PackBMacroPanelMinM
+                                      ? F32KContigStrategy::kPackBMacroPanel
+                                      : F32KContigStrategy::kPackBMicroPanel;
+        return {.strategy = strategy, .n_full = args.n - args.n % kF32Avx2NBlock};
     }
 
-    // Full-N: N < 16 for any M, or M <= 8 outside the Split-N shape.
+    // RawRowsFullN: N < 16 for any M, or M <= 8 outside the blocked raw-row shape.
     return {.strategy = F32KContigStrategy::kRawRowsFullN, .n_full = args.n};
 }
 

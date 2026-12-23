@@ -564,7 +564,8 @@ INSTANTIATE_TEST_SUITE_P(
                 SmallMShape{65, 4097, 33},
                 SmallMShape{128, 1024, 264},
                 SmallMShape{129, 256, 55},
-                SmallMShape{129, 1025, 264}),
+                SmallMShape{129, 1025, 264},
+                SmallMShape{512, 513, 81}),
         SmallMShapeName);
 
 TEST(CPUKernelGemmAvx2, BlockedTilePreservesFmaOrderAcrossKPanels) {
@@ -1599,6 +1600,24 @@ TEST(CPUKernelGemmPolicy, SelectsPackBMicroPanelForOddMWithSmallK) {
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(11, 1024, 64, 1, 1));
     EXPECT_EQ(plan.strategy, F32KContigStrategy::kPackBMicroPanel);
     EXPECT_EQ(plan.n_full, 1024);
+}
+
+TEST(CPUKernelGemmPolicy, SelectsPackBMacroPanelForLargeM) {
+    using cpu::detail::F32KContigStrategy;
+    const cpu::detail::F32KContigPlan below =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(511, 2047, 1025, 1, 1));
+    EXPECT_EQ(below.strategy, F32KContigStrategy::kPackBMicroPanel);
+    EXPECT_EQ(below.n_full, 2032);
+
+    const cpu::detail::F32KContigPlan at_threshold =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(512, 2047, 1025, 1, 1));
+    EXPECT_EQ(at_threshold.strategy, F32KContigStrategy::kPackBMacroPanel);
+    EXPECT_EQ(at_threshold.n_full, 2032);
+
+    const cpu::detail::F32KContigPlan above =
+            cpu::detail::PlanF32KContigAvx2(MakePlanArgs(1024, 65, 1025, 1, 1));
+    EXPECT_EQ(above.strategy, F32KContigStrategy::kPackBMacroPanel);
+    EXPECT_EQ(above.n_full, 64);
 }
 
 TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {

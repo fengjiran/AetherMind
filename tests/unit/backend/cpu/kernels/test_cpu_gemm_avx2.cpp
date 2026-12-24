@@ -705,13 +705,13 @@ TEST(CPUKernelGemmAvx2, KContigRemainderTilesMatchReference) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
     }
 
-    for (const int64_t k: {7, 8, 9, 15, 16, 17, 129}) {
+    for (const int64_t k: {7, 8, 9, 15, 16, 17, 31, 32, 33, 39, 40, 41, 129}) {
         const int64_t lhs_stride = k + 3;
         const int64_t rhs_stride = k + 5;
         for (const int64_t m: {1, 2, 3}) {
             std::vector<float> lhs(static_cast<size_t>((m - 1) * lhs_stride + k));
             FillValues(lhs);
-            for (const int64_t n: {1, 2, 3, 6, 7}) {
+            for (const int64_t n: {1, 2, 3, 4, 5, 6, 7}) {
                 std::vector<float> rhs(static_cast<size_t>((n - 1) * rhs_stride + k));
                 FillValues(rhs);
                 ExpectLayoutEntryMatchesReference(cpu::detail::GemmArgs{

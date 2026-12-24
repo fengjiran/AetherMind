@@ -453,7 +453,7 @@ scalar driver 的目标不是替代 AVX2，而是在无 SIMD 或 SIMD 不适用�
 
 ### F32 AVX2 小 M 直连微核与 K 连续 16 列复用
 
-K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调用 `ComputeF32KContigTileNx4Avx2<3>`、`<2>` 和 `<1>`。每个实例每次覆盖 4 个输出列。
+K 连续 driver 将 M 按 3 行分块。完整行块和 2/1 行余数分别调用 `ComputeF32KContigTileAvx2<3, 4>`、`<2, 4>` 和 `<1, 4>` 处理完整的 4 列块。
 
 - `3 <= M <= 9 && K >= 128 && N > 16`：外层按 16 列分组调用 `RunKContigRawRowsAvx2`，每组权重行服务全部 3 行块与 2/1 行余数；M=9 长形状走这里，不再进 blocked。
 - `M <= 8` 或 `N < 16`：按 full-N 的直连微核；`M=1` 由 1×4 余数 kernel 覆盖，`M=2` 由 2×4 余数 kernel 覆盖。
@@ -461,14 +461,14 @@ K 连续 driver 将 M 按 3 行分块，完整行块和 2/1 行余数分别调�
 
 基本直连微核的行为：
 
-- `ComputeF32KContigTileNx4Avx2<3>` 每次处理 3 行 A、4 列 B、8 个 K，12 个累加器保持独立。B 逐列加载，3 个 A 向量共用同一个 B 向量。
+- `ComputeF32KContigTileAvx2<3, 4>` 每次处理 3 行 A、4 列 B、8 个 K，12 个累加器保持独立。B 逐列加载，3 个 A 向量共用同一个 B 向量。
 - 3×4 主微核使用 12 个累加器 + 3 个 A 向量 + 1 个 B 临时向量 = 16 个 YMM；2×4 余数 kernel 为 8 个累加器 + 2 个 A 向量 + 1 个 B 临时向量 = 11 个 YMM；1×4 余数 kernel 保留每列双累加链（K 展开 16）。
 - K 主循环结束后做水平归约，剩余 K 用标量补齐；输出直接覆盖写。
-- N 余数 1/2 列调用 `ComputeF32KContigRemainderTileAvx2<Rows, 1/2>`，不再逐列回退到单目标点积。
+- N 余数 1/2 列调用同一模板的 `<Rows, 1>` 和 `<Rows, 2>` 实例。3 行实例使用 K8，1/2 行实例在 `K>=32` 时使用 K16 双链。
 - K-panel cache blocking 曾在小 M 路径实现并测量，但面板级归约/累加器重建成本超过缓存复用收益，已移除。
 
 **章节来源**
-- [gemm_avx2_internal.h 中的四列微内核](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L129-L309)
+- [gemm_avx2_internal.h 中的 4/2/1 列微内核](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L129-L453)
 - [gemm_a32_b32_avx2.cpp 中的尾列微内核与行块分派](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L303-L425)
 - [gemm_a32_b32_avx2.cpp 中的 K 连续策略执行](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp#L201-L296)
 
@@ -1251,8 +1251,8 @@ AetherMind 的 GEMM 内核以 `GemmArgs` 为统一边界，把 F32 plain/identit
 |---|---|---|---|---|
 | `M=0` 或 `N=0` | no-op | no-op | reference | reference |
 | `K=0` | reference `+0` | reference `+0` | reference `+0` | reference `+0` |
-| F32：`M=1`，K 连续 | `ComputeF32KContigTileNx4Avx2<1>` | scan | — | — |
-| F32：`M=2`，K 连续 | `ComputeF32KContigTileNx4Avx2<2>` | scan | — | — |
+| F32：`M=1`，K 连续 | `ComputeF32KContigTileAvx2<1, Cols>` | scan | — | — |
+| F32：`M=2`，K 连续 | `ComputeF32KContigTileAvx2<2, Cols>` | scan | — | — |
 | F32：`M=3..9`，K 连续，`K>=128,N>16` | 16 列分组直连：3×4 主微核 + 2/1 行余数 | scan | — | — |
 | F32：`M=3..9`，`N<16` | full-N 直连：3×4 主微核 + 2/1 行余数 | scan | — | — |
 | F32：`M=9`（`N==16`，或 `K<128 && N>16`）或 `M>=10`，K/N 单位 stride | 6/4/3/2 blocked；宽形状含 1×16 奇数尾行 | blocked（对齐时），否则 scan | — | — |

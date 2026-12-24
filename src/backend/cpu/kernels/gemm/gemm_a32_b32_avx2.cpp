@@ -295,9 +295,15 @@ AM_NOINLINE void RunKContigPackBMicroPanelDriverAvx2(const GemmArgs& args, int64
             const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
             BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc, buf_b);
-            RunF32Nx16RowsAvx2<1, 4>(lhs + kb, buf_b, output + nb,
-                                     lhs_m_stride, kGemmAvx2NR, output_m_stride,
-                                     args.m, kc, accumulate);
+            RunF32Nx16RowsAvx2<1, 4>(lhs + kb,
+                                     buf_b,
+                                     output + nb,
+                                     lhs_m_stride,
+                                     kGemmAvx2NR,
+                                     output_m_stride,
+                                     args.m,
+                                     kc,
+                                     accumulate);
         }
     }
 }

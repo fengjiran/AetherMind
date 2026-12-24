@@ -42,10 +42,11 @@ static_assert(kF32Avx2TinyMNBlock % 8 == 0);
 // NOLINTBEGIN(portability-simd-intrinsics)
 
 // ---- Shared L3 helpers ----------------------------------------------------
-// Used by both RHS-contiguity branches. RunF32Nx16RowsAvx2 owns the greedy
-// 6/4/3/2/1 row decomposition over the Nx16 tiles and RunF32MacroPanelDriverAvx2
-// owns the five-layer Nc -> Kc -> Mc -> Nr -> Mr loops. PackBPanelAvx2 serves
-// only the N-contiguous packed instance.
+// Used by both RHS-contiguity branches. RunF32Nx16RowsAvx2 is the Mr layer of
+// the blocking model: it splits a row block into 6/4/3/2/1 Nx16 tiles, so its
+// loop lives with the tile dispatch instead of in every driver.
+// RunF32MacroPanelDriverAvx2 owns the remaining Nc -> Kc -> Mc -> Nr loops.
+// PackBPanelAvx2 serves only the N-contiguous packed instance.
 
 template<int KUnroll6, int KUnroll4And3>
 AM_ALWAYS_INLINE void RunF32Nx16RowsAvx2(const float* lhs,
@@ -188,6 +189,7 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
     const auto rhs_k_stride = b_buffered ? kGemmAvx2NR : args.b_k_stride;
     alignas(64) float packed_b[b_buffered ? Config.nc * Config.kc : 1];
 
+    // Blocking layers: Nc(nb) -> Kc(kb) -> Mc(mb) -> Nr(cb) -> Mr(RunF32Nx16RowsAvx2).
     for (int64_t nb = 0; nb < n_full; nb += Config.nc) {
         const int64_t nc = std::min(Config.nc, n_full - nb);
         for (int64_t kb = 0; kb < args.k; kb += Config.kc) {

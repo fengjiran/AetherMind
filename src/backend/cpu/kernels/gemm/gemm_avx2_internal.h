@@ -175,43 +175,16 @@ void ComputeF32KContigTileAvx2(const float* lhs,
     __m256 s23 = _mm256_setzero_ps();
 
     int64_t inner = 0;
-    if constexpr (Rows == 1 && Cols == 4) {
-        // Two independent chains per output cover the two K8 steps.
-        __m256 sec0 = _mm256_setzero_ps();
-        __m256 sec1 = _mm256_setzero_ps();
-        __m256 sec2 = _mm256_setzero_ps();
-        __m256 sec3 = _mm256_setzero_ps();
-        for (; inner + 16 <= k; inner += 16) {
-            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-            const __m256 a1 = _mm256_loadu_ps(l0 + inner + 8);
-            s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
-            sec0 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r0 + inner + 8), sec0);
-            s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
-            sec1 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + inner + 8), sec1);
-            s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
-            sec2 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r2 + inner + 8), sec2);
-            s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
-            sec3 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r3 + inner + 8), sec3);
-        }
-
-        if (inner + 8 <= k) {
-            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-            s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
-            s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
-            s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
-            s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
-            inner += 8;
-        }
-        s00 = _mm256_add_ps(s00, sec0);
-        s01 = _mm256_add_ps(s01, sec1);
-        s02 = _mm256_add_ps(s02, sec2);
-        s03 = _mm256_add_ps(s03, sec3);
-    } else if constexpr (Rows <= 2 && Cols <= 2) {
-        // Amortize the merge over at least two K16 steps.
-        if (k >= 32) {
+    constexpr bool single_row_four_cols = Rows == 1 && Cols == 4;
+    constexpr bool narrow_tile = Rows <= 2 && Cols <= 2;
+    if constexpr (single_row_four_cols || narrow_tile) {
+        // Narrow tiles amortize the merge over at least two K16 steps.
+        if (single_row_four_cols || k >= 32) {
             // Two independent chains per output cover the two K8 steps.
             __m256 sec00 = _mm256_setzero_ps();
             __m256 sec01 = _mm256_setzero_ps();
+            __m256 sec02 = _mm256_setzero_ps();
+            __m256 sec03 = _mm256_setzero_ps();
             __m256 sec10 = _mm256_setzero_ps();
             __m256 sec11 = _mm256_setzero_ps();
             for (; inner + 16 <= k; inner += 16) {
@@ -226,11 +199,18 @@ void ComputeF32KContigTileAvx2(const float* lhs,
 
                 __m256 b1 = _mm256_setzero_ps();
                 __m256 b1_next = _mm256_setzero_ps();
-                if constexpr (Cols == 2) {
+                if constexpr (Cols >= 2) {
                     b1 = _mm256_loadu_ps(r1 + inner);
                     b1_next = _mm256_loadu_ps(r1 + next_inner);
                     s01 = _mm256_fmadd_ps(a0, b1, s01);
                     sec01 = _mm256_fmadd_ps(a0_next, b1_next, sec01);
+                }
+
+                if constexpr (Cols == 4) {
+                    s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
+                    sec02 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r2 + next_inner), sec02);
+                    s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
+                    sec03 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r3 + next_inner), sec03);
                 }
 
                 if constexpr (Rows == 2) {
@@ -246,9 +226,26 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                 }
             }
 
+            // The four-column single-row tile consumes its K8 tail before merging.
+            if constexpr (single_row_four_cols) {
+                if (inner + 8 <= k) {
+                    const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+                    s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
+                    s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
+                    s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
+                    s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
+                    inner += 8;
+                }
+            }
+
             s00 = _mm256_add_ps(s00, sec00);
-            if constexpr (Cols == 2) {
+            if constexpr (Cols >= 2) {
                 s01 = _mm256_add_ps(s01, sec01);
+            }
+
+            if constexpr (Cols == 4) {
+                s02 = _mm256_add_ps(s02, sec02);
+                s03 = _mm256_add_ps(s03, sec03);
             }
 
             if constexpr (Rows == 2) {
@@ -259,21 +256,23 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             }
         }
 
-        for (; inner + 8 <= k; inner += 8) {
-            const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-            const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-            s00 = _mm256_fmadd_ps(a0, b0, s00);
-            __m256 b1 = _mm256_setzero_ps();
-            if constexpr (Cols == 2) {
-                b1 = _mm256_loadu_ps(r1 + inner);
-                s01 = _mm256_fmadd_ps(a0, b1, s01);
-            }
-
-            if constexpr (Rows == 2) {
-                const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-                s10 = _mm256_fmadd_ps(a1, b0, s10);
+        if constexpr (narrow_tile) {
+            for (; inner + 8 <= k; inner += 8) {
+                const __m256 a0 = _mm256_loadu_ps(l0 + inner);
+                const __m256 b0 = _mm256_loadu_ps(r0 + inner);
+                s00 = _mm256_fmadd_ps(a0, b0, s00);
+                __m256 b1 = _mm256_setzero_ps();
                 if constexpr (Cols == 2) {
-                    s11 = _mm256_fmadd_ps(a1, b1, s11);
+                    b1 = _mm256_loadu_ps(r1 + inner);
+                    s01 = _mm256_fmadd_ps(a0, b1, s01);
+                }
+
+                if constexpr (Rows == 2) {
+                    const __m256 a1 = _mm256_loadu_ps(l1 + inner);
+                    s10 = _mm256_fmadd_ps(a1, b0, s10);
+                    if constexpr (Cols == 2) {
+                        s11 = _mm256_fmadd_ps(a1, b1, s11);
+                    }
                 }
             }
         }

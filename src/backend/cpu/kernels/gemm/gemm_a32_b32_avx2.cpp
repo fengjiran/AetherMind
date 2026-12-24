@@ -110,6 +110,37 @@ enum class MacroPanelBStrategy {
     kRawNContig
 };
 
+// Prepare one (Nc, Kc) panel in the caller's buffer or borrow the raw B slice.
+template<MacroPanelBStrategy Strategy>
+AM_ALWAYS_INLINE const float* PrepareBMacroPanelAvx2(const GemmArgs& args,
+                                                     int64_t nb,
+                                                     int64_t kb,
+                                                     int64_t nc,
+                                                     int64_t kc,
+                                                     float* packed_b) noexcept {
+    if constexpr (Strategy == MacroPanelBStrategy::kTransKContig) {
+        const size_t row_bytes = static_cast<size_t>(args.b_n_stride) * sizeof(float);
+        const auto* const first_row = args.b + (nb * args.b_n_stride + kb) * sizeof(float);
+        const int64_t panels = nc / kGemmAvx2NR;
+        for (int64_t panel = 0; panel < panels; ++panel) {
+            const auto* const src = first_row + panel * kGemmAvx2NR * row_bytes;
+            BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(
+                    src, row_bytes, kc, packed_b + MicroPanelOffset(panel, kc));
+        }
+        return packed_b;
+    } else {
+        const auto* const src =
+                reinterpret_cast<const float*>(args.b) + kb * args.b_k_stride + nb;
+        if constexpr (Strategy == MacroPanelBStrategy::kPackNContig) {
+            PackBPanelAvx2(src, args.b_k_stride, kc, nc, packed_b);
+            return packed_b;
+        } else {
+            static_assert(Strategy == MacroPanelBStrategy::kRawNContig);
+            return src;
+        }
+    }
+}
+
 struct MacroPanelConfig {
     MacroPanelBStrategy b_strategy;
     int64_t nc;
@@ -162,23 +193,8 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
         for (int64_t kb = 0; kb < args.k; kb += Config.kc) {
             const int64_t kc = std::min(Config.kc, args.k - kb);
             const bool accumulate = kb != 0;
-            const float* b_panel = packed_b;
-            if constexpr (Config.b_strategy == MacroPanelBStrategy::kTransKContig) {
-                const size_t row_bytes = static_cast<size_t>(args.b_n_stride) * sizeof(float);
-                const auto* const first_row = args.b + (nb * args.b_n_stride + kb) * sizeof(float);
-                for (int64_t panel = 0; panel < nc / kGemmAvx2NR; ++panel) {
-                    BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(
-                            first_row + panel * kGemmAvx2NR * row_bytes,
-                            row_bytes,
-                            kc,
-                            packed_b + MicroPanelOffset(panel, kc));
-                }
-            } else if constexpr (Config.b_strategy == MacroPanelBStrategy::kPackNContig) {
-                PackBPanelAvx2(reinterpret_cast<const float*>(args.b) + kb * args.b_k_stride + nb,
-                               args.b_k_stride, kc, nc, packed_b);
-            } else {
-                b_panel = reinterpret_cast<const float*>(args.b) + kb * args.b_k_stride + nb;
-            }
+            const float* const b_panel = PrepareBMacroPanelAvx2<Config.b_strategy>(
+                    args, nb, kb, nc, kc, packed_b);
 
             for (int64_t mb = 0; mb < args.m; mb += Config.mc) {
                 const int64_t mc = std::min(Config.mc, args.m - mb);

@@ -178,6 +178,31 @@ void ComputeF32KContigTileAvx2(const float* lhs,
     constexpr bool single_row_four_cols = Rows == 1 && Cols == 4;
     constexpr bool narrow_tile = Rows <= 2 && Cols <= 2;
     if constexpr (single_row_four_cols || narrow_tile) {
+        const auto accumulate_k8 = [&](int64_t offset) noexcept {
+            const __m256 a0 = _mm256_loadu_ps(l0 + offset);
+            const __m256 b0 = _mm256_loadu_ps(r0 + offset);
+            s00 = _mm256_fmadd_ps(a0, b0, s00);
+
+            __m256 b1 = _mm256_setzero_ps();
+            if constexpr (Cols >= 2) {
+                b1 = _mm256_loadu_ps(r1 + offset);
+                s01 = _mm256_fmadd_ps(a0, b1, s01);
+            }
+
+            if constexpr (Cols == 4) {
+                s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + offset), s02);
+                s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + offset), s03);
+            }
+
+            if constexpr (Rows == 2) {
+                const __m256 a1 = _mm256_loadu_ps(l1 + offset);
+                s10 = _mm256_fmadd_ps(a1, b0, s10);
+                if constexpr (Cols == 2) {
+                    s11 = _mm256_fmadd_ps(a1, b1, s11);
+                }
+            }
+        };
+
         // Narrow tiles amortize the merge over at least two K16 steps.
         if (single_row_four_cols || k >= 32) {
             // Two independent chains per output cover the two K8 steps.
@@ -229,11 +254,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             // The four-column single-row tile consumes its K8 tail before merging.
             if constexpr (single_row_four_cols) {
                 if (inner + 8 <= k) {
-                    const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-                    s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
-                    s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
-                    s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
-                    s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
+                    accumulate_k8(inner);
                     inner += 8;
                 }
             }
@@ -258,22 +279,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
 
         if constexpr (narrow_tile) {
             for (; inner + 8 <= k; inner += 8) {
-                const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-                const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-                s00 = _mm256_fmadd_ps(a0, b0, s00);
-                __m256 b1 = _mm256_setzero_ps();
-                if constexpr (Cols == 2) {
-                    b1 = _mm256_loadu_ps(r1 + inner);
-                    s01 = _mm256_fmadd_ps(a0, b1, s01);
-                }
-
-                if constexpr (Rows == 2) {
-                    const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-                    s10 = _mm256_fmadd_ps(a1, b0, s10);
-                    if constexpr (Cols == 2) {
-                        s11 = _mm256_fmadd_ps(a1, b1, s11);
-                    }
-                }
+                accumulate_k8(inner);
             }
         }
     } else {
@@ -346,6 +352,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         if constexpr (Cols >= 2) {
             o11 = HorizontalSumAvx2(s11);
         }
+
         if constexpr (Cols == 4) {
             o12 = HorizontalSumAvx2(s12);
             o13 = HorizontalSumAvx2(s13);
@@ -357,6 +364,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         if constexpr (Cols >= 2) {
             o21 = HorizontalSumAvx2(s21);
         }
+
         if constexpr (Cols == 4) {
             o22 = HorizontalSumAvx2(s22);
             o23 = HorizontalSumAvx2(s23);

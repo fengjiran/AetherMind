@@ -240,37 +240,37 @@ void RunKContigRawRowsAvx2(const GemmArgs& args, int64_t nb, int64_t nc) noexcep
     auto* output = reinterpret_cast<float*>(args.c) + nb;
     int64_t row = 0;
     for (; row + kAvx2RowMR <= args.m; row += kAvx2RowMR) {
-        ComputeF32KContigBlockAvx2<kAvx2RowMR>(lhs + row * lhs_m_stride,
-                                               rhs,
-                                               output + row * output_m_stride,
-                                               lhs_m_stride,
-                                               rhs_n_stride,
-                                               output_m_stride,
-                                               args.k,
-                                               nc);
+        RunF32KContigRowBlockAvx2<kAvx2RowMR>(lhs + row * lhs_m_stride,
+                                              rhs,
+                                              output + row * output_m_stride,
+                                              lhs_m_stride,
+                                              rhs_n_stride,
+                                              output_m_stride,
+                                              args.k,
+                                              nc);
     }
 
     if (row + 2 <= args.m) {
-        ComputeF32KContigBlockAvx2<2>(lhs + row * lhs_m_stride,
-                                      rhs,
-                                      output + row * output_m_stride,
-                                      lhs_m_stride,
-                                      rhs_n_stride,
-                                      output_m_stride,
-                                      args.k,
-                                      nc);
+        RunF32KContigRowBlockAvx2<2>(lhs + row * lhs_m_stride,
+                                     rhs,
+                                     output + row * output_m_stride,
+                                     lhs_m_stride,
+                                     rhs_n_stride,
+                                     output_m_stride,
+                                     args.k,
+                                     nc);
         row += 2;
     }
 
     if (row < args.m) {
-        ComputeF32KContigBlockAvx2<1>(lhs + row * lhs_m_stride,
-                                      rhs,
-                                      output + row * output_m_stride,
-                                      lhs_m_stride,
-                                      rhs_n_stride,
-                                      output_m_stride,
-                                      args.k,
-                                      nc);
+        RunF32KContigRowBlockAvx2<1>(lhs + row * lhs_m_stride,
+                                     rhs,
+                                     output + row * output_m_stride,
+                                     lhs_m_stride,
+                                     rhs_n_stride,
+                                     output_m_stride,
+                                     args.k,
+                                     nc);
     }
 }
 

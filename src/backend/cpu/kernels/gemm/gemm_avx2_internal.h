@@ -135,7 +135,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                                int64_t rhs_n_stride,
                                int64_t out_m_stride,
                                int64_t k) noexcept {
-    static_assert(Rows >= 1 && Rows <= 3);
+    static_assert(Rows == 1 || Rows == 2 || Rows == 3);
     static_assert(Cols == 1 || Cols == 2 || Cols == 4);
     const float* const l0 = lhs;
     const float* l1 = nullptr;
@@ -177,21 +177,21 @@ void ComputeF32KContigTileAvx2(const float* lhs,
     int64_t inner = 0;
     if constexpr (Rows == 1 && Cols == 4) {
         // Two independent chains per output cover the two K8 steps.
-        __m256 second0 = _mm256_setzero_ps();
-        __m256 second1 = _mm256_setzero_ps();
-        __m256 second2 = _mm256_setzero_ps();
-        __m256 second3 = _mm256_setzero_ps();
+        __m256 sec0 = _mm256_setzero_ps();
+        __m256 sec1 = _mm256_setzero_ps();
+        __m256 sec2 = _mm256_setzero_ps();
+        __m256 sec3 = _mm256_setzero_ps();
         for (; inner + 16 <= k; inner += 16) {
             const __m256 a0 = _mm256_loadu_ps(l0 + inner);
             const __m256 a1 = _mm256_loadu_ps(l0 + inner + 8);
             s00 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r0 + inner), s00);
-            second0 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r0 + inner + 8), second0);
+            sec0 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r0 + inner + 8), sec0);
             s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
-            second1 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + inner + 8), second1);
+            sec1 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + inner + 8), sec1);
             s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
-            second2 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r2 + inner + 8), second2);
+            sec2 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r2 + inner + 8), sec2);
             s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
-            second3 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r3 + inner + 8), second3);
+            sec3 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r3 + inner + 8), sec3);
         }
 
         if (inner + 8 <= k) {
@@ -202,18 +202,18 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
             inner += 8;
         }
-        s00 = _mm256_add_ps(s00, second0);
-        s01 = _mm256_add_ps(s01, second1);
-        s02 = _mm256_add_ps(s02, second2);
-        s03 = _mm256_add_ps(s03, second3);
+        s00 = _mm256_add_ps(s00, sec0);
+        s01 = _mm256_add_ps(s01, sec1);
+        s02 = _mm256_add_ps(s02, sec2);
+        s03 = _mm256_add_ps(s03, sec3);
     } else if constexpr (Rows <= 2 && Cols <= 2) {
         // Amortize the merge over at least two K16 steps.
         if (k >= 32) {
             // Two independent chains per output cover the two K8 steps.
-            __m256 second00 = _mm256_setzero_ps();
-            __m256 second01 = _mm256_setzero_ps();
-            __m256 second10 = _mm256_setzero_ps();
-            __m256 second11 = _mm256_setzero_ps();
+            __m256 sec00 = _mm256_setzero_ps();
+            __m256 sec01 = _mm256_setzero_ps();
+            __m256 sec10 = _mm256_setzero_ps();
+            __m256 sec11 = _mm256_setzero_ps();
             for (; inner + 16 <= k; inner += 16) {
                 const int64_t next_inner = inner + 8;
                 const __m256 a0 = _mm256_loadu_ps(l0 + inner);
@@ -222,7 +222,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                 const __m256 b0_next = _mm256_loadu_ps(r0 + next_inner);
 
                 s00 = _mm256_fmadd_ps(a0, b0, s00);
-                second00 = _mm256_fmadd_ps(a0_next, b0_next, second00);
+                sec00 = _mm256_fmadd_ps(a0_next, b0_next, sec00);
 
                 __m256 b1 = _mm256_setzero_ps();
                 __m256 b1_next = _mm256_setzero_ps();
@@ -230,31 +230,31 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                     b1 = _mm256_loadu_ps(r1 + inner);
                     b1_next = _mm256_loadu_ps(r1 + next_inner);
                     s01 = _mm256_fmadd_ps(a0, b1, s01);
-                    second01 = _mm256_fmadd_ps(a0_next, b1_next, second01);
+                    sec01 = _mm256_fmadd_ps(a0_next, b1_next, sec01);
                 }
 
                 if constexpr (Rows == 2) {
                     const __m256 a1 = _mm256_loadu_ps(l1 + inner);
                     const __m256 a1_next = _mm256_loadu_ps(l1 + next_inner);
                     s10 = _mm256_fmadd_ps(a1, b0, s10);
-                    second10 = _mm256_fmadd_ps(a1_next, b0_next, second10);
+                    sec10 = _mm256_fmadd_ps(a1_next, b0_next, sec10);
 
                     if constexpr (Cols == 2) {
                         s11 = _mm256_fmadd_ps(a1, b1, s11);
-                        second11 = _mm256_fmadd_ps(a1_next, b1_next, second11);
+                        sec11 = _mm256_fmadd_ps(a1_next, b1_next, sec11);
                     }
                 }
             }
 
-            s00 = _mm256_add_ps(s00, second00);
+            s00 = _mm256_add_ps(s00, sec00);
             if constexpr (Cols == 2) {
-                s01 = _mm256_add_ps(s01, second01);
+                s01 = _mm256_add_ps(s01, sec01);
             }
 
             if constexpr (Rows == 2) {
-                s10 = _mm256_add_ps(s10, second10);
+                s10 = _mm256_add_ps(s10, sec10);
                 if constexpr (Cols == 2) {
-                    s11 = _mm256_add_ps(s11, second11);
+                    s11 = _mm256_add_ps(s11, sec11);
                 }
             }
         }
@@ -373,6 +373,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             if constexpr (Rows >= 2) {
                 sum1 += a1 * b;
             }
+
             if constexpr (Rows >= 3) {
                 sum2 += a2 * b;
             }
@@ -382,6 +383,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         if constexpr (Cols >= 2) {
             accumulate_column(r1[inner], o01, o11, o21);
         }
+
         if constexpr (Cols == 4) {
             accumulate_column(r2[inner], o02, o12, o22);
             accumulate_column(r3[inner], o03, o13, o23);
@@ -393,15 +395,18 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         if constexpr (Cols >= 2) {
             row[1] = s1;
         }
+
         if constexpr (Cols == 4) {
             row[2] = s2;
             row[3] = s3;
         }
     };
+
     store_row(out, o00, o01, o02, o03);
     if constexpr (Rows >= 2) {
         store_row(out + out_m_stride, o10, o11, o12, o13);
     }
+
     if constexpr (Rows >= 3) {
         store_row(out + 2 * out_m_stride, o20, o21, o22, o23);
     }
@@ -410,15 +415,15 @@ void ComputeF32KContigTileAvx2(const float* lhs,
 // Covers a Rows x cols raw-row rectangle using full 4-column tiles and
 // 2/1-column remainder kernels for the N tail.
 template<int Rows>
-void ComputeF32KContigBlockAvx2(const float* lhs,
-                                const float* rhs,
-                                float* out,
-                                int64_t lhs_m_stride,
-                                int64_t rhs_n_stride,
-                                int64_t out_m_stride,
-                                int64_t k,
-                                int64_t nc) noexcept {
-    static_assert(Rows >= 1 && Rows <= 3);
+void RunF32KContigRowBlockAvx2(const float* lhs,
+                               const float* rhs,
+                               float* out,
+                               int64_t lhs_m_stride,
+                               int64_t rhs_n_stride,
+                               int64_t out_m_stride,
+                               int64_t k,
+                               int64_t nc) noexcept {
+    static_assert(Rows == 1 || Rows == 2 || Rows == 3);
     int64_t col = 0;
     for (constexpr int64_t nr = 4; col + nr <= nc; col += nr) {
         ComputeF32KContigTileAvx2<Rows, 4>(lhs,

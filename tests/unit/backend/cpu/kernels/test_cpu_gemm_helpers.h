@@ -34,7 +34,7 @@ inline bool CanExecuteAvx2Fma() {
 }
 
 inline void RunGemmViaSelector(const cpu::detail::GemmArgs& args) noexcept {
-    switch (cpu::detail::SelectF32Avx2RhsContiguity(args)) {
+    switch (cpu::detail::SelectF32RhsContiguityAvx2(args)) {
         case cpu::detail::F32RhsContiguity::kKContig:
             cpu::detail::RunGemmA32B32RhsKContigAvx2(args);
             return;

@@ -661,7 +661,7 @@ TEST(CPUKernelGemmScalar, HandlesLayoutOutsideAvx2Contract) {
             .c_m_stride = 2,
             .c_n_stride = 1,
     };
-    EXPECT_EQ(cpu::detail::SelectF32Avx2RhsContiguity(args),
+    EXPECT_EQ(cpu::detail::SelectF32RhsContiguityAvx2(args),
               cpu::detail::F32RhsContiguity::kUnsupported);
     cpu::detail::RunGemmA32B32Scalar(args);
     auto reference_args = args;

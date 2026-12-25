@@ -6,7 +6,7 @@
 
 - `GemmArgs` 是显式 stride 执行视图：指针 + `m/n/k` + 六个元素 stride；没有 layout/transpose 标志，也没有 `alpha`/`beta`（合同债务已随简化删除）。契约固定为覆盖写 `C = A × B`。
 - `IsSupportedGemmStridePair` 是绑定期的支持判定（每个被访问操作数恰含一个单位 stride）：MatMul 在绑定期拒绝不支持的组合（[matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)），Linear 在三处参数构建处检查（[linear_entry.cpp](../../../src/backend/cpu/kernels/linear/linear_entry.cpp)）；逐 batch / 逐调用的构造只有 `AM_DCHECK`。
-- `SelectF32Avx2RhsContiguity` 优先选择 K 连续。N 连续要求 `b_n_stride==1` 且满足 `CanUseF32NContigAvx2` 的形状门槛，包含[高 M 窄列分派](cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派)。空尺寸或非单位 A-K / C-N 步长返回 unsupported。`PlanF32KContigAvx2` 和 `PlanF32NContigAvx2` 分别选择各布局的内部策略，`PlanPackedB` 负责持久化 packed-B 的消费路径。[分派实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)
+- `SelectF32RhsContiguityAvx2` 优先选择 K 连续。N 连续要求 `b_n_stride==1` 且满足 `CanUseF32NContigAvx2` 的形状门槛，包含[高 M 窄列分派](cpu-gemm-optimization.md#fp32-avx2-n-连续高-m-窄列分派)。空尺寸或非单位 A-K / C-N 步长返回 unsupported。`PlanF32KContigAvx2` 和 `PlanF32NContigAvx2` 分别选择各布局的内部策略，`PlanPackedB` 负责持久化 packed-B 的消费路径。[分派实现](../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)
 
 ## 消费者矩阵
 

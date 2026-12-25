@@ -12,7 +12,7 @@
 ///      over the Nx16 tiles) and RunF32MacroPanelDriverAvx2 (five-layer
 ///      Nc -> Kc -> Mc -> Nr -> Mr loops) serve both RHS-contiguity branches.
 ///   L2 primitives: single-tile intrinsics; no Status, allocation or fallback.
-///   L1 policy: SelectF32Avx2RhsContiguity, PlanF32KContigAvx2 and
+///   L1 policy: SelectF32RhsContiguityAvx2, PlanF32KContigAvx2 and
 ///      PlanF32NContigAvx2 in gemm_a32_b32_policy.h; plan structs carry the
 ///      selected strategy and extents.
 ///   L0 contract: GemmArgs in gemm_internal.h.

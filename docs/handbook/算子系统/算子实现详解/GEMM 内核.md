@@ -311,7 +311,7 @@ Linear 参数到 GEMM 参数的字段映射由 `MakeLinearGemmArgs` 完成，不
 `BuildLinearF32OptimizedArgs<Packed, Native>` 通过共享的 `SelectLinearF32Driver` 选择：
 
 1. 若 `row_count == 0 || out_features == 0 || in_features == 0`、K 很小且 M/N 也小、输入或输出列 stride 非 1、或权重两个 stride 都不是 1，则冻结为 `RunLinearF32Reference`；
-2. 否则若编译期有 AVX2/FMA 且 `allow_avx2`：按 `SelectF32Avx2RhsContiguity` 绑定 K 连续 `RunLinearF32Avx2RhsKContig` 或 N 连续 `RunLinearF32Avx2RhsNContig`；
+2. 否则若编译期有 AVX2/FMA 且 `allow_avx2`：按 `SelectF32RhsContiguityAvx2` 绑定 K 连续 `RunLinearF32Avx2RhsKContig` 或 N 连续 `RunLinearF32Avx2RhsNContig`；
 3. 其余保持 `RunLinearF32Scalar`。
 
 这里的“K 很小”条件是 `in_features < 8 && (row_count <= 8 || out_features < 16)`；N 连续 AVX2 的条件是 `K >= 8` 且 `M == 1 ? N >= 64 : N >= 8`。原因是极短 K 没有足够的向量主体，单行窄 N 与不足一个 8-lane 向量的形状仍由 scalar 更划算；通过该谓词后，小 M、窄 N 与常规多行策略由 `PlanF32NContigAvx2` 选择。

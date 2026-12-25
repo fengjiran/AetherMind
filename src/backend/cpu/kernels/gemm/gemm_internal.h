@@ -138,7 +138,7 @@ bool IsBf16NativeDotProductSafe(const std::byte* lhs,
 
 // Validation responsibilities:
 // - plain FP32 entries consume caller-validated GemmArgs and write the result
-//   directly; SelectF32Avx2RhsContiguity (gemm_a32_b32_policy.h) picks the layout entry;
+//   directly; SelectF32RhsContiguityAvx2 (gemm_a32_b32_policy.h) picks the layout entry;
 // - packed-B checked entries: validate PackedGemmF32Args (dimensions, n_blocks,
 //   byte size, artifact alignment) once before choosing a driver.
 

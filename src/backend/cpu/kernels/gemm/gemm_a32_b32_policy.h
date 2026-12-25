@@ -180,7 +180,7 @@ constexpr bool CanUseF32NContigAvx2(int64_t m, int64_t k, int64_t n) noexcept {
 /// K-contiguous RHS wins over N-contiguous RHS. The N-contiguous driver's
 /// amortization threshold and plan own tiny-M, narrow-N and K-panel strategy
 /// selection. Callers own the scalar or reference fallback for `kUnsupported`.
-constexpr F32RhsContiguity SelectF32Avx2RhsContiguity(const GemmArgs& args) noexcept {
+constexpr F32RhsContiguity SelectF32RhsContiguityAvx2(const GemmArgs& args) noexcept {
     if (args.m <= 0 || args.n <= 0 || args.k <= 0 ||
         args.a_k_stride != 1 || args.c_n_stride != 1) {
         return F32RhsContiguity::kUnsupported;

@@ -7,7 +7,6 @@
 #include "aethermind/dtypes/bfloat16.h"
 #include "aethermind/dtypes/half.h"
 #include "aethermind/operators/op_params.h"
-#include "matmul_gemm_internal.h"
 #include "matmul_internal.h"
 #include "utils/overflow_check.h"
 

@@ -1,15 +1,10 @@
 #include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
-#include "matmul_gemm_internal.h"
+#include "matmul_internal.h"
 
 namespace aethermind::cpu::detail {
-namespace {
 
-using MatMulGemmEntry = void (*)(const GemmArgs&) noexcept;
-
-// Every batch shares one extent and stride set, so the RHS layout is selected
-// once before the batch loop instead of per batch.
-MatMulGemmEntry SelectF32Avx2Entry(const MatMulArgs& args) noexcept {
-    const GemmArgs probe = GemmArgs{
+Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept {
+    GemmArgs probe{
             .a = nullptr,
             .b = nullptr,
             .c = nullptr,
@@ -23,21 +18,21 @@ MatMulGemmEntry SelectF32Avx2Entry(const MatMulArgs& args) noexcept {
             .c_m_stride = args.output_m_stride,
             .c_n_stride = args.output_n_stride,
     };
-    switch (SelectF32Avx2RhsContiguity(probe)) {
+
+    // Every batch shares one extent and stride set, so the RHS layout is
+    // selected once before the batch loop instead of per batch.
+    auto entry = &RunGemmA32B32Scalar;
+    switch (SelectF32RhsContiguityAvx2(probe)) {
         case F32RhsContiguity::kKContig:
-            return &RunGemmA32B32RhsKContigAvx2;
+            entry = &RunGemmA32B32RhsKContigAvx2;
+            break;
         case F32RhsContiguity::kNContig:
-            return &RunGemmA32B32RhsNContigAvx2;
+            entry = &RunGemmA32B32RhsNContigAvx2;
+            break;
         case F32RhsContiguity::kUnsupported:
             break;
     }
-    return &RunGemmA32B32Scalar;
-}
-
-} // namespace
-
-Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept {
-    return RunBatchMatMul<sizeof(float)>(args, SelectF32Avx2Entry(args));
+    return RunBatchMatMul<sizeof(float)>(args, entry);
 }
 
 } // namespace aethermind::cpu::detail

@@ -36,7 +36,7 @@ LinearA32W32Driver SelectLinearF32Driver(const LinearA32W32KernelArgs& args,
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
     if (allow_avx2) {
-        switch (SelectF32Avx2RhsContiguity(MakeLinearGemmArgs(args))) {
+        switch (SelectF32RhsContiguityAvx2(MakeLinearGemmArgs(args))) {
             case F32RhsContiguity::kKContig:
                 return &RunLinearF32Avx2RhsKContig;
             case F32RhsContiguity::kNContig:

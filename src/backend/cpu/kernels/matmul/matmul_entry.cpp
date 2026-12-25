@@ -29,7 +29,8 @@ Status BuildMatMulMetadata(const OpParams& params, std::vector<std::byte>& attrs
     return Status::Ok();
 }
 
-Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
+Status BuildMatMulArgs(const KernelParamsBuildContext& context,
+                       DataType dtype,
                        void* params_buffer) noexcept {
     if (context.attrs.size() != 1) {
         return Status::InvalidArgument(
@@ -272,16 +273,18 @@ AM_REGISTER_KERNEL(
 // back to the double-accumulation reference itself; it covers hosts without
 // AVX2/FMA. AVX2/FMA wins on vector hosts and uses the layout selector once
 // per batch.
-AM_REGISTER_KERNEL(
-        CpuMatMulF32Scalar,
-        MakeMatMulF32OptimizedDef(&MatMulF32ScalarEntry, 10, CpuFeatureSet{},
-                                  "cpu::matmul_f32_scalar"));
+AM_REGISTER_KERNEL(CpuMatMulF32Scalar,
+                   MakeMatMulF32OptimizedDef(&MatMulF32ScalarEntry,
+                                             10,
+                                             CpuFeatureSet{},
+                                             "cpu::matmul_f32_scalar"));
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-AM_REGISTER_KERNEL(
-        CpuMatMulF32Avx2Fma,
-        MakeMatMulF32OptimizedDef(&MatMulF32Avx2Entry, 20,
-                                  CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
-                                  "cpu::matmul_f32_avx2_fma"));
+AM_REGISTER_KERNEL(CpuMatMulF32Avx2Fma,
+                   MakeMatMulF32OptimizedDef(
+                           &MatMulF32Avx2Entry,
+                           20,
+                           CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                           "cpu::matmul_f32_avx2_fma"));
 #endif
 
 } // namespace aethermind::cpu::detail

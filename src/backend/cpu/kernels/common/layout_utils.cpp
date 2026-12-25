@@ -66,6 +66,7 @@ Status ValidateF32GemmAlignment(std::span<const TensorView> inputs,
         const auto shape = tensor.shape();
         return std::ranges::find(shape, 0) == shape.end();
     };
+
     const auto is_misaligned = [](const void* data) {
         return reinterpret_cast<std::uintptr_t>(data) % alignof(float) != 0;
     };
@@ -75,15 +76,18 @@ Status ValidateF32GemmAlignment(std::span<const TensorView> inputs,
         if (!has_elements(output)) {
             continue;
         }
+
         has_output = true;
         if (is_misaligned(output.data())) {
             return Status::InvalidArgument(std::string(kernel_name) +
                                            " requires naturally aligned float32 output data");
         }
     }
+
     if (!has_output) {
         return Status::Ok();
     }
+
     for (const auto& input: inputs) {
         if (has_elements(input) && is_misaligned(input.data())) {
             return Status::InvalidArgument(std::string(kernel_name) +

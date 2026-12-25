@@ -640,10 +640,11 @@ void AccumulateF32TileNx8Avx2(const float* buf_a,
 }
 
 // Nx16 F32 accumulation tile (Rows in {1, 2, 3, 4, 6}): two independent 8-wide
-// accumulator chains per row span the 16 output columns. Rows=1/2 add an
-// even/odd second K accumulator set per output vector so their two/four row
-// chains are not FMA-latency bound; the second set is merged before the store.
-// Rows=6/4 unroll K by 2 (blocked callers may use K1/K4) and Rows=3 uses K4.
+// accumulator chains per row span the 16 output columns. Rows=1 requires
+// KUnroll=4 and splits K across four interleaved chain pairs (8 accumulators)
+// to hide FMA latency; Rows=2 requires KUnroll=4 and pairs even/odd K into two
+// chain sets per vector (8 accumulators); both merge before the store.
+// Rows=6/4/3 accept KUnroll in {1, 2, 4}.
 // A is read directly from strided rows via scalar broadcast; B rows are read
 // via `_mm256_loadu_ps` with `rhs_k_stride` (`kGemmAvx2NR` for k-major blocks).
 // `accumulate=false` overwrites the output tile and is used by the first K
@@ -661,6 +662,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                                bool accumulate = true) noexcept {
     static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
+    static_assert(Rows > 2 || KUnroll == 4);
     const float* const r0 = buf_a;
     const float* r1 = nullptr;
     const float* r2 = nullptr;
@@ -699,40 +701,75 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
 
     const float* b_row = buf_b;
     int64_t k = 0;
-    if constexpr (Rows <= 2) {
+    if constexpr (Rows == 1) {
+        __m256 c10 = _mm256_setzero_ps();
+        __m256 c11 = _mm256_setzero_ps();
+        __m256 c20 = _mm256_setzero_ps();
+        __m256 c21 = _mm256_setzero_ps();
+        __m256 c30 = _mm256_setzero_ps();
+        __m256 c31 = _mm256_setzero_ps();
+        auto process_k = [&](int64_t inner_k, __m256& lo, __m256& hi) noexcept {
+            const __m256 b0 = _mm256_loadu_ps(b_row);
+            const __m256 b1 = _mm256_loadu_ps(b_row + 8);
+            const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
+            lo = _mm256_fmadd_ps(a0, b0, lo);
+            hi = _mm256_fmadd_ps(a0, b1, hi);
+            b_row += rhs_k_stride;
+        };
+
+        for (; k + 4 <= kc; k += 4) {
+            process_k(k, s00, s01);
+            process_k(k + 1, c10, c11);
+            process_k(k + 2, c20, c21);
+            process_k(k + 3, c30, c31);
+        }
+
+        if (k < kc) {
+            process_k(k, s00, s01);
+        }
+        if (k + 1 < kc) {
+            process_k(k + 1, c10, c11);
+        }
+        if (k + 2 < kc) {
+            process_k(k + 2, c20, c21);
+        }
+
+        s00 = _mm256_add_ps(_mm256_add_ps(s00, c10), _mm256_add_ps(c20, c30));
+        s01 = _mm256_add_ps(_mm256_add_ps(s01, c11), _mm256_add_ps(c21, c31));
+    } else if constexpr (Rows == 2) {
         __m256 o00 = _mm256_setzero_ps();
         __m256 o01 = _mm256_setzero_ps();
         __m256 o10 = _mm256_setzero_ps();
         __m256 o11 = _mm256_setzero_ps();
-        auto accumulate_k = [&](int64_t inner_k, __m256& a00, __m256& a01,
-                                __m256& a10, __m256& a11) noexcept {
+        auto process_k = [&](int64_t inner_k, __m256& sum00, __m256& sum01,
+                             __m256& sum10, __m256& sum11) noexcept {
             const __m256 b0 = _mm256_loadu_ps(b_row);
             const __m256 b1 = _mm256_loadu_ps(b_row + 8);
             const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
-            a00 = _mm256_fmadd_ps(a0, b0, a00);
-            a01 = _mm256_fmadd_ps(a0, b1, a01);
+            sum00 = _mm256_fmadd_ps(a0, b0, sum00);
+            sum01 = _mm256_fmadd_ps(a0, b1, sum01);
             if constexpr (Rows == 2) {
                 const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
-                a10 = _mm256_fmadd_ps(a1, b0, a10);
-                a11 = _mm256_fmadd_ps(a1, b1, a11);
+                sum10 = _mm256_fmadd_ps(a1, b0, sum10);
+                sum11 = _mm256_fmadd_ps(a1, b1, sum11);
             }
             b_row += rhs_k_stride;
         };
 
-        if constexpr (KUnroll >= 4) {
-            for (; k + 4 <= kc; k += 4) {
-                accumulate_k(k, s00, s01, s10, s11);
-                accumulate_k(k + 1, o00, o01, o10, o11);
-                accumulate_k(k + 2, s00, s01, s10, s11);
-                accumulate_k(k + 3, o00, o01, o10, o11);
-            }
+        for (; k + 4 <= kc; k += 4) {
+            process_k(k, s00, s01, s10, s11);
+            process_k(k + 1, o00, o01, o10, o11);
+            process_k(k + 2, s00, s01, s10, s11);
+            process_k(k + 3, o00, o01, o10, o11);
         }
+
         for (; k + 2 <= kc; k += 2) {
-            accumulate_k(k, s00, s01, s10, s11);
-            accumulate_k(k + 1, o00, o01, o10, o11);
+            process_k(k, s00, s01, s10, s11);
+            process_k(k + 1, o00, o01, o10, o11);
         }
+
         if (k < kc) {
-            accumulate_k(k, s00, s01, s10, s11);
+            process_k(k, s00, s01, s10, s11);
         }
         s00 = _mm256_add_ps(s00, o00);
         s01 = _mm256_add_ps(s01, o01);

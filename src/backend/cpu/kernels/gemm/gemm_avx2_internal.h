@@ -708,12 +708,12 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         __m256 c21 = _mm256_setzero_ps();
         __m256 c30 = _mm256_setzero_ps();
         __m256 c31 = _mm256_setzero_ps();
-        auto process_k = [&](int64_t inner_k, __m256& lo, __m256& hi) noexcept {
+        auto process_k = [&](int64_t inner_k, __m256& sum00, __m256& sum01) noexcept {
             const __m256 b0 = _mm256_loadu_ps(b_row);
             const __m256 b1 = _mm256_loadu_ps(b_row + 8);
             const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
-            lo = _mm256_fmadd_ps(a0, b0, lo);
-            hi = _mm256_fmadd_ps(a0, b1, hi);
+            sum00 = _mm256_fmadd_ps(a0, b0, sum00);
+            sum01 = _mm256_fmadd_ps(a0, b1, sum01);
             b_row += rhs_k_stride;
         };
 
@@ -727,9 +727,11 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         if (k < kc) {
             process_k(k, s00, s01);
         }
+
         if (k + 1 < kc) {
             process_k(k + 1, c10, c11);
         }
+
         if (k + 2 < kc) {
             process_k(k + 2, c20, c21);
         }

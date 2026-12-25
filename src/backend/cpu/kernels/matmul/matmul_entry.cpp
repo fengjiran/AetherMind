@@ -176,8 +176,8 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
 }
 
 template<typename T>
-Status BuildMatMulReferenceArgs(const KernelParamsBuildContext& context,
-                                void* params_buffer) noexcept {
+Status BuildMatMulRefArgs(const KernelParamsBuildContext& context,
+                          void* params_buffer) noexcept {
     return BuildMatMulArgs(context, DataType::Make<T>(), params_buffer);
 }
 
@@ -202,14 +202,14 @@ Status MatMulF32Avx2Entry(const KernelContext& context) noexcept {
 #endif
 
 template<typename T>
-Status MatMulA16B16ReferenceEntry(const KernelContext& context) noexcept {
+Status MatMulA16B16RefEntry(const KernelContext& context) noexcept {
     const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunMatMulA16B16Reference(*args, DataType::Make<T>());
+    return RunMatMulA16B16Ref(*args, DataType::Make<T>());
 }
 
 template<typename T>
-KernelDef MakeMatMulReferenceDef(KernelFunc entry, std::string_view name) {
+KernelDef MakeMatMulRefDef(KernelFunc entry, std::string_view name) {
     const auto dtype = DataType::Make<T>();
     return KernelDef{
             .op_type = OpType::kMatMul,
@@ -224,7 +224,7 @@ KernelDef MakeMatMulReferenceDef(KernelFunc entry, std::string_view name) {
             .kernel_func = entry,
             .priority = 10,
             .params_size = sizeof(MatMulArgs),
-            .params_builder = &BuildMatMulReferenceArgs<T>,
+            .params_builder = &BuildMatMulRefArgs<T>,
             .metadata_builder = &BuildMatMulMetadata,
             .name = name,
     };
@@ -247,7 +247,7 @@ KernelDef MakeMatMulF32OptimizedDef(KernelFunc entry, int priority,
             .kernel_func = entry,
             .priority = priority,
             .params_size = sizeof(MatMulArgs),
-            .params_builder = &BuildMatMulReferenceArgs<float>,
+            .params_builder = &BuildMatMulRefArgs<float>,
             .metadata_builder = &BuildMatMulMetadata,
             .name = name,
     };
@@ -261,12 +261,12 @@ static_assert(alignof(MatMulArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(
         CpuMatMulF16Reference,
-        MakeMatMulReferenceDef<Half>(&MatMulA16B16ReferenceEntry<Half>,
-                                     "cpu::matmul_f16_reference"));
+        MakeMatMulRefDef<Half>(&MatMulA16B16RefEntry<Half>,
+                               "cpu::matmul_f16_reference"));
 AM_REGISTER_KERNEL(
         CpuMatMulBf16Reference,
-        MakeMatMulReferenceDef<BFloat16>(&MatMulA16B16ReferenceEntry<BFloat16>,
-                                         "cpu::matmul_bf16_reference"));
+        MakeMatMulRefDef<BFloat16>(&MatMulA16B16RefEntry<BFloat16>,
+                                   "cpu::matmul_bf16_reference"));
 
 // Scalar keeps FP32 accumulation for every reference-legal layout and falls
 // back to the double-accumulation reference itself; it covers hosts without

@@ -133,7 +133,7 @@ inline Status RunMatMulA32B32Scalar(const MatMulArgs& args) noexcept {
 /// @brief Executes batched MatMul with same-type FP16 or BF16 operands and output.
 /// The caller binds all three tensors to `dtype`. GEMM accumulates in FP32
 /// with separate multiply and add operations in ascending K order.
-inline Status RunMatMulA16B16Reference(const MatMulArgs& args, DataType dtype) noexcept {
+inline Status RunMatMulA16B16Ref(const MatMulArgs& args, DataType dtype) noexcept {
     return RunBatchMatMul<sizeof(uint16_t)>(
             args,
             [dtype](const GemmArgs& matrix) noexcept {

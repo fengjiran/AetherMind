@@ -152,15 +152,15 @@ StatusOr<ElementwiseBroadcastArgs> ValidateAndBuildBroadcastArgs(
     }
 
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint lhs_footprint,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint lhs_footprint,
+            BuildStridedAddrFootprint(
                     lhs, std::string(kernel_name) + " " + std::string(lhs_name)));
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint rhs_footprint,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint rhs_footprint,
+            BuildStridedAddrFootprint(
                     rhs, std::string(kernel_name) + " " + std::string(rhs_name)));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
-                        BuildStridedAddressFootprint(output, std::string(kernel_name) +
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
+                        BuildStridedAddrFootprint(output, std::string(kernel_name) +
                                                                      " output"));
 
     // A non-injective output writes one slot from several coordinates, so the

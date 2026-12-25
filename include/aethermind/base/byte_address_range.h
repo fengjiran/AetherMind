@@ -8,7 +8,7 @@
 namespace aethermind {
 
 /// @brief Half-open byte-address interval [begin, end).
-struct ByteAddressRange {
+struct ByteAddrRange {
     std::uintptr_t begin{};
     std::uintptr_t end{};
 };
@@ -20,8 +20,8 @@ struct ByteAddressRange {
 /// @param lhs First byte-address interval.
 /// @param rhs Second byte-address interval.
 /// @return True when the intervals intersect.
-AM_NODISCARD inline bool ByteRangesOverlap(const ByteAddressRange& lhs,
-                                           const ByteAddressRange& rhs) noexcept {
+AM_NODISCARD inline bool ByteRangesOverlap(const ByteAddrRange& lhs,
+                                           const ByteAddrRange& rhs) noexcept {
     if (lhs.begin >= lhs.end || rhs.begin >= rhs.end) {
         return false;
     }

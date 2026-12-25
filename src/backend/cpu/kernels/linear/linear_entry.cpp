@@ -429,7 +429,7 @@ Status BuildLinearF32W16PackedIdentityArgs(const KernelParamsBuildContext& conte
                 "Packed W16 Linear artifact byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 packed.data, static_cast<int64_t>(packed.nbytes),
                                 size_t{1}, "LinearW16KernelEntry packed weight"));
@@ -681,7 +681,7 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
                 "Packed A16 Linear artifact byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 packed.data, static_cast<int64_t>(packed.nbytes),
                                 size_t{1}, "LinearA16KernelEntry packed weight"));
@@ -819,7 +819,7 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
                 "Packed Linear artifact byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 packed.data, static_cast<int64_t>(packed.nbytes),
                                 size_t{1}, "LinearKernelEntry packed weight"));

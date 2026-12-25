@@ -137,11 +137,11 @@ Status BuildEmbeddingF32ReferenceArgs(
                 "EmbeddingKernel requires non-null output data");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange token_ids_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange token_ids_range,
                         BuildContiguousByteRange(token_ids, "EmbeddingKernel token ids"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange weight_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange weight_range,
                         BuildContiguousByteRange(weight, "EmbeddingKernel weight"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange output_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange output_range,
                         BuildContiguousByteRange(output, "EmbeddingKernel output"));
 
     // The gather reads token ids and weight rows progressively, so writing into
@@ -237,10 +237,10 @@ Status BuildEmbeddingF32PackedIdentityArgs(const KernelParamsBuildContext& conte
                 "Packed Embedding requires non-null storage for non-empty tensors");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange token_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange token_range,
                         BuildContiguousByteRange(token_ids,
                                                  "Packed Embedding token ids"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange output_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange output_range,
                         BuildContiguousByteRange(output,
                                                  "Packed Embedding output"));
     AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(
@@ -251,7 +251,7 @@ Status BuildEmbeddingF32PackedIdentityArgs(const KernelParamsBuildContext& conte
                 "Packed Embedding artifact byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 packed.data, static_cast<int64_t>(packed.nbytes),
                                 size_t{1}, "Packed Embedding weight"));
@@ -371,11 +371,11 @@ Status BuildEmbeddingF32W16Args(const KernelParamsBuildContext& context,
         return Status::Overflow("W16 Embedding dimensions exceed host byte geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange tokens_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange tokens_range,
                         BuildContiguousByteRange(tokens, "W16 Embedding token ids"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange weight_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange weight_range,
                         BuildContiguousByteRange(weight, "W16 Embedding weight"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange output_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange output_range,
                         BuildContiguousByteRange(output, "W16 Embedding output"));
     AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(
             "CPU W16 Embedding", output_range,
@@ -484,9 +484,9 @@ Status BuildEmbeddingF32W16PackedIdentityArgs(const KernelParamsBuildContext& co
                                 "exceed host byte geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange tokens_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange tokens_range,
                         BuildContiguousByteRange(tokens, "Packed W16 Embedding token ids"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange output_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange output_range,
                         BuildContiguousByteRange(output, "Packed W16 Embedding output"));
     AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(
             "CPU W16 Embedding", output_range,
@@ -496,7 +496,7 @@ Status BuildEmbeddingF32W16PackedIdentityArgs(const KernelParamsBuildContext& co
                                 "byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(packed.data,
                                                  static_cast<int64_t>(packed.nbytes),
                                                  size_t{1}, "Packed W16 Embedding weight"));
@@ -642,9 +642,9 @@ Status BuildEmbeddingA16Args(const KernelParamsBuildContext& context,
                 "A16 Embedding dimensions exceed host byte geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange tokens_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange tokens_range,
                         BuildContiguousByteRange(tokens, "A16 Embedding token ids"));
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange output_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange output_range,
                         BuildContiguousByteRange(output, "A16 Embedding output"));
     AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(
             "CPU A16 Embedding", output_range, "output",
@@ -656,7 +656,7 @@ Status BuildEmbeddingA16Args(const KernelParamsBuildContext& context,
                     "Packed A16 Embedding artifact byte range exceeds int64_t");
         }
 
-        AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+        AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                             BuildContiguousByteRange(
                                     context.packed_weight->data,
                                     static_cast<int64_t>(context.packed_weight->nbytes),
@@ -665,7 +665,7 @@ Status BuildEmbeddingA16Args(const KernelParamsBuildContext& context,
                 "CPU A16 Embedding", output_range, "output",
                 packed_range, "packed weight"));
     } else {
-        AM_ASSIGN_OR_RETURN(const ByteAddressRange weight_range,
+        AM_ASSIGN_OR_RETURN(const ByteAddrRange weight_range,
                             BuildContiguousByteRange(context.inputs[1],
                                                      "A16 Embedding weight"));
         AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(

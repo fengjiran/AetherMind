@@ -16,17 +16,17 @@ namespace {
 using namespace aethermind;
 using namespace aethermind::cpu::detail;
 
-static_assert(!std::is_aggregate_v<RowwiseAddressFootprint>);
-static_assert(!std::is_default_constructible_v<RowwiseAddressFootprint>);
-static_assert(std::is_nothrow_move_assignable_v<RowwiseAddressFootprint>);
+static_assert(!std::is_aggregate_v<RowwiseAddrFootprint>);
+static_assert(!std::is_default_constructible_v<RowwiseAddrFootprint>);
+static_assert(std::is_nothrow_move_assignable_v<RowwiseAddrFootprint>);
 static_assert(!std::is_aggregate_v<RowwiseViewAnalysis>);
 static_assert(!std::is_default_constructible_v<RowwiseViewAnalysis>);
 static_assert(std::is_nothrow_move_assignable_v<RowwiseViewAnalysis>);
-static_assert(!std::is_aggregate_v<StridedAddressFootprint>);
-static_assert(!std::is_default_constructible_v<StridedAddressFootprint>);
-static_assert(std::is_nothrow_move_assignable_v<StridedAddressFootprint>);
-static_assert(std::is_same_v<decltype(std::declval<StridedAddressFootprint>().envelope()),
-                             ByteAddressRange>);
+static_assert(!std::is_aggregate_v<StridedAddrFootprint>);
+static_assert(!std::is_default_constructible_v<StridedAddrFootprint>);
+static_assert(std::is_nothrow_move_assignable_v<StridedAddrFootprint>);
+static_assert(std::is_same_v<decltype(std::declval<StridedAddrFootprint>().envelope()),
+                             ByteAddrRange>);
 
 StatusOr<RowwiseViewAnalysis> AnalyzeRowwiseTestView(const void* data,
                                                      int64_t row_count,
@@ -66,7 +66,7 @@ TEST(CpuAliasUtils, BuildContiguousByteRangeAcceptsEmptyViewWithoutData) {
 
     ASSERT_TRUE(empty.ok()) << empty.status().ToString();
     EXPECT_EQ(empty->begin, empty->end);
-    EXPECT_FALSE(ByteRangesOverlap(*empty, ByteAddressRange{.begin = 0, .end = 64}));
+    EXPECT_FALSE(ByteRangesOverlap(*empty, ByteAddrRange{.begin = 0, .end = 64}));
 }
 
 TEST(CpuAliasUtils, BuildContiguousByteRangeRejectsInvalidGeometry) {
@@ -107,11 +107,11 @@ TEST(CpuAliasUtils, ViewFootprintOverloadsValidateViewsAndBindStridesCoherently)
     const MutableTensorView mutable_view{
             storage.data(), DataType::Float32(), shape, padded_strides};
 
-    const auto immutable_footprint = BuildStridedAddressFootprint(immutable, "immutable");
-    const auto mutable_footprint = BuildStridedAddressFootprint(mutable_view, "mutable");
-    const auto default_immutable = BuildStridedAddressFootprint(TensorView{}, "default immutable");
+    const auto immutable_footprint = BuildStridedAddrFootprint(immutable, "immutable");
+    const auto mutable_footprint = BuildStridedAddrFootprint(mutable_view, "mutable");
+    const auto default_immutable = BuildStridedAddrFootprint(TensorView{}, "default immutable");
     const auto default_mutable =
-            BuildStridedAddressFootprint(MutableTensorView{}, "default mutable");
+            BuildStridedAddrFootprint(MutableTensorView{}, "default mutable");
 
     ASSERT_TRUE(immutable_footprint.ok()) << immutable_footprint.status().ToString();
     ASSERT_TRUE(mutable_footprint.ok()) << mutable_footprint.status().ToString();
@@ -170,7 +170,7 @@ TEST(CpuAliasUtils, ContiguousViewOverloadReportsEmptyViewStrideProductOverflow)
     const TensorView immutable{nullptr, DataType::Float32(), shape, strides};
     const MutableTensorView mutable_view{nullptr, DataType::Float32(), shape, strides};
 
-    const auto immutable_footprint = BuildStridedAddressFootprint(immutable, "empty immutable");
+    const auto immutable_footprint = BuildStridedAddrFootprint(immutable, "empty immutable");
     const auto immutable_range = BuildContiguousByteRange(immutable, "empty immutable");
     const auto mutable_range = BuildContiguousByteRange(mutable_view, "empty mutable");
 
@@ -526,19 +526,19 @@ TEST(CpuAliasUtils, StridedFootprintExposesInjectivityProofsWithoutClassifierAcc
     constexpr int64_t unit_axis_strides[2] = {0, 1};
     std::array<float, 8> storage{};
 
-    const auto colliding = BuildStridedAddressFootprint(
+    const auto colliding = BuildStridedAddrFootprint(
             storage.data(), colliding_shape, colliding_strides, sizeof(float), "colliding");
-    const auto broadcast = BuildStridedAddressFootprint(
+    const auto broadcast = BuildStridedAddrFootprint(
             storage.data(), broadcast_shape, broadcast_strides, sizeof(float), "broadcast");
-    const auto irregular = BuildStridedAddressFootprint(
+    const auto irregular = BuildStridedAddrFootprint(
             storage.data(), irregular_shape, irregular_strides, sizeof(float), "irregular");
-    const auto row_major = BuildStridedAddressFootprint(
+    const auto row_major = BuildStridedAddrFootprint(
             storage.data(), irregular_shape, row_major_strides, sizeof(float), "row major");
-    const auto transposed = BuildStridedAddressFootprint(
+    const auto transposed = BuildStridedAddrFootprint(
             storage.data(), irregular_shape, transposed_strides, sizeof(float), "transposed");
-    const auto padded = BuildStridedAddressFootprint(
+    const auto padded = BuildStridedAddrFootprint(
             storage.data(), irregular_shape, padded_strides, sizeof(float), "padded");
-    const auto unit_axis = BuildStridedAddressFootprint(
+    const auto unit_axis = BuildStridedAddrFootprint(
             storage.data(), unit_axis_shape, unit_axis_strides, sizeof(float), "unit axis");
 
     ASSERT_TRUE(colliding.ok()) << colliding.status().ToString();
@@ -579,9 +579,9 @@ TEST(CpuAliasUtils, FootprintMarksTransposedLayoutDenseAndPaddedLayoutSparse) {
     constexpr int64_t transposed_strides[2] = {1, 2};
     constexpr int64_t padded_strides[2] = {4, 1};
 
-    const auto transposed = BuildStridedAddressFootprint(
+    const auto transposed = BuildStridedAddrFootprint(
             storage.data(), shape, transposed_strides, sizeof(float), "transposed");
-    const auto padded = BuildStridedAddressFootprint(
+    const auto padded = BuildStridedAddrFootprint(
             storage.data(), shape, padded_strides, sizeof(float), "padded");
 
     ASSERT_TRUE(transposed.ok()) << transposed.status().ToString();
@@ -599,9 +599,9 @@ TEST(CpuAliasUtils, FootprintTreatsZeroExtentAsEmptyAndRankZeroAsOneElement) {
     constexpr int64_t empty_shape[2] = {2, 0};
     constexpr int64_t empty_strides[2] = {1, 1};
 
-    const auto empty = BuildStridedAddressFootprint(
+    const auto empty = BuildStridedAddrFootprint(
             storage.data(), empty_shape, empty_strides, sizeof(float), "empty");
-    const auto scalar = BuildStridedAddressFootprint(
+    const auto scalar = BuildStridedAddrFootprint(
             storage.data(), {}, {}, sizeof(float), "scalar");
 
     ASSERT_TRUE(empty.ok()) << empty.status().ToString();
@@ -624,17 +624,17 @@ TEST(CpuAliasUtils, ValidateStridedDisjointDistinguishesProofFromUnknown) {
     constexpr int64_t empty_shape[2] = {2, 0};
     constexpr int64_t empty_strides[2] = {2, 1};
 
-    const auto dense_base = BuildStridedAddressFootprint(
+    const auto dense_base = BuildStridedAddrFootprint(
             storage.data(), dense_shape, dense_strides, sizeof(float), "dense base");
-    const auto dense_shifted = BuildStridedAddressFootprint(
+    const auto dense_shifted = BuildStridedAddrFootprint(
             storage.data() + 1, dense_shape, dense_strides, sizeof(float), "dense shifted");
-    const auto dense_far = BuildStridedAddressFootprint(
+    const auto dense_far = BuildStridedAddrFootprint(
             storage.data() + 7, dense_shape, dense_strides, sizeof(float), "dense far");
-    const auto holed_base = BuildStridedAddressFootprint(
+    const auto holed_base = BuildStridedAddrFootprint(
             storage.data(), holed_shape, holed_strides, sizeof(float), "holed base");
-    const auto holed_shifted = BuildStridedAddressFootprint(
+    const auto holed_shifted = BuildStridedAddrFootprint(
             storage.data() + 1, holed_shape, holed_strides, sizeof(float), "holed shifted");
-    const auto empty_at_base = BuildStridedAddressFootprint(
+    const auto empty_at_base = BuildStridedAddrFootprint(
             storage.data(), empty_shape, empty_strides, sizeof(float), "empty at base");
 
     ASSERT_TRUE(dense_base.ok()) << dense_base.status().ToString();
@@ -690,13 +690,13 @@ TEST(CpuAliasUtils, ValidateStridedDisjointMapsProofOntoStatus) {
     constexpr int64_t holed_shape[1] = {4};
     constexpr int64_t holed_strides[1] = {2};
 
-    const auto dense_base = BuildStridedAddressFootprint(
+    const auto dense_base = BuildStridedAddrFootprint(
             storage.data(), dense_shape, dense_strides, sizeof(float), "dense base");
-    const auto dense_shifted = BuildStridedAddressFootprint(
+    const auto dense_shifted = BuildStridedAddrFootprint(
             storage.data() + 1, dense_shape, dense_strides, sizeof(float), "dense shifted");
-    const auto dense_far = BuildStridedAddressFootprint(
+    const auto dense_far = BuildStridedAddrFootprint(
             storage.data() + 7, dense_shape, dense_strides, sizeof(float), "dense far");
-    const auto holed_shifted = BuildStridedAddressFootprint(
+    const auto holed_shifted = BuildStridedAddrFootprint(
             storage.data() + 1, holed_shape, holed_strides, sizeof(float), "holed shifted");
 
     ASSERT_TRUE(dense_base.ok()) << dense_base.status().ToString();
@@ -758,11 +758,11 @@ TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsInvalidGeometry) {
     constexpr int64_t negative_strides[2] = {-2, 1};
     constexpr int64_t single_axis_shape[1] = {2};
 
-    const auto negative = BuildStridedAddressFootprint(
+    const auto negative = BuildStridedAddrFootprint(
             storage.data(), shape, negative_strides, sizeof(float), "negative stride");
-    const auto mismatched = BuildStridedAddressFootprint(
+    const auto mismatched = BuildStridedAddrFootprint(
             storage.data(), shape, single_axis_shape, sizeof(float), "mismatched rank");
-    const auto null_data = BuildStridedAddressFootprint(
+    const auto null_data = BuildStridedAddrFootprint(
             nullptr, shape, strides, sizeof(float), "null data");
 
     ASSERT_FALSE(negative.ok());
@@ -781,7 +781,7 @@ TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsOffsetOverflow) {
     constexpr int64_t shape[2] = {2, 2};
     constexpr int64_t huge_strides[2] = {std::numeric_limits<int64_t>::max(), 1};
 
-    const auto footprint = BuildStridedAddressFootprint(
+    const auto footprint = BuildStridedAddrFootprint(
             storage.data(), shape, huge_strides, sizeof(float), "huge stride");
 
     ASSERT_FALSE(footprint.ok());
@@ -794,7 +794,7 @@ TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsAddressOverflow) {
     constexpr int64_t shape[1] = {2};
     constexpr int64_t strides[1] = {1};
 
-    const auto footprint = BuildStridedAddressFootprint(
+    const auto footprint = BuildStridedAddrFootprint(
             near_address_limit, shape, strides, sizeof(float), "test footprint");
 
     ASSERT_FALSE(footprint.ok());

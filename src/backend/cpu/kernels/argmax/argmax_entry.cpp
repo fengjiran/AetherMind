@@ -168,10 +168,10 @@ Status BuildArgmaxF32ReferenceArgs(const KernelParamsBuildContext& context,
     AM_RETURN_IF_ERROR(ValidatePositiveStrides(
             output, "CPU ArgMax requires positive output strides"));
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint input_footprint,
-                        BuildStridedAddressFootprint(input, "CPU ArgMax input"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
-                        BuildStridedAddressFootprint(output, "CPU ArgMax output"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint input_footprint,
+                        BuildStridedAddrFootprint(input, "CPU ArgMax input"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
+                        BuildStridedAddrFootprint(output, "CPU ArgMax output"));
 
     AM_RETURN_IF_ERROR(ValidateLayoutInjectivity(
             "CPU ArgMax", output_footprint.injectivity(), "output"));

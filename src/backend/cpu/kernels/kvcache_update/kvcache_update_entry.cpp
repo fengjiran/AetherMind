@@ -72,8 +72,8 @@ Status BuildKVCacheUpdateF32ReferenceArgs(const KernelParamsBuildContext& contex
                 "CPU KVCacheUpdate requires key and value shapes to match");
     }
 
-    AM_RETURN_IF_ERROR(BuildStridedAddressFootprint(key, "CPU KVCacheUpdate key"));
-    AM_RETURN_IF_ERROR(BuildStridedAddressFootprint(value, "CPU KVCacheUpdate value"));
+    AM_RETURN_IF_ERROR(BuildStridedAddrFootprint(key, "CPU KVCacheUpdate key"));
+    AM_RETURN_IF_ERROR(BuildStridedAddrFootprint(value, "CPU KVCacheUpdate value"));
 
     ::new (params_buffer) KVCacheUpdateA32KernelArgs{
             .key_data = static_cast<const float*>(key.data()),
@@ -88,7 +88,7 @@ Status BuildKVCacheUpdateF32ReferenceArgs(const KernelParamsBuildContext& contex
     return Status::Ok();
 }
 
-StatusOr<StridedAddressFootprint> BuildTargetFootprint(
+StatusOr<StridedAddrFootprint> BuildTargetFootprint(
         const KVCacheLayerStorageBinding& storage,
         std::byte* data,
         size_t begin,
@@ -134,7 +134,7 @@ StatusOr<StridedAddressFootprint> BuildTargetFootprint(
     const std::string_view cache_label = role == "key"
                                                  ? "CPU KVCacheUpdate key cache"
                                                  : "CPU KVCacheUpdate value cache";
-    return BuildStridedAddressFootprint(
+    return BuildStridedAddrFootprint(
             data + begin_bytes, shape, strides, sizeof(float), cache_label);
 }
 
@@ -144,19 +144,19 @@ Status ValidateNoOverlap(const KVCacheUpdateA32KernelArgs& args,
     const std::array<int64_t, 2> key_strides = {args.key_row_stride, args.key_col_stride};
     const std::array<int64_t, 2> value_strides = {args.value_row_stride, args.value_col_stride};
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint key_source,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint key_source,
+            BuildStridedAddrFootprint(
                     args.key_data, src_shape, key_strides,
                     sizeof(float), "CPU KVCacheUpdate key activation"));
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint value_source,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint value_source,
+            BuildStridedAddrFootprint(
                     args.value_data, src_shape, value_strides,
                     sizeof(float), "CPU KVCacheUpdate value activation"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint key_target,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint key_target,
                         BuildTargetFootprint(append.storage, append.storage.key_data,
                                              append.begin, append.end, "key"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint value_target,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint value_target,
                         BuildTargetFootprint(append.storage, append.storage.value_data,
                                              append.begin, append.end, "value"));
 
@@ -165,9 +165,9 @@ Status ValidateNoOverlap(const KVCacheUpdateA32KernelArgs& args,
                                        "and value cache destinations are disjoint");
     }
 
-    const auto require_disjoint = [](const StridedAddressFootprint& source,
+    const auto require_disjoint = [](const StridedAddrFootprint& source,
                                      std::string_view source_name,
-                                     const StridedAddressFootprint& destination,
+                                     const StridedAddrFootprint& destination,
                                      std::string_view destination_name) -> Status {
         if (ByteRangesOverlap(source.envelope(), destination.envelope())) {
             return Status::InvalidArgument(
@@ -252,7 +252,7 @@ Status KVCacheUpdateF32ReferenceEntry(const KernelContext& ctx) noexcept {
 // Activations stay F32 and reuse the FP32 params builder; only the cache
 // element dtype differs. Cache addressing is byte-safe: two-byte elements,
 // byte strides that are multiples of two, and no float alignment requirement.
-StatusOr<StridedAddressFootprint> BuildTargetFootprintKV16(
+StatusOr<StridedAddrFootprint> BuildTargetFootprintKV16(
         const KVCacheLayerStorageBinding& storage,
         std::byte* data,
         size_t begin,
@@ -296,7 +296,7 @@ StatusOr<StridedAddressFootprint> BuildTargetFootprintKV16(
     const std::string_view cache_label = role == "key"
                                                  ? "CPU KVCacheUpdate key cache"
                                                  : "CPU KVCacheUpdate value cache";
-    return BuildStridedAddressFootprint(data + begin_bytes,
+    return BuildStridedAddrFootprint(data + begin_bytes,
                                         shape, strides, 2, cache_label);
 }
 
@@ -306,19 +306,19 @@ Status ValidateNoOverlapKV16(const KVCacheUpdateA32KernelArgs& args,
     const std::array key_strides = {args.key_row_stride, args.key_col_stride};
     const std::array value_strides = {args.value_row_stride, args.value_col_stride};
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint key_source,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint key_source,
+            BuildStridedAddrFootprint(
                     args.key_data, src_shape, key_strides,
                     sizeof(float), "CPU KVCacheUpdate key activation"));
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint value_source,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint value_source,
+            BuildStridedAddrFootprint(
                     args.value_data, src_shape, value_strides,
                     sizeof(float), "CPU KVCacheUpdate value activation"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint key_target,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint key_target,
                         BuildTargetFootprintKV16(append.storage, append.storage.key_data,
                                                  append.begin, append.end, "key"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint value_target,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint value_target,
                         BuildTargetFootprintKV16(append.storage, append.storage.value_data,
                                                  append.begin, append.end, "value"));
 
@@ -327,9 +327,9 @@ Status ValidateNoOverlapKV16(const KVCacheUpdateA32KernelArgs& args,
                                        "and value cache destinations are disjoint");
     }
 
-    const auto require_disjoint = [](const StridedAddressFootprint& source,
+    const auto require_disjoint = [](const StridedAddrFootprint& source,
                                      std::string_view source_name,
-                                     const StridedAddressFootprint& destination,
+                                     const StridedAddrFootprint& destination,
                                      std::string_view destination_name) {
         if (ByteRangesOverlap(source.envelope(), destination.envelope())) {
             return Status::InvalidArgument(
@@ -462,8 +462,8 @@ Status BuildKVCacheUpdateA16ReferenceArgs(const KernelParamsBuildContext& contex
                 "CPU A16 KVCacheUpdate requires non-null key and value data");
     }
 
-    AM_RETURN_IF_ERROR(BuildStridedAddressFootprint(key, "CPU A16 KVCacheUpdate key"));
-    AM_RETURN_IF_ERROR(BuildStridedAddressFootprint(value, "CPU A16 KVCacheUpdate value"));
+    AM_RETURN_IF_ERROR(BuildStridedAddrFootprint(key, "CPU A16 KVCacheUpdate key"));
+    AM_RETURN_IF_ERROR(BuildStridedAddrFootprint(value, "CPU A16 KVCacheUpdate value"));
 
     ::new (params_buffer) KVCacheUpdateA16KernelArgs{
             .key_data = static_cast<const std::byte*>(key.data()),
@@ -485,19 +485,19 @@ Status ValidateNoOverlapA16(const KVCacheUpdateA16KernelArgs& args,
     const std::array<int64_t, 2> key_strides = {args.key_row_stride, args.key_col_stride};
     const std::array<int64_t, 2> value_strides = {args.value_row_stride, args.value_col_stride};
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint key_source,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint key_source,
+            BuildStridedAddrFootprint(
                     args.key_data, src_shape, key_strides,
                     sizeof(uint16_t), "CPU A16 KVCacheUpdate key activation"));
     AM_ASSIGN_OR_RETURN(
-            const StridedAddressFootprint value_source,
-            BuildStridedAddressFootprint(
+            const StridedAddrFootprint value_source,
+            BuildStridedAddrFootprint(
                     args.value_data, src_shape, value_strides,
                     sizeof(uint16_t), "CPU A16 KVCacheUpdate value activation"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint key_target,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint key_target,
                         BuildTargetFootprintKV16(append.storage, append.storage.key_data,
                                                  append.begin, append.end, "key"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint value_target,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint value_target,
                         BuildTargetFootprintKV16(append.storage, append.storage.value_data,
                                                  append.begin, append.end, "value"));
 
@@ -506,9 +506,9 @@ Status ValidateNoOverlapA16(const KVCacheUpdateA16KernelArgs& args,
                                        "and value cache destinations are disjoint");
     }
 
-    const auto require_disjoint = [](const StridedAddressFootprint& source,
+    const auto require_disjoint = [](const StridedAddrFootprint& source,
                                      std::string_view source_name,
-                                     const StridedAddressFootprint& destination,
+                                     const StridedAddrFootprint& destination,
                                      std::string_view destination_name) {
         if (ByteRangesOverlap(source.envelope(), destination.envelope())) {
             return Status::InvalidArgument(

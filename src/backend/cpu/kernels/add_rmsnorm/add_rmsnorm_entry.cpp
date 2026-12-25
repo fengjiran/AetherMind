@@ -137,7 +137,7 @@ StatusOr<AddRmsNormA32W32KernelArgs> BuildNonEmptyArgs(
     } else {
         AM_DCHECK(packed_weight != nullptr);
         AM_ASSIGN_OR_RETURN(
-                const ByteAddressRange packed_range,
+                const ByteAddrRange packed_range,
                 BuildContiguousByteRange(
                         packed_weight->data,
                         static_cast<int64_t>(packed_weight->nbytes), size_t{1},

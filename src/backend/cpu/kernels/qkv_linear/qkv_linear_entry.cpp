@@ -198,7 +198,7 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
     }
 
     AM_ASSIGN_OR_RETURN(
-            const ByteAddressRange packed_range,
+            const ByteAddrRange packed_range,
             BuildContiguousByteRange(context.packed_weight->data,
                                      static_cast<int64_t>(context.packed_weight->nbytes),
                                      size_t{1}, "QkvLinearKernelEntry packed weight"));
@@ -433,7 +433,7 @@ Status BuildQkvLinearF32W16ReferenceArgs(const KernelParamsBuildContext& context
     }
 
     AM_ASSIGN_OR_RETURN(
-            const ByteAddressRange packed_range,
+            const ByteAddrRange packed_range,
             BuildContiguousByteRange(context.packed_weight->data,
                                      static_cast<int64_t>(context.packed_weight->nbytes),
                                      size_t{1}, "QkvLinearW16KernelEntry packed weight"));
@@ -618,7 +618,7 @@ Status BuildQkvLinearF32BpanelArgs(
                 "QkvLinearKernelEntry packed storage size exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 context.packed_weight->data,
                                 static_cast<int64_t>(context.packed_weight->nbytes),

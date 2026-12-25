@@ -15,14 +15,14 @@
 
 namespace aethermind::cpu::detail {
 
-RowwiseAddressFootprint::RowwiseAddressFootprint(ByteAddressRange envelope,
-                                                 std::uintptr_t row_stride_bytes,
-                                                 std::uintptr_t row_envelope_bytes,
-                                                 std::uintptr_t column_stride_bytes,
-                                                 std::uintptr_t element_size_bytes,
-                                                 int64_t row_count,
-                                                 int64_t column_count,
-                                                 bool is_empty) noexcept
+RowwiseAddrFootprint::RowwiseAddrFootprint(ByteAddrRange envelope,
+                                           std::uintptr_t row_stride_bytes,
+                                           std::uintptr_t row_envelope_bytes,
+                                           std::uintptr_t column_stride_bytes,
+                                           std::uintptr_t element_size_bytes,
+                                           int64_t row_count,
+                                           int64_t column_count,
+                                           bool is_empty) noexcept
     : envelope_(envelope),
       row_stride_bytes_(row_stride_bytes),
       row_envelope_bytes_(row_envelope_bytes),
@@ -37,7 +37,7 @@ RowwiseAddressFootprint::RowwiseAddressFootprint(ByteAddressRange envelope,
     AM_DCHECK(is_empty == (row_count == 0 || column_count == 0));
 }
 
-RowwiseViewAnalysis::RowwiseViewAnalysis(RowwiseAddressFootprint footprint,
+RowwiseViewAnalysis::RowwiseViewAnalysis(RowwiseAddrFootprint footprint,
                                          int64_t row_stride,
                                          int64_t column_stride,
                                          int64_t max_element_offset,
@@ -50,12 +50,12 @@ RowwiseViewAnalysis::RowwiseViewAnalysis(RowwiseAddressFootprint footprint,
       injectivity_(injectivity),
       has_disjoint_row_envelopes_(has_disjoint_row_envelopes) {}
 
-StridedAddressFootprint::StridedAddressFootprint(ByteAddressRange envelope,
-                                                 int64_t logical_element_count,
-                                                 int64_t max_element_offset,
-                                                 InjectivityClassification injectivity,
-                                                 bool is_dense,
-                                                 bool is_empty) noexcept
+StridedAddrFootprint::StridedAddrFootprint(ByteAddrRange envelope,
+                                           int64_t logical_element_count,
+                                           int64_t max_element_offset,
+                                           InjectivityClassification injectivity,
+                                           bool is_dense,
+                                           bool is_empty) noexcept
     : envelope_(envelope),
       logical_element_count_(logical_element_count),
       max_element_offset_(max_element_offset),
@@ -65,8 +65,8 @@ StridedAddressFootprint::StridedAddressFootprint(ByteAddressRange envelope,
 
 class AliasUtilsFactory {
 public:
-    static RowwiseAddressFootprint MakeRowwiseAddressFootprint(
-            ByteAddressRange envelope,
+    static RowwiseAddrFootprint MakeRowwiseAddrFootprint(
+            ByteAddrRange envelope,
             std::uintptr_t row_stride_bytes,
             std::uintptr_t row_envelope_bytes,
             std::uintptr_t column_stride_bytes,
@@ -80,7 +80,7 @@ public:
     }
 
     static RowwiseViewAnalysis MakeRowwiseViewAnalysis(
-            RowwiseAddressFootprint footprint,
+            RowwiseAddrFootprint footprint,
             int64_t row_stride,
             int64_t column_stride,
             int64_t max_element_offset,
@@ -91,8 +91,8 @@ public:
                 has_disjoint_row_envelopes};
     }
 
-    static StridedAddressFootprint MakeStridedAddressFootprint(
-            ByteAddressRange envelope,
+    static StridedAddrFootprint MakeStridedAddrFootprint(
+            ByteAddrRange envelope,
             int64_t logical_element_count,
             int64_t max_element_offset,
             InjectivityClassification injectivity,
@@ -209,25 +209,25 @@ Status NonContiguousTensorView(std::string_view context) {
             " requires a row-major contiguous tensor view");
 }
 
-Status AddressComputationOverflow(std::string_view context) {
+Status AddrComputationOverflow(std::string_view context) {
     return Status::InvalidArgument(
             std::string(context) + " address range overflow");
 }
 
-AM_NODISCARD ByteAddressRange RowAddressEnvelope(const RowwiseAddressFootprint& footprint,
-                                                 int64_t row) noexcept {
+AM_NODISCARD ByteAddrRange RowAddrEnvelope(const RowwiseAddrFootprint& footprint,
+                                           int64_t row) noexcept {
     // BuildRowwiseAddressFootprintImpl proved that the final row end is representable.
     const std::uintptr_t row_offset = static_cast<std::uintptr_t>(row) * footprint.row_stride_bytes();
     const std::uintptr_t begin = footprint.envelope().begin + row_offset;
-    return ByteAddressRange{.begin = begin, .end = begin + footprint.row_envelope_bytes()};
+    return ByteAddrRange{.begin = begin, .end = begin + footprint.row_envelope_bytes()};
 }
 
-AM_NODISCARD bool RowsHaveColumnStrideHoles(const RowwiseAddressFootprint& footprint) noexcept {
+AM_NODISCARD bool RowsHaveColumnStrideHoles(const RowwiseAddrFootprint& footprint) noexcept {
     return footprint.column_count() > 1 &&
            footprint.column_stride_bytes() != footprint.element_size_bytes();
 }
 
-StatusOr<RowwiseAddressFootprint> BuildRowwiseAddressFootprintImpl(
+StatusOr<RowwiseAddrFootprint> BuildRowwiseAddrFootprintImpl(
         const void* data,
         int64_t row_count,
         int64_t column_count,
@@ -242,8 +242,8 @@ StatusOr<RowwiseAddressFootprint> BuildRowwiseAddressFootprintImpl(
 
     const auto begin = reinterpret_cast<std::uintptr_t>(data);
     if (row_count == 0 || column_count == 0) {
-        return AliasUtilsFactory::MakeRowwiseAddressFootprint(
-                ByteAddressRange{.begin = begin, .end = begin},
+        return AliasUtilsFactory::MakeRowwiseAddrFootprint(
+                ByteAddrRange{.begin = begin, .end = begin},
                 0, 0, 0, 0, row_count,
                 column_count, true);
     }
@@ -261,7 +261,7 @@ StatusOr<RowwiseAddressFootprint> BuildRowwiseAddressFootprintImpl(
         !TryConvertToUintptr(row_stride, &row_stride_elements) ||
         !TryConvertToUintptr(column_stride, &column_stride_elements) ||
         !std::in_range<std::uintptr_t>(element_size)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
     const std::uintptr_t element_size_bytes = element_size;
@@ -276,18 +276,18 @@ StatusOr<RowwiseAddressFootprint> BuildRowwiseAddressFootprintImpl(
         CheckOverflowMul(row_stride_elements, element_size_bytes, &row_stride_bytes) ||
         CheckOverflowMul(column_stride_elements, element_size_bytes, &column_stride_bytes) ||
         CheckOverflowMul(row_count_minus_one, row_stride_bytes, &last_row_offset)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
     std::uintptr_t last_row_begin = 0;
     std::uintptr_t end = 0;
     if (CheckOverflowAdd(begin, last_row_offset, &last_row_begin) ||
         CheckOverflowAdd(last_row_begin, row_envelope_bytes, &end)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
-    return AliasUtilsFactory::MakeRowwiseAddressFootprint(
-            ByteAddressRange{.begin = begin, .end = end}, row_stride_bytes, row_envelope_bytes,
+    return AliasUtilsFactory::MakeRowwiseAddrFootprint(
+            ByteAddrRange{.begin = begin, .end = end}, row_stride_bytes, row_envelope_bytes,
             column_stride_bytes, element_size_bytes, row_count, column_count, false);
 }
 
@@ -314,9 +314,9 @@ StatusOr<RowwiseViewAnalysis> BuildRowwiseViewAnalysis(const void* data,
     }
 
     AM_ASSIGN_OR_RETURN(
-            const RowwiseAddressFootprint footprint,
-            BuildRowwiseAddressFootprintImpl(data, row_count, column_count,
-                                             row_stride, column_stride, element_size, context));
+            const RowwiseAddrFootprint footprint,
+            BuildRowwiseAddrFootprintImpl(data, row_count, column_count,
+                                          row_stride, column_stride, element_size, context));
 
     const bool is_empty = row_count == 0 || column_count == 0;
     const std::array<int64_t, 2> shape = {row_count, column_count};
@@ -384,8 +384,8 @@ StatusOr<RowwiseViewAnalysis> AnalyzeRowwiseColumnVectorImpl(const TensorLike& t
 }
 
 AM_NODISCARD OverlapClassification ClassifyRowwiseOverlap(
-        const RowwiseAddressFootprint& lhs,
-        const RowwiseAddressFootprint& rhs) noexcept {
+        const RowwiseAddrFootprint& lhs,
+        const RowwiseAddrFootprint& rhs) noexcept {
     if (lhs.is_empty() || rhs.is_empty() ||
         !ByteRangesOverlap(lhs.envelope(), rhs.envelope())) {
         return OverlapClassification::kProvenDisjoint;
@@ -395,8 +395,8 @@ AM_NODISCARD OverlapClassification ClassifyRowwiseOverlap(
     int64_t rhs_row = 0;
     bool row_envelopes_overlap = false;
     while (lhs_row < lhs.row_count() && rhs_row < rhs.row_count()) {
-        const ByteAddressRange lhs_range = RowAddressEnvelope(lhs, lhs_row);
-        const ByteAddressRange rhs_range = RowAddressEnvelope(rhs, rhs_row);
+        const ByteAddrRange lhs_range = RowAddrEnvelope(lhs, lhs_row);
+        const ByteAddrRange rhs_range = RowAddrEnvelope(rhs, rhs_row);
         if (ByteRangesOverlap(lhs_range, rhs_range)) {
             row_envelopes_overlap = true;
             break;
@@ -420,8 +420,8 @@ AM_NODISCARD OverlapClassification ClassifyRowwiseOverlap(
     return OverlapClassification::kUnknown;
 }
 
-AM_NODISCARD OverlapClassification ClassifyStridedOverlap(const StridedAddressFootprint& lhs,
-                                                          const StridedAddressFootprint& rhs) noexcept {
+AM_NODISCARD OverlapClassification ClassifyStridedOverlap(const StridedAddrFootprint& lhs,
+                                                          const StridedAddrFootprint& rhs) noexcept {
     if (lhs.is_empty() || rhs.is_empty() ||
         !ByteRangesOverlap(lhs.envelope(), rhs.envelope())) {
         return OverlapClassification::kProvenDisjoint;
@@ -435,17 +435,17 @@ AM_NODISCARD OverlapClassification ClassifyStridedOverlap(const StridedAddressFo
 
 } // namespace
 
-StatusOr<ByteAddressRange> BuildContiguousByteRange(const void* data,
-                                                    int64_t element_count,
-                                                    size_t element_size,
-                                                    std::string_view context) noexcept {
+StatusOr<ByteAddrRange> BuildContiguousByteRange(const void* data,
+                                                 int64_t element_count,
+                                                 size_t element_size,
+                                                 std::string_view context) noexcept {
     if (element_count < 0 || element_size == 0) {
         return InvalidContiguousGeometry(context);
     }
 
     const auto begin = reinterpret_cast<std::uintptr_t>(data);
     if (element_count == 0) {
-        return ByteAddressRange{.begin = begin, .end = begin};
+        return ByteAddrRange{.begin = begin, .end = begin};
     }
 
     if (data == nullptr) {
@@ -455,17 +455,17 @@ StatusOr<ByteAddressRange> BuildContiguousByteRange(const void* data,
     std::uintptr_t element_count_value = 0;
     if (!TryConvertToUintptr(element_count, &element_count_value) ||
         !std::in_range<std::uintptr_t>(element_size)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
     std::uintptr_t span_bytes = 0;
     std::uintptr_t end = 0;
     if (CheckOverflowMul(element_count_value, element_size, &span_bytes) ||
         CheckOverflowAdd(begin, span_bytes, &end)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
-    return ByteAddressRange{.begin = begin, .end = end};
+    return ByteAddrRange{.begin = begin, .end = end};
 }
 
 StatusOr<RowwiseViewAnalysis> AnalyzeRowwiseView(const TensorView& tensor,
@@ -498,9 +498,9 @@ Status ValidateRowwiseOutputLayout(std::string_view context,
 }
 
 Status ValidateRowwiseDisjoint(std::string_view kernel_name,
-                               const RowwiseAddressFootprint& output,
+                               const RowwiseAddrFootprint& output,
                                std::string_view output_role,
-                               const RowwiseAddressFootprint& input,
+                               const RowwiseAddrFootprint& input,
                                std::string_view input_role) noexcept {
     switch (ClassifyRowwiseOverlap(output, input)) {
         case OverlapClassification::kProvenDisjoint:
@@ -520,9 +520,9 @@ Status ValidateRowwiseDisjoint(std::string_view kernel_name,
 }
 
 Status ValidateRowwiseDisjointFromContiguous(std::string_view kernel_name,
-                                             const RowwiseAddressFootprint& output,
+                                             const RowwiseAddrFootprint& output,
                                              std::string_view output_role,
-                                             const ByteAddressRange& input,
+                                             const ByteAddrRange& input,
                                              std::string_view input_role) noexcept {
     if (input.begin > input.end ||
         !std::in_range<int64_t>(input.end - input.begin)) {
@@ -532,15 +532,15 @@ Status ValidateRowwiseDisjointFromContiguous(std::string_view kernel_name,
 
     const auto input_bytes = static_cast<int64_t>(input.end - input.begin);
     AM_ASSIGN_OR_RETURN(
-            const RowwiseAddressFootprint input_footprint,
-            BuildRowwiseAddressFootprintImpl(
+            const RowwiseAddrFootprint input_footprint,
+            BuildRowwiseAddrFootprintImpl(
                     reinterpret_cast<const void*>(input.begin), 1, input_bytes,
                     input_bytes, 1, 1, input_role));
     return ValidateRowwiseDisjoint(kernel_name, output, output_role,
                                    input_footprint, input_role);
 }
 
-StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
+StatusOr<StridedAddrFootprint> BuildStridedAddrFootprint(
         const void* data,
         std::span<const int64_t> shape,
         std::span<const int64_t> strides,
@@ -574,15 +574,15 @@ StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
         if (CheckOverflowMul(numel, extent, &next_numel) ||
             CheckOverflowMul(extent - 1, strides[i], &axis_offset) ||
             CheckOverflowAdd(max_offset, axis_offset, &next_offset)) {
-            return AddressComputationOverflow(context);
+            return AddrComputationOverflow(context);
         }
         numel = next_numel;
         max_offset = next_offset;
     }
 
     if (numel == 0) {
-        return AliasUtilsFactory::MakeStridedAddressFootprint(
-                ByteAddressRange{.begin = begin, .end = begin}, 0, 0,
+        return AliasUtilsFactory::MakeStridedAddrFootprint(
+                ByteAddrRange{.begin = begin, .end = begin}, 0, 0,
                 InjectivityClassification::kProvenInjective, false, true);
     }
 
@@ -593,28 +593,28 @@ StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
     const auto injectivity = ClassifyLayoutInjectivity(shape, strides);
     int64_t offset_plus_one = 0;
     if (CheckOverflowAdd(max_offset, int64_t{1}, &offset_plus_one)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
     std::uintptr_t max_offset_value = 0;
     if (!TryConvertToUintptr(max_offset, &max_offset_value) ||
         !std::in_range<std::uintptr_t>(element_size)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
     std::uintptr_t end = 0;
     if (CheckOverflowMul(max_offset_value, element_size, &end) ||
         CheckOverflowAdd(begin, end, &end) ||
         CheckOverflowAdd(end, element_size, &end)) {
-        return AddressComputationOverflow(context);
+        return AddrComputationOverflow(context);
     }
 
     // Injective elements confined to [0, max_offset] fill the envelope exactly
     // when their count equals its length, leaving no holes.
     const bool is_dense = injectivity == InjectivityClassification::kProvenInjective &&
                           offset_plus_one == numel;
-    return AliasUtilsFactory::MakeStridedAddressFootprint(
-            ByteAddressRange{.begin = begin, .end = end}, numel, max_offset, injectivity,
+    return AliasUtilsFactory::MakeStridedAddrFootprint(
+            ByteAddrRange{.begin = begin, .end = end}, numel, max_offset, injectivity,
             is_dense, false);
 }
 
@@ -623,15 +623,17 @@ StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
 namespace {
 
 template<typename TensorLike>
-StatusOr<StridedAddressFootprint> BuildStridedAddressFootprintImpl(
+StatusOr<StridedAddrFootprint> BuildStridedAddrFootprintImpl(
         const TensorLike& tensor,
         std::string_view context) noexcept {
     if (!tensor.is_valid()) {
         return InvalidTensorView(context);
     }
-    return BuildStridedAddressFootprint(
-            tensor.data(), tensor.shape(), tensor.strides(),
-            tensor.itemsize(), context);
+    return BuildStridedAddrFootprint(tensor.data(),
+                                     tensor.shape(),
+                                     tensor.strides(),
+                                     tensor.itemsize(),
+                                     context);
 }
 
 // Walks row-major contiguity explicitly instead of calling
@@ -666,10 +668,10 @@ StatusOr<bool> IsRowMajorContiguousChecked(const TensorLike& tensor,
 }
 
 template<typename TensorLike>
-StatusOr<ByteAddressRange> BuildContiguousByteRangeImpl(const TensorLike& tensor,
-                                                        std::string_view context) noexcept {
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint footprint,
-                        BuildStridedAddressFootprintImpl(tensor, context));
+StatusOr<ByteAddrRange> BuildContiguousByteRangeImpl(const TensorLike& tensor,
+                                                     std::string_view context) noexcept {
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint footprint,
+                        BuildStridedAddrFootprintImpl(tensor, context));
     AM_ASSIGN_OR_RETURN(const bool is_contiguous,
                         IsRowMajorContiguousChecked(tensor, context));
     if (!is_contiguous) {
@@ -680,32 +682,32 @@ StatusOr<ByteAddressRange> BuildContiguousByteRangeImpl(const TensorLike& tensor
 
 } // namespace
 
-StatusOr<StridedAddressFootprint>
-BuildStridedAddressFootprint(const TensorView& tensor,
-                             std::string_view context) noexcept {
-    return BuildStridedAddressFootprintImpl(tensor, context);
+StatusOr<StridedAddrFootprint>
+BuildStridedAddrFootprint(const TensorView& tensor,
+                          std::string_view context) noexcept {
+    return BuildStridedAddrFootprintImpl(tensor, context);
 }
 
-StatusOr<StridedAddressFootprint>
-BuildStridedAddressFootprint(const MutableTensorView& tensor,
-                             std::string_view context) noexcept {
-    return BuildStridedAddressFootprintImpl(tensor, context);
+StatusOr<StridedAddrFootprint>
+BuildStridedAddrFootprint(const MutableTensorView& tensor,
+                          std::string_view context) noexcept {
+    return BuildStridedAddrFootprintImpl(tensor, context);
 }
 
-StatusOr<ByteAddressRange> BuildContiguousByteRange(const TensorView& tensor,
-                                                    std::string_view context) noexcept {
+StatusOr<ByteAddrRange> BuildContiguousByteRange(const TensorView& tensor,
+                                                 std::string_view context) noexcept {
     return BuildContiguousByteRangeImpl(tensor, context);
 }
 
-StatusOr<ByteAddressRange> BuildContiguousByteRange(const MutableTensorView& tensor,
-                                                    std::string_view context) noexcept {
+StatusOr<ByteAddrRange> BuildContiguousByteRange(const MutableTensorView& tensor,
+                                                 std::string_view context) noexcept {
     return BuildContiguousByteRangeImpl(tensor, context);
 }
 
 Status ValidateContiguousDisjoint(std::string_view kernel_name,
-                                  const ByteAddressRange& output,
+                                  const ByteAddrRange& output,
                                   std::string_view output_role,
-                                  const ByteAddressRange& input,
+                                  const ByteAddrRange& input,
                                   std::string_view input_role) noexcept {
     if (!ByteRangesOverlap(output, input)) {
         return Status::Ok();
@@ -735,9 +737,9 @@ Status ValidateLayoutInjectivity(std::string_view kernel_name,
 }
 
 Status ValidateStridedDisjoint(std::string_view kernel_name,
-                               const StridedAddressFootprint& output,
+                               const StridedAddrFootprint& output,
                                std::string_view output_role,
-                               const StridedAddressFootprint& input,
+                               const StridedAddrFootprint& input,
                                std::string_view input_role) noexcept {
     switch (ClassifyStridedOverlap(output, input)) {
         case OverlapClassification::kProvenDisjoint:

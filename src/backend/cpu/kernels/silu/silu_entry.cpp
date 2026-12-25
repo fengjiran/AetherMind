@@ -61,10 +61,10 @@ Status BuildSiluF32ReferenceArgs(const KernelParamsBuildContext& context,
                 "SiluKernel requires non-null data pointers for non-empty tensors");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint input_footprint,
-                        BuildStridedAddressFootprint(input, "SiluKernel input"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
-                        BuildStridedAddressFootprint(output, "SiluKernel output"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint input_footprint,
+                        BuildStridedAddrFootprint(input, "SiluKernel input"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
+                        BuildStridedAddrFootprint(output, "SiluKernel output"));
     AM_RETURN_IF_ERROR(ValidateLayoutInjectivity(
             "SiluKernel", output_footprint.injectivity(), "output"));
 

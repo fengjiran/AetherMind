@@ -61,8 +61,8 @@ Status Bind(const KernelParamsBuildContext& context, void* storage) noexcept {
         return Status::InvalidArgument("CPU Softmax axis is out of range");
     }
 
-    AM_ASSIGN_OR_RETURN(const auto source, BuildStridedAddressFootprint(input, "CPU Softmax input"));
-    AM_ASSIGN_OR_RETURN(const auto destination, BuildStridedAddressFootprint(output, "CPU Softmax output"));
+    AM_ASSIGN_OR_RETURN(const auto source, BuildStridedAddrFootprint(input, "CPU Softmax input"));
+    AM_ASSIGN_OR_RETURN(const auto destination, BuildStridedAddrFootprint(output, "CPU Softmax output"));
     if (destination.is_empty()) {
         ::new (storage) SoftmaxArgs{};
         return Status::Ok();

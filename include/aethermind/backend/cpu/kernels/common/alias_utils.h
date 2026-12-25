@@ -40,9 +40,9 @@ enum class InjectivityClassification : uint8_t {
 /// column-strided elements. They can therefore include holes which are not
 /// logical elements of the view. Instances are produced only by the checked
 /// builders in this component and expose read-only facts to callers.
-class RowwiseAddressFootprint {
+class RowwiseAddrFootprint {
 public:
-    AM_NODISCARD ByteAddressRange envelope() const noexcept {
+    AM_NODISCARD ByteAddrRange envelope() const noexcept {
         return envelope_;
     }
 
@@ -75,18 +75,18 @@ public:
     }
 
 private:
-    RowwiseAddressFootprint(ByteAddressRange envelope,
-                            std::uintptr_t row_stride_bytes,
-                            std::uintptr_t row_envelope_bytes,
-                            std::uintptr_t column_stride_bytes,
-                            std::uintptr_t element_size_bytes,
-                            int64_t row_count,
-                            int64_t column_count,
-                            bool is_empty) noexcept;
+    RowwiseAddrFootprint(ByteAddrRange envelope,
+                         std::uintptr_t row_stride_bytes,
+                         std::uintptr_t row_envelope_bytes,
+                         std::uintptr_t column_stride_bytes,
+                         std::uintptr_t element_size_bytes,
+                         int64_t row_count,
+                         int64_t column_count,
+                         bool is_empty) noexcept;
 
     friend class AliasUtilsFactory;
 
-    ByteAddressRange envelope_{};
+    ByteAddrRange envelope_{};
     std::uintptr_t row_stride_bytes_{};
     std::uintptr_t row_envelope_bytes_{};
     std::uintptr_t column_stride_bytes_{};
@@ -105,11 +105,11 @@ private:
 /// policy. Callers cannot construct or alter an analysis piecemeal.
 class RowwiseViewAnalysis {
 public:
-    AM_NODISCARD const RowwiseAddressFootprint& footprint() const& noexcept {
+    AM_NODISCARD const RowwiseAddrFootprint& footprint() const& noexcept {
         return footprint_;
     }
 
-    AM_NODISCARD const RowwiseAddressFootprint& footprint() const&& = delete;
+    AM_NODISCARD const RowwiseAddrFootprint& footprint() const&& = delete;
 
     AM_NODISCARD int64_t row_count() const noexcept {
         return footprint_.row_count();
@@ -140,7 +140,7 @@ public:
     }
 
 private:
-    RowwiseViewAnalysis(RowwiseAddressFootprint footprint,
+    RowwiseViewAnalysis(RowwiseAddrFootprint footprint,
                         int64_t row_stride,
                         int64_t column_stride,
                         int64_t max_element_offset,
@@ -149,7 +149,7 @@ private:
 
     friend class AliasUtilsFactory;
 
-    RowwiseAddressFootprint footprint_;
+    RowwiseAddrFootprint footprint_;
     int64_t row_stride_{};
     int64_t column_stride_{};
     int64_t max_element_offset_{};
@@ -172,10 +172,10 @@ private:
 /// @param context Caller name used as the error-message prefix.
 /// @return The half-open byte range, or InvalidArgument when the geometry is
 ///         invalid or the address range overflows.
-StatusOr<ByteAddressRange> BuildContiguousByteRange(const void* data,
-                                                    int64_t element_count,
-                                                    size_t element_size,
-                                                    std::string_view context) noexcept;
+StatusOr<ByteAddrRange> BuildContiguousByteRange(const void* data,
+                                                 int64_t element_count,
+                                                 size_t element_size,
+                                                 std::string_view context) noexcept;
 
 /// @brief Builds the range of a valid row-major contiguous tensor view.
 ///
@@ -183,12 +183,12 @@ StatusOr<ByteAddressRange> BuildContiguousByteRange(const void* data,
 /// and row-major contiguity validation before returning the footprint envelope.
 /// Rank-0 is one element; zero-element views return an empty range and may have
 /// null data.
-StatusOr<ByteAddressRange> BuildContiguousByteRange(const TensorView& tensor,
-                                                    std::string_view context) noexcept;
+StatusOr<ByteAddrRange> BuildContiguousByteRange(const TensorView& tensor,
+                                                 std::string_view context) noexcept;
 
 /// @see BuildContiguousByteRange(const TensorView&, std::string_view)
-StatusOr<ByteAddressRange> BuildContiguousByteRange(const MutableTensorView& tensor,
-                                                    std::string_view context) noexcept;
+StatusOr<ByteAddrRange> BuildContiguousByteRange(const MutableTensorView& tensor,
+                                                 std::string_view context) noexcept;
 
 /// @brief Requires a mutable output and read input to be provably disjoint.
 ///
@@ -203,9 +203,9 @@ StatusOr<ByteAddressRange> BuildContiguousByteRange(const MutableTensorView& ten
 /// @param input_role Input role (e.g. "weight") used in the message.
 /// @return Ok when the ranges are provably disjoint.
 Status ValidateContiguousDisjoint(std::string_view kernel_name,
-                                  const ByteAddressRange& output,
+                                  const ByteAddrRange& output,
                                   std::string_view output_role,
-                                  const ByteAddressRange& input,
+                                  const ByteAddrRange& input,
                                   std::string_view input_role) noexcept;
 
 /// @brief Analyzes a valid rank >= 1 tensor as a row-wise `[rows, columns]` view.
@@ -277,9 +277,9 @@ Status ValidateRowwiseOutputLayout(std::string_view context,
 /// @param input_role Input role (e.g. "q") used in the message.
 /// @return Ok when the footprints are provably disjoint.
 Status ValidateRowwiseDisjoint(std::string_view kernel_name,
-                               const RowwiseAddressFootprint& output,
+                               const RowwiseAddrFootprint& output,
                                std::string_view output_role,
-                               const RowwiseAddressFootprint& input,
+                               const RowwiseAddrFootprint& input,
                                std::string_view input_role) noexcept;
 
 /// @brief Requires a row-wise mutable output to be disjoint from contiguous storage.
@@ -290,9 +290,9 @@ Status ValidateRowwiseDisjoint(std::string_view kernel_name,
 /// make undecidable.
 Status ValidateRowwiseDisjointFromContiguous(
         std::string_view kernel_name,
-        const RowwiseAddressFootprint& output,
+        const RowwiseAddrFootprint& output,
         std::string_view output_role,
-        const ByteAddressRange& input,
+        const ByteAddrRange& input,
         std::string_view input_role) noexcept;
 
 /// @brief Address geometry and proven layout properties of a strided view.
@@ -303,9 +303,9 @@ Status ValidateRowwiseDisjointFromContiguous(
 /// repeats; that is weaker than row-major contiguity, since a transposed layout
 /// can be dense without being contiguous. Instances are produced only by the
 /// checked builders in this component and expose read-only facts to callers.
-class StridedAddressFootprint {
+class StridedAddrFootprint {
 public:
-    AM_NODISCARD ByteAddressRange envelope() const noexcept {
+    AM_NODISCARD ByteAddrRange envelope() const noexcept {
         return envelope_;
     }
 
@@ -330,16 +330,16 @@ public:
     }
 
 private:
-    StridedAddressFootprint(ByteAddressRange envelope,
-                            int64_t logical_element_count,
-                            int64_t max_element_offset,
-                            InjectivityClassification injectivity,
-                            bool is_dense,
-                            bool is_empty) noexcept;
+    StridedAddrFootprint(ByteAddrRange envelope,
+                         int64_t logical_element_count,
+                         int64_t max_element_offset,
+                         InjectivityClassification injectivity,
+                         bool is_dense,
+                         bool is_empty) noexcept;
 
     friend class AliasUtilsFactory;
 
-    ByteAddressRange envelope_{};
+    ByteAddrRange envelope_{};
     int64_t logical_element_count_{};
     int64_t max_element_offset_{};
     InjectivityClassification injectivity_{InjectivityClassification::kUnknown};
@@ -358,7 +358,7 @@ private:
 /// data, a non-zero element size, and non-negative extents and strides. A rank-0
 /// view is a single dense element. Overflowing element counts, offsets, or
 /// addresses are invalid geometry rather than an undecidable layout.
-StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
+StatusOr<StridedAddrFootprint> BuildStridedAddrFootprint(
         const void* data,
         std::span<const int64_t> shape,
         std::span<const int64_t> strides,
@@ -369,12 +369,12 @@ StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
 ///
 /// Binds data, shape, strides, and item size coherently after validating the
 /// view in release builds. Rank-0 and empty-view behavior match the raw helper.
-StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
+StatusOr<StridedAddrFootprint> BuildStridedAddrFootprint(
         const TensorView& tensor,
         std::string_view context) noexcept;
 
 /// @see BuildStridedAddressFootprint(const TensorView&, std::string_view)
-StatusOr<StridedAddressFootprint> BuildStridedAddressFootprint(
+StatusOr<StridedAddrFootprint> BuildStridedAddrFootprint(
         const MutableTensorView& tensor,
         std::string_view context) noexcept;
 
@@ -404,9 +404,9 @@ Status ValidateLayoutInjectivity(std::string_view kernel_name,
 /// @param input_role Input role (e.g. "lhs") used in the message.
 /// @return Ok when the footprints are provably disjoint.
 Status ValidateStridedDisjoint(std::string_view kernel_name,
-                               const StridedAddressFootprint& output,
+                               const StridedAddrFootprint& output,
                                std::string_view output_role,
-                               const StridedAddressFootprint& input,
+                               const StridedAddrFootprint& input,
                                std::string_view input_role) noexcept;
 
 /// @brief Reports whether two tensor views have the same logical mapping.

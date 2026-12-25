@@ -158,16 +158,16 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
                 "MatMul requires every operand to carry exactly one unit stride");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
-                        BuildStridedAddressFootprint(output, "MatMulKernelEntry output"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
+                        BuildStridedAddrFootprint(output, "MatMulKernelEntry output"));
     AM_RETURN_IF_ERROR(ValidateLayoutInjectivity(
             "CPU MatMul", output_footprint.injectivity(), "output"));
 
     if (built_args.k != 0) {
-        AM_ASSIGN_OR_RETURN(const StridedAddressFootprint lhs_footprint,
-                            BuildStridedAddressFootprint(lhs, "MatMulKernelEntry lhs"));
-        AM_ASSIGN_OR_RETURN(const StridedAddressFootprint rhs_footprint,
-                            BuildStridedAddressFootprint(rhs, "MatMulKernelEntry rhs"));
+        AM_ASSIGN_OR_RETURN(const StridedAddrFootprint lhs_footprint,
+                            BuildStridedAddrFootprint(lhs, "MatMulKernelEntry lhs"));
+        AM_ASSIGN_OR_RETURN(const StridedAddrFootprint rhs_footprint,
+                            BuildStridedAddrFootprint(rhs, "MatMulKernelEntry rhs"));
         AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
                 "CPU MatMul", output_footprint, "output", lhs_footprint, "lhs"));
         AM_RETURN_IF_ERROR(ValidateStridedDisjoint(

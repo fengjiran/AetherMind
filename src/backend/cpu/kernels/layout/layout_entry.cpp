@@ -201,8 +201,8 @@ Status Bind(const KernelParamsBuildContext& context, void* storage) noexcept {
         }
     }
 
-    AM_ASSIGN_OR_RETURN(const auto input, BuildStridedAddressFootprint(source, "CPU layout input"));
-    AM_ASSIGN_OR_RETURN(const auto output, BuildStridedAddressFootprint(destination, "CPU layout output"));
+    AM_ASSIGN_OR_RETURN(const auto input, BuildStridedAddrFootprint(source, "CPU layout input"));
+    AM_ASSIGN_OR_RETURN(const auto output, BuildStridedAddrFootprint(destination, "CPU layout output"));
     if (!output.is_empty()) {
         AM_RETURN_IF_ERROR(ValidateLayoutInjectivity("CPU layout", output.injectivity(), "output"));
         AM_RETURN_IF_ERROR(ValidateStridedDisjoint("CPU layout", output, "output", input, "input"));

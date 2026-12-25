@@ -49,8 +49,8 @@ Status Bind(const KernelParamsBuildContext& context, void* storage) noexcept {
         source.shape() != destination.shape()) {
         return Status::InvalidArgument("CPU Cast requires valid views with matching shapes and resolved dtypes");
     }
-    AM_ASSIGN_OR_RETURN(const auto input, BuildStridedAddressFootprint(source, "CPU Cast input"));
-    AM_ASSIGN_OR_RETURN(const auto output, BuildStridedAddressFootprint(destination, "CPU Cast output"));
+    AM_ASSIGN_OR_RETURN(const auto input, BuildStridedAddrFootprint(source, "CPU Cast input"));
+    AM_ASSIGN_OR_RETURN(const auto output, BuildStridedAddrFootprint(destination, "CPU Cast output"));
     if (output.is_empty()) {
         ::new (storage) CastArgs{};
         return Status::Ok();

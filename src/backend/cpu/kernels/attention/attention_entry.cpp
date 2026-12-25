@@ -111,10 +111,10 @@ Status BuildAttentionA32Args(const KernelParamsBuildContext& context,
                 "CPU Attention query hidden width does not match frozen head geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint query_footprint,
-                        BuildStridedAddressFootprint(query, "CPU Attention query"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
-                        BuildStridedAddressFootprint(output, "CPU Attention output"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint query_footprint,
+                        BuildStridedAddrFootprint(query, "CPU Attention query"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
+                        BuildStridedAddrFootprint(output, "CPU Attention output"));
     AM_RETURN_IF_ERROR(ValidateLayoutInjectivity(
             kKernelName, output_footprint.injectivity(), "output"));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
@@ -137,7 +137,7 @@ Status BuildAttentionA32Args(const KernelParamsBuildContext& context,
     return Status::Ok();
 }
 
-StatusOr<StridedAddressFootprint> BuildKVFootprint(const KVCacheLayerStorageBinding& storage,
+StatusOr<StridedAddrFootprint> BuildKVFootprint(const KVCacheLayerStorageBinding& storage,
                                                    const std::byte* data,
                                                    size_t visible_end,
                                                    std::string_view role) noexcept {
@@ -166,11 +166,11 @@ StatusOr<StridedAddressFootprint> BuildKVFootprint(const KVCacheLayerStorageBind
     const std::string_view cache_label = role == "key"
                                                  ? "CPU Attention key cache"
                                                  : "CPU Attention value cache";
-    return BuildStridedAddressFootprint(data, shape, strides,
+    return BuildStridedAddrFootprint(data, shape, strides,
                                         sizeof(float), cache_label);
 }
 
-StatusOr<StridedAddressFootprint> BuildOutputFootprint(
+StatusOr<StridedAddrFootprint> BuildOutputFootprint(
         const AttentionA32KernelArgs& args) noexcept {
     int64_t hidden = 0;
     if (CheckOverflowMul(args.num_q_heads, args.head_dim, &hidden)) {
@@ -183,7 +183,7 @@ StatusOr<StridedAddressFootprint> BuildOutputFootprint(
             args.output_row_stride,
             args.output_col_stride,
     };
-    return BuildStridedAddressFootprint(
+    return BuildStridedAddrFootprint(
             args.output, shape, strides,
             sizeof(float), "CPU Attention output");
 }
@@ -240,11 +240,11 @@ Status ValidateReadBinding(const AttentionA32KernelArgs& args,
                 "CPU Attention KV cache strides do not cover its geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint key_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint key_footprint,
                         BuildKVFootprint(storage, storage.key_data, read.visible_end, "key"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint value_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint value_footprint,
                         BuildKVFootprint(storage, storage.value_data, read.visible_end, "value"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
                         BuildOutputFootprint(args));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
             kKernelName, output_footprint, "output",
@@ -293,7 +293,7 @@ Status AttentionF32Entry(const KernelContext& ctx) noexcept {
 // builder; only the cache element dtype differs. Cache addressing is byte-safe
 // with two-byte elements and no float alignment requirement.
 
-StatusOr<StridedAddressFootprint> BuildKVFootprintKV16(
+StatusOr<StridedAddrFootprint> BuildKVFootprintKV16(
         const KVCacheLayerStorageBinding& storage,
         const std::byte* data,
         size_t visible_end,
@@ -327,7 +327,7 @@ StatusOr<StridedAddressFootprint> BuildKVFootprintKV16(
     const std::string_view cache_label = role == "key"
                                                  ? "CPU Attention key cache"
                                                  : "CPU Attention value cache";
-    return BuildStridedAddressFootprint(data, shape, strides, 2, cache_label);
+    return BuildStridedAddrFootprint(data, shape, strides, 2, cache_label);
 }
 
 Status ValidateReadBindingKV16(const AttentionA32KernelArgs& args,
@@ -376,11 +376,11 @@ Status ValidateReadBindingKV16(const AttentionA32KernelArgs& args,
                 "CPU Attention KV cache strides do not cover its geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint key_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint key_footprint,
                         BuildKVFootprintKV16(storage, storage.key_data, read.visible_end, "key"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint value_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint value_footprint,
                         BuildKVFootprintKV16(storage, storage.value_data, read.visible_end, "value"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
                         BuildOutputFootprint(args));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
             kKernelName, output_footprint, "output",
@@ -463,10 +463,10 @@ Status BuildAttentionA16Args(const KernelParamsBuildContext& context,
                 "CPU A16 Attention requires non-null query and output data");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint query_footprint,
-                        BuildStridedAddressFootprint(query, "CPU A16 Attention query"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
-                        BuildStridedAddressFootprint(output, "CPU A16 Attention output"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint query_footprint,
+                        BuildStridedAddrFootprint(query, "CPU A16 Attention query"));
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
+                        BuildStridedAddrFootprint(output, "CPU A16 Attention output"));
     AM_RETURN_IF_ERROR(ValidateLayoutInjectivity(
             kKernelName, output_footprint.injectivity(), "output"));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
@@ -490,7 +490,7 @@ Status BuildAttentionA16Args(const KernelParamsBuildContext& context,
     return Status::Ok();
 }
 
-StatusOr<StridedAddressFootprint> BuildOutputFootprintA16(
+StatusOr<StridedAddrFootprint> BuildOutputFootprintA16(
         const AttentionA16KernelArgs& args) noexcept {
     int64_t hidden = 0;
     if (CheckOverflowMul(args.num_q_heads, args.head_dim, &hidden)) {
@@ -503,7 +503,7 @@ StatusOr<StridedAddressFootprint> BuildOutputFootprintA16(
             args.output_row_stride,
             args.output_col_stride,
     };
-    return BuildStridedAddressFootprint(
+    return BuildStridedAddrFootprint(
             args.output, shape, strides,
             sizeof(uint16_t), "CPU A16 Attention output");
 }
@@ -553,11 +553,11 @@ Status ValidateReadBindingA16(const AttentionA16KernelArgs& args,
                 "CPU A16 Attention KV cache strides do not cover its geometry");
     }
 
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint key_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint key_footprint,
                         BuildKVFootprintKV16(storage, storage.key_data, read.visible_end, "key"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint value_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint value_footprint,
                         BuildKVFootprintKV16(storage, storage.value_data, read.visible_end, "value"));
-    AM_ASSIGN_OR_RETURN(const StridedAddressFootprint output_footprint,
+    AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
                         BuildOutputFootprintA16(args));
     AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
             kKernelName, output_footprint, "output",

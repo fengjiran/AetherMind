@@ -268,7 +268,7 @@ Status BuildRmsNormF32PackedIdentityArgs(
         return Status::Overflow("Packed RmsNorm artifact byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 packed.data, static_cast<int64_t>(packed.nbytes),
                                 size_t{1}, "RmsNormKernelEntry packed weight"));
@@ -423,7 +423,7 @@ Status BuildRmsNormA16PackedIdentityArgs(const KernelParamsBuildContext& context
         return Status::Overflow("Packed A16 RmsNorm artifact byte range exceeds int64_t");
     }
 
-    AM_ASSIGN_OR_RETURN(const ByteAddressRange packed_range,
+    AM_ASSIGN_OR_RETURN(const ByteAddrRange packed_range,
                         BuildContiguousByteRange(
                                 packed.data, static_cast<int64_t>(packed.nbytes),
                                 size_t{1}, "RmsNormA16KernelEntry packed weight"));

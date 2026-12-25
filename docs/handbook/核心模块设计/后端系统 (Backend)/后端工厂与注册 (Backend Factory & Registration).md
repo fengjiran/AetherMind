@@ -93,7 +93,7 @@ graph TB
 - [runtime_builder.cpp:1-204](../../../../src/runtime/runtime_builder.cpp#L1-L204)
 - [cpu_backend.h:1-157](../../../../include/aethermind/backend/cpu/cpu_backend.h#L1-L157)
 - [device.h:1-188](../../../../include/aethermind/base/device.h#L1-L188)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 章节来源
 - [backend_factory.h:1-45](../../../../include/aethermind/backend/backend_factory.h#L1-L45)
@@ -113,7 +113,7 @@ graph TB
 - [backend_registry.h:1-64](../../../../include/aethermind/backend/backend_registry.h#L1-L64)
 - [runtime_builder.h:1-112](../../../../include/aethermind/runtime/runtime_builder.h#L1-L112)
 - [cpu_backend.h:1-157](../../../../include/aethermind/backend/cpu/cpu_backend.h#L1-L157)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 - [device.h:1-188](../../../../include/aethermind/base/device.h#L1-L188)
 
 ## 架构总览
@@ -153,7 +153,7 @@ sequenceDiagram
 - [runtime_builder.cpp:1-204](../../../../src/runtime/runtime_builder.cpp#L1-L204)
 - [backend_registry.cpp:1-48](../../../../src/backend/backend_registry.cpp#L1-L48)
 - [cpu_backend.h:1-157](../../../../include/aethermind/backend/cpu/cpu_backend.h#L1-L157)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 ## 详细组件分析
 
@@ -287,10 +287,10 @@ flowchart TD
 ```
 
 图表来源
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 章节来源
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 ### CPU 后端与能力检测
 CpuBackend 持有不可变的 CpuCapabilities 快照，用于内核选择、转换函数生成、权重打包等。CpuBackendFactory 在每次 Create 时执行能力检测，并将检测错误通过 Status 返回，从而让注册表正确上报问题。
@@ -405,13 +405,13 @@ graph LR
 - [runtime_builder.h:1-112](../../../../include/aethermind/runtime/runtime_builder.h#L1-L112)
 - [backend_registry.h:1-64](../../../../include/aethermind/backend/backend_registry.h#L1-L64)
 - [cpu_backend.h:1-157](../../../../include/aethermind/backend/cpu/cpu_backend.h#L1-L157)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 章节来源
 - [runtime_builder.h:1-112](../../../../include/aethermind/runtime/runtime_builder.h#L1-L112)
 - [backend_registry.h:1-64](../../../../include/aethermind/backend/backend_registry.h#L1-L64)
 - [cpu_backend.h:1-157](../../../../include/aethermind/backend/cpu/cpu_backend.h#L1-L157)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 ## 性能考量
 - 懒创建：BackendRegistry 对每个设备类型只创建一次 Backend，后续访问直接返回缓存指针，减少重复初始化开销。
@@ -433,7 +433,7 @@ graph LR
 章节来源
 - [runtime_builder.cpp:1-204](../../../../src/runtime/runtime_builder.cpp#L1-L204)
 - [backend_registry.cpp:1-48](../../../../src/backend/backend_registry.cpp#L1-L48)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 ## 结论
 AetherMind 的后端工厂与注册机制通过清晰的职责分离与严格的错误契约，实现了可扩展的多后端架构：

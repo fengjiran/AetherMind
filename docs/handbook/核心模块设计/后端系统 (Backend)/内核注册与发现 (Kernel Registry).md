@@ -73,7 +73,7 @@ graph TB
 
 **图表来源**
 - [kernel_registry.h:1-90](../../../../include/aethermind/backend/kernel_registry.h#L1-L90)
-- [kernel_registry.cpp:1-138](../../../../src/backend/kernel_registry.cpp#L1-L138)
+- [kernel_registry.cpp:1-140](../../../../src/backend/kernel_registry.cpp#L1-L140)
 - [kernel_def.h:1-133](../../../../include/aethermind/backend/kernel_def.h#L1-L133)
 - [packing_recipe.h:1-65](../../../../include/aethermind/backend/packing_recipe.h#L1-L65)
 - [kernel_selector.h:1-107](../../../../include/aethermind/base/kernel_selector.h#L1-L107)
@@ -84,7 +84,7 @@ graph TB
 
 **章节来源**
 - [kernel_registry.h:1-90](../../../../include/aethermind/backend/kernel_registry.h#L1-L90)
-- [kernel_registry.cpp:1-138](../../../../src/backend/kernel_registry.cpp#L1-L138)
+- [kernel_registry.cpp:1-140](../../../../src/backend/kernel_registry.cpp#L1-L140)
 
 ## 核心组件总览
 | 组件 | 职责 | 关键行为 |
@@ -137,12 +137,12 @@ sequenceDiagram
 ```
 
 **图表来源**
-- [kernel_registry.cpp:23-138](../../../../src/backend/kernel_registry.cpp#L23-L138)
+- [kernel_registry.cpp:23-140](../../../../src/backend/kernel_registry.cpp#L23-L140)
 - [kernel_registry.h:18-90](../../../../include/aethermind/backend/kernel_registry.h#L18-L90)
 - [kernel_selector.h:63-107](../../../../include/aethermind/base/kernel_selector.h#L63-L107)
 
 **章节来源**
-- [kernel_registry.cpp:23-138](../../../../src/backend/kernel_registry.cpp#L23-L138)
+- [kernel_registry.cpp:23-140](../../../../src/backend/kernel_registry.cpp#L23-L140)
 - [kernel_registry.h:18-90](../../../../include/aethermind/backend/kernel_registry.h#L18-L90)
 
 ## 关键数据结构与算法详解
@@ -218,11 +218,11 @@ flowchart TD
 ```
 
 **图表来源**
-- [kernel_registry.cpp:66-100](../../../../src/backend/kernel_registry.cpp#L66-L100)
+- [kernel_registry.cpp:68-102](../../../../src/backend/kernel_registry.cpp#L68-L102)
 - [kernel_selector.h:63-81](../../../../include/aethermind/base/kernel_selector.h#L63-L81)
 
 **章节来源**
-- [kernel_registry.cpp:66-100](../../../../src/backend/kernel_registry.cpp#L66-L100)
+- [kernel_registry.cpp:68-102](../../../../src/backend/kernel_registry.cpp#L68-L102)
 - [kernel_selector.h:63-107](../../../../include/aethermind/base/kernel_selector.h#L63-L107)
 
 ## 注册流程与并发安全
@@ -251,11 +251,11 @@ flowchart TD
 ```
 
 **图表来源**
-- [kernel_registry.cpp:33-64](../../../../src/backend/kernel_registry.cpp#L33-L64)
+- [kernel_registry.cpp:33-66](../../../../src/backend/kernel_registry.cpp#L33-L66)
 - [kernel_def.h:68-133](../../../../include/aethermind/backend/kernel_def.h#L68-L133)
 
 **章节来源**
-- [kernel_registry.cpp:33-64](../../../../src/backend/kernel_registry.cpp#L33-L64)
+- [kernel_registry.cpp:33-66](../../../../src/backend/kernel_registry.cpp#L33-L66)
 - [kernel_def.h:68-133](../../../../include/aethermind/backend/kernel_def.h#L68-L133)
 
 ## 候选选择算法与桶索引
@@ -329,7 +329,7 @@ classDiagram
 - [packing_recipe.h:45-65](../../../../include/aethermind/backend/packing_recipe.h#L45-L65)
 
 **章节来源**
-- [kernel_registry.cpp:66-138](../../../../src/backend/kernel_registry.cpp#L66-L138)
+- [kernel_registry.cpp:68-140](../../../../src/backend/kernel_registry.cpp#L68-L140)
 - [kernel_registry.h:36-89](../../../../include/aethermind/backend/kernel_registry.h#L36-L89)
 
 ## CPU 特性集匹配策略
@@ -356,7 +356,7 @@ flowchart TD
 
 **图表来源**
 - [kernel_def.h:97-115](../../../../include/aethermind/backend/kernel_def.h#L97-L115)
-- [kernel_registry.cpp:66-100](../../../../src/backend/kernel_registry.cpp#L66-L100)
+- [kernel_registry.cpp:68-102](../../../../src/backend/kernel_registry.cpp#L68-L102)
 - [cpu_capabilities.h:63-157](../../../../include/aethermind/backend/cpu/cpu_capabilities.h#L63-L157)
 
 **章节来源**
@@ -402,7 +402,7 @@ flowchart TD
 该输出会锁定互斥量，因此在生产环境中应谨慎使用，通常用于诊断和测试验证。
 
 **章节来源**
-- [kernel_registry.cpp:118-138](../../../../src/backend/kernel_registry.cpp#L118-L138)
+- [kernel_registry.cpp:120-140](../../../../src/backend/kernel_registry.cpp#L120-L140)
 - [cpu_capabilities.cpp:43-75](../../../../src/backend/cpu/cpu_capabilities.cpp#L43-L75)
 
 ## 性能特征与优化点
@@ -422,7 +422,7 @@ flowchart TD
 - `DebugDump` 仅在诊断路径使用。
 
 **章节来源**
-- [kernel_registry.cpp:33-138](../../../../src/backend/kernel_registry.cpp#L33-L138)
+- [kernel_registry.cpp:33-140](../../../../src/backend/kernel_registry.cpp#L33-L140)
 - [cpu_capabilities.h:63-157](../../../../include/aethermind/backend/cpu/cpu_capabilities.h#L63-L157)
 
 ## 添加新内核描述的完整步骤
@@ -464,7 +464,7 @@ flowchart TD
 
 **章节来源**
 - [kernel_def.h:24-133](../../../../include/aethermind/backend/kernel_def.h#L24-L133)
-- [kernel_registry.cpp:33-138](../../../../src/backend/kernel_registry.cpp#L33-L138)
+- [kernel_registry.cpp:33-140](../../../../src/backend/kernel_registry.cpp#L33-L140)
 - [test_kernel_registry.cpp:1-305](../../../../tests/unit/backend/test_kernel_registry.cpp#L1-L305)
 - [test_kernel_registry_resolve.cpp:1-104](../../../../tests/unit/backend/test_kernel_registry_resolve.cpp#L1-L104)
 
@@ -483,7 +483,7 @@ flowchart TD
 
 **章节来源**
 - [kernel_def.h:88-133](../../../../include/aethermind/backend/kernel_def.h#L88-L133)
-- [kernel_registry.cpp:33-100](../../../../src/backend/kernel_registry.cpp#L33-L100)
+- [kernel_registry.cpp:33-102](../../../../src/backend/kernel_registry.cpp#L33-L102)
 - [test_kernel_registry.cpp:1-305](../../../../tests/unit/backend/test_kernel_registry.cpp#L1-L305)
 - [test_kernel_registry_resolve.cpp:1-104](../../../../tests/unit/backend/test_kernel_registry_resolve.cpp#L1-L104)
 
@@ -515,7 +515,7 @@ flowchart TD
    参考 `test_kernel_registry.cpp` 和 `test_kernel_registry_resolve.cpp` 中的构造方式和断言模式。
 
 **章节来源**
-- [kernel_registry.cpp:23-138](../../../../src/backend/kernel_registry.cpp#L23-L138)
+- [kernel_registry.cpp:23-140](../../../../src/backend/kernel_registry.cpp#L23-L140)
 - [kernel_def.h:68-133](../../../../include/aethermind/backend/kernel_def.h#L68-L133)
 - [test_kernel_registry.cpp:1-305](../../../../tests/unit/backend/test_kernel_registry.cpp#L1-L305)
 - [test_kernel_registry_resolve.cpp:1-104](../../../../tests/unit/backend/test_kernel_registry_resolve.cpp#L1-L104)

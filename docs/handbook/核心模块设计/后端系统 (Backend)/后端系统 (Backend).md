@@ -104,11 +104,11 @@ graph TB
 - [cpu_capabilities.h:1-219](../../../../include/aethermind/backend/cpu/cpu_capabilities.h#L1-L219)
 - [cpu_packed_weight_layout.h:1-55](../../../../include/aethermind/backend/cpu/cpu_packed_weight_layout.h#L1-L55)
 - [backend_registry.cpp:1-48](../../../../src/backend/backend_registry.cpp#L1-L48)
-- [kernel_registry.cpp:1-138](../../../../src/backend/kernel_registry.cpp#L1-L138)
+- [kernel_registry.cpp:1-140](../../../../src/backend/kernel_registry.cpp#L1-L140)
 - [cpu_backend.cpp:1-544](../../../../src/backend/cpu/cpu_backend.cpp#L1-L544)
 - [cpu_capabilities.cpp:1-75](../../../../src/backend/cpu/cpu_capabilities.cpp#L1-L75)
 - [cpu_packed_weight_layout.cpp:1-33](../../../../src/backend/cpu/cpu_packed_weight_layout.cpp#L1-L33)
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 - [src/backend/](../../../../src/backend)
 
 **章节来源**
@@ -161,12 +161,12 @@ sequenceDiagram
 ```
 
 **图表来源**
-- [kernel_registry.cpp:31-138](../../../../src/backend/kernel_registry.cpp#L31-L138)
+- [kernel_registry.cpp:31-140](../../../../src/backend/kernel_registry.cpp#L31-L140)
 - [cpu_backend.cpp:360-544](../../../../src/backend/cpu/cpu_backend.cpp#L360-L544)
 - [backend_registry.cpp:5-48](../../../../src/backend/backend_registry.cpp#L5-L48)
 
 **章节来源**
-- [kernel_registry.cpp:1-138](../../../../src/backend/kernel_registry.cpp#L1-L138)
+- [kernel_registry.cpp:1-140](../../../../src/backend/kernel_registry.cpp#L1-L140)
 - [cpu_backend.cpp:360-544](../../../../src/backend/cpu/cpu_backend.cpp#L360-L544)
 - [backend_registry.cpp:1-48](../../../../src/backend/backend_registry.cpp#L1-L48)
 
@@ -239,12 +239,12 @@ flowchart TD
 ```
 
 **图表来源**
-- [kernel_registry.cpp:31-103](../../../../src/backend/kernel_registry.cpp#L31-L103)
+- [kernel_registry.cpp:31-105](../../../../src/backend/kernel_registry.cpp#L31-L105)
 - [kernel_selector.h:67-107](../../../../include/aethermind/base/kernel_selector.h#L67-L107)
 
 **章节来源**
 - [kernel_registry.h:13-90](../../../../include/aethermind/backend/kernel_registry.h#L13-L90)
-- [kernel_registry.cpp:1-138](../../../../src/backend/kernel_registry.cpp#L1-L138)
+- [kernel_registry.cpp:1-140](../../../../src/backend/kernel_registry.cpp#L1-L140)
 - [kernel_selector.h:22-107](../../../../include/aethermind/base/kernel_selector.h#L22-L107)
 
 ### CPU 后端选择算法
@@ -430,7 +430,7 @@ graph TB
 - 避免在 kernel 内持有宽对象或异步状态，保持单次调用语义。
 
 **章节来源**
-- [kernel_registry.cpp:31-103](../../../../src/backend/kernel_registry.cpp#L31-L103)
+- [kernel_registry.cpp:31-105](../../../../src/backend/kernel_registry.cpp#L31-L105)
 - [cpu_capabilities.h:60-180](../../../../include/aethermind/backend/cpu/cpu_capabilities.h#L60-L180)
 - [cpu_backend.cpp:201-359](../../../../src/backend/cpu/cpu_backend.cpp#L201-L359)
 - [kernel_def.h:21-133](../../../../include/aethermind/backend/kernel_def.h#L21-L133)
@@ -454,7 +454,7 @@ graph TB
 - 检查 `PackingRecipe.layout` 与 `alignment` 是否符合 `IsValidPackingLayout` 与幂次对齐要求。
 
 **章节来源**
-- [kernel_registry.cpp:1-138](../../../../src/backend/kernel_registry.cpp#L1-L138)
+- [kernel_registry.cpp:1-140](../../../../src/backend/kernel_registry.cpp#L1-L140)
 - [cpu_backend.cpp:360-544](../../../../src/backend/cpu/cpu_backend.cpp#L360-L544)
 - [kernel_def.h:69-133](../../../../include/aethermind/backend/kernel_def.h#L69-L133)
 - [packing_recipe.h:24-36](../../../../include/aethermind/backend/packing_recipe.h#L24-L36)
@@ -489,7 +489,7 @@ AetherMind 的后端系统以 `Backend` 抽象为核心，通过 `KernelRegistry
 使用 `AM_REGISTER_KERNEL` 在编译单元内注册，注册失败会通过断言终止进程。
 
 参考路径：
-- [kernel_static_registration.h:1-24](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L24)
+- [kernel_static_registration.h:1-16](../../../../include/aethermind/backend/kernel_static_registration.h#L1-L16)
 
 ### 步骤四：注册后端工厂
 实现 `BackendFactory` 并通过 `BackendRegistry::SetFactory` 注册；factory 的 `Create()` 应通过 `Status` 传播初始化错误。
@@ -518,6 +518,6 @@ AetherMind 的后端系统以 `Backend` 抽象为核心，通过 `KernelRegistry
 - 验证 CPU 能力策略能正确限制或要求特性。
 
 参考路径：
-- [kernel_registry.cpp:31-138](../../../../src/backend/kernel_registry.cpp#L31-L138)
+- [kernel_registry.cpp:31-140](../../../../src/backend/kernel_registry.cpp#L31-L140)
 - [cpu_backend.cpp:416-544](../../../../src/backend/cpu/cpu_backend.cpp#L416-L544)
 - [cpu_capabilities.h:120-219](../../../../include/aethermind/backend/cpu/cpu_capabilities.h#L120-L219)

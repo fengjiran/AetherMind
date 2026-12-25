@@ -153,7 +153,7 @@ Add 另注册 Double/Int32/Int64（非 Llama 主链，未列入）；语义-only
 | 观察 | 源码依据 | 后续工作包 |
 |---|---|---|
 | FP32 Linear 与 MatMul 已接入 scalar/AVX2 生产入口；MatMul 的 F32 reference 保留为 oracle、不再注册 | [linear_entry.cpp](../../src/backend/cpu/kernels/linear/linear_entry.cpp)、[matmul_entry.cpp](../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)、[GEMM 台账](gemm/execution-path-matrix.md) | CPU-03 |
-| F32 B-panel candidate priority 10，identity optimized 20；布局 promotion 继续由完整证据决定 | [linear_entry.cpp:999](../../src/backend/cpu/kernels/linear/linear_entry.cpp#L999)、[cpu_backend.cpp:405](../../src/backend/cpu/cpu_backend.cpp#L405) | CPU-03 promotion 决策 |
+| F32 B-panel candidate priority 10，identity optimized 20；布局 promotion 继续由完整证据决定 | [linear_entry.cpp:1046](../../src/backend/cpu/kernels/linear/linear_entry.cpp#L1046)、[cpu_backend.cpp:405](../../src/backend/cpu/cpu_backend.cpp#L405) | CPU-03 promotion 决策 |
 | RmsNorm F32 plain＝AVX2/FMA（priority 20），packed-identity＝reference（priority 10）→ O2/packed F32 RMSNorm 落标量 | [rmsnorm_entry.cpp:534](../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L534)、[rmsnorm_entry.cpp:671](../../src/backend/cpu/kernels/rmsnorm/rmsnorm_entry.cpp#L671) | CPU-05（fused-vs-unfused） |
 | W16/A32 Linear/QKV/GateUp 已接入 SIMD/blocking，reference 保留为 ISA/布局/数值 fallback | [Linear 优化方案](linear/linear-optimization.md) | CPU-02（证据见机器记录） |
 | Embedding W16 已有 F16C/AVX2 optimized 默认 | [embedding_entry.cpp](../../src/backend/cpu/kernels/embedding/embedding_entry.cpp) | 复用，不重复建设 |

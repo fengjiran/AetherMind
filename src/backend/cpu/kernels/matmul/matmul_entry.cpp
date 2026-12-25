@@ -37,8 +37,8 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
                 "MatMulKernelEntry requires transpose_rhs metadata");
     }
 
-    const auto transpose_rhs = std::to_integer<uint8_t>(context.attrs[0]);
-    if (transpose_rhs > 1) {
+    const auto rhs_trans = std::to_integer<uint8_t>(context.attrs[0]);
+    if (rhs_trans > 1) {
         return Status::InvalidArgument(
                 "MatMulKernelEntry has invalid transpose_rhs metadata");
     }
@@ -57,8 +57,8 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
     }
 
     if (lhs.dtype() != dtype || rhs.dtype() != dtype || output.dtype() != dtype) {
-        return Status::InvalidArgument(
-                "MatMulKernelEntry requires both inputs and the output to match the kernel dtype");
+        return Status::InvalidArgument("MatMulKernelEntry requires both inputs and "
+                                       "the output to match the kernel dtype");
     }
 
     if (lhs.rank() < 2 || rhs.rank() < 2) {
@@ -78,8 +78,8 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
 
     const int64_t m = lhs.dim(lhs_rank - 2);
     const int64_t k = lhs.dim(lhs_rank - 1);
-    const int32_t rhs_k_axis = transpose_rhs == 0 ? rhs_rank - 2 : rhs_rank - 1;
-    const int32_t rhs_n_axis = transpose_rhs == 0 ? rhs_rank - 1 : rhs_rank - 2;
+    const int32_t rhs_k_axis = rhs_trans == 0 ? rhs_rank - 2 : rhs_rank - 1;
+    const int32_t rhs_n_axis = rhs_trans == 0 ? rhs_rank - 1 : rhs_rank - 2;
     if (rhs.dim(rhs_k_axis) != k) {
         return Status::InvalidArgument(
                 "MatMul inner dimensions must be equal");
@@ -91,7 +91,7 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
                 "MatMulKernelEntry output matrix shape is incorrect");
     }
 
-    MatMulArgs built_args{
+    MatMulArgs args{
             .lhs = static_cast<const std::byte*>(lhs.data()),
             .rhs = static_cast<const std::byte*>(rhs.data()),
             .output = static_cast<std::byte*>(output.data()),
@@ -124,36 +124,35 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
                     "MatMulKernelEntry output batch shape is incorrect");
         }
 
-        built_args.batch_dims[axis] = batch_dim;
-        built_args.lhs_batch_strides[axis] =
-                lhs_axis < 0 || lhs_dim == 1 ? 0 : lhs.stride(lhs_axis);
-        built_args.rhs_batch_strides[axis] =
-                rhs_axis < 0 || rhs_dim == 1 ? 0 : rhs.stride(rhs_axis);
-        built_args.output_batch_strides[axis] = output.stride(axis);
+        args.batch_dims[axis] = batch_dim;
+        args.lhs_batch_strides[axis] = lhs_axis < 0 || lhs_dim == 1 ? 0 : lhs.stride(lhs_axis);
+        args.rhs_batch_strides[axis] = rhs_axis < 0 || rhs_dim == 1 ? 0 : rhs.stride(rhs_axis);
+        args.output_batch_strides[axis] = output.stride(axis);
 
         int64_t next_batch_count = 0;
-        if (CheckOverflowMul(built_args.batch_count, batch_dim, &next_batch_count)) {
+        if (CheckOverflowMul(args.batch_count, batch_dim, &next_batch_count)) {
             return Status::InvalidArgument(
                     "MatMulKernelEntry batch count overflow");
         }
-        built_args.batch_count = next_batch_count;
+        args.batch_count = next_batch_count;
     }
 
     const bool has_output_elements =
-            built_args.batch_count != 0 && built_args.m != 0 && built_args.n != 0;
+            args.batch_count != 0 && args.m != 0 && args.n != 0;
     if (!has_output_elements) {
-        ::new (params_buffer) MatMulArgs(built_args);
+        ::new (params_buffer) MatMulArgs(args);
         return Status::Ok();
     }
 
     if (dtype == DataType::Float32()) {
-        AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(context.inputs, context.outputs, "MatMulKernelEntry"));
+        AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(
+                context.inputs, context.outputs, "MatMulKernelEntry"));
     }
 
     // Only an invocation that actually computes needs one unit stride per
     // accessed operand; empty batches, empty outputs and zero-K reductions all
     // returned above.
-    if (!IsGemmContractExpressible(built_args)) {
+    if (!IsGemmContractExpressible(args)) {
         return Status::InvalidArgument(
                 "MatMul requires every operand to carry exactly one unit stride");
     }
@@ -163,18 +162,20 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
     AM_RETURN_IF_ERROR(ValidateLayoutInjectivity(
             "CPU MatMul", output_footprint.injectivity(), "output"));
 
-    if (built_args.k != 0) {
+    if (args.k != 0) {
         AM_ASSIGN_OR_RETURN(const StridedAddrFootprint lhs_footprint,
                             BuildStridedAddrFootprint(lhs, "MatMulKernelEntry lhs"));
         AM_ASSIGN_OR_RETURN(const StridedAddrFootprint rhs_footprint,
                             BuildStridedAddrFootprint(rhs, "MatMulKernelEntry rhs"));
         AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
-                "CPU MatMul", output_footprint, "output", lhs_footprint, "lhs"));
+                "CPU MatMul", output_footprint, "output",
+                lhs_footprint, "lhs"));
         AM_RETURN_IF_ERROR(ValidateStridedDisjoint(
-                "CPU MatMul", output_footprint, "output", rhs_footprint, "rhs"));
+                "CPU MatMul", output_footprint, "output",
+                rhs_footprint, "rhs"));
     }
 
-    ::new (params_buffer) MatMulArgs(built_args);
+    ::new (params_buffer) MatMulArgs(args);
     return Status::Ok();
 }
 
@@ -264,10 +265,12 @@ static_assert(alignof(MatMulArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(
         CpuMatMulF16Reference,
-        MakeMatMulReferenceDef<Half>(&MatMulA16B16ReferenceEntry<Half>, "cpu::matmul_f16_reference"));
+        MakeMatMulReferenceDef<Half>(&MatMulA16B16ReferenceEntry<Half>,
+                                     "cpu::matmul_f16_reference"));
 AM_REGISTER_KERNEL(
         CpuMatMulBf16Reference,
-        MakeMatMulReferenceDef<BFloat16>(&MatMulA16B16ReferenceEntry<BFloat16>, "cpu::matmul_bf16_reference"));
+        MakeMatMulReferenceDef<BFloat16>(&MatMulA16B16ReferenceEntry<BFloat16>,
+                                         "cpu::matmul_bf16_reference"));
 
 // Scalar keeps FP32 accumulation for every reference-legal layout and falls
 // back to the double-accumulation reference itself; it covers hosts without

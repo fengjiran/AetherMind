@@ -199,3 +199,113 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 - 解读：方案 B 将 `M=9, K>=128, N>16` 改走 `kSplitNK` 后，大形状出现稳定回退（`9×4096×4096` +10.5%、`9×4096×512` +25.8%、`9×4096×17` +19.3%，`9×1024×4096` 配对波动较大但中位 +20.0%）；说明 `kSplitN` 的 3×4 原始行路径在 M=9 仍有实际收益。统一按 16 列循环后，`3×64×4096` 因只有一个 M 行块、缺少 B 复用收益而回退 +7.5%；`4×64×4096` 与 `8×127×4096` 因多个 M 行块共享 16 列 B 块分别改善 -10.8% 与 -6.3%，显示原 `kFullN`/`kSplitN` 的阈值在短 K 与多行块之间承担真实取舍。M<=2 形状变化基本落在 A/A 噪声内；`9×128×4096` 接近零变化。
 - raw：`benchmark-results/operators/gemm/20261220T084316Z_189040e5_desktop-qhihogq_kcontig-plan-b/`（`bench_kcontig.cpp`、`run_ab.py`、`results.json`、`processes.jsonl`、`run_ab.log`、`candidate.patch`、`library.sha256`、`baseline_policy.h`、`baseline_worktree.patch`）。
 - 结论：Rejected（方案 B 不采用，保持当前三策略 K 连续选路）。若仍需减少枚举分支，只能采用不改选路结果的合并方案并引入 `n_block` 参数，或以 benchmark 证据调整特定阈值；不能把所有原始行形状无条件统一为 16 列循环或把所有 `M=9` 形状送入 `kSplitNK`。已恢复基线源码策略。
+
+## FP32 AVX2 Nx16 Rows=1 四累加链（8 累加器）候选评估
+
+- 决策与范围：评估将 `AccumulateF32TileNx16Avx2<1, 4>` 从偶/奇 K 两组累加链（4 个 YMM 累加器）改为模 4 交错四组累加链（8 个 YMM 累加器），以期突破 4 链 FMA 延迟上限（4 周期延迟 × 2 FMA/周期需 8 条独立链）。机器 DESKTOP-QHIHOGQ，FP32，单线程。范围覆盖会调用 `<1, 4>` 的两类生产路径：KContig `kPackBMicroPanel`/`kPackBMacroPanel` 与 NContig `kBlockedPanel` 中的 1 行 M 尾块（经 `RunF32Nx16RowsAvx2`），以及 `M=1` NContig `kTinyM` 16 列余数块（`RunNContigRemainder16ColAvx2`）。接受条件：候选内层循环加速超出噪声，且 registered/prepared Linear 生产路径在 `<1>` 命中形状上的配对收益稳定超过 A/A 噪声且对照形状无系统性偏移。
+- 身份：基线与候选均基于 commit `9d55d507` 加实验前未提交工作树（含上一轮独立的 `static_assert(Rows > 2 || KUnroll == 4)` 契约收紧和两个空行；该基线 diff 原样保存于 raw `baseline_worktree.patch`，恢复后 `git diff` 与其逐字节一致）。候选仅在 `Rows == 1` 分支改为 4 链（`s00/s01` 加 `c10..c31` 三组局部累加器、K4 主循环模 4 分配、尾步按位置落入前 3 链、平衡树合并），`Rows == 2` 与 `Rows >= 3` 源码不动。GCC 14.2 Release，编译参数经 `compile_commands.json` 核对为 `-O3 -DNDEBUG -std=gnu++20 -fPIC -mavx2 -mfma -fno-lto`（AVX2 GEMM 翻译单元）。基线库 SHA-256 `191bd93348ef8c8e...`，候选库 `b49272fbb554ac39...`（完整值见 raw `library.sha256`）。基线源码快照 `baseline_gemm_avx2_internal.h`、候选补丁 `candidate.patch` 均保留。机制复测用临时双模式库（SHA-256 `41c8c5d3065f3638...`），由临时补丁 `switch_patch.patch` 生成，测完已恢复纯候选源码；工作树现已恢复为实验前基线。选路验证 `routing_check` 直接调用 `SelectF32Avx2RhsContiguity`、`PlanF32KContigAvx2`、`PlanF32NContigAvx2` 并按 `RunF32Nx16RowsAvx2` 贪心 6/4/3/2/1 规则模拟 `<1>` 行数（raw `routing.json`）。
+- 命令与边界：
+  - 构建与单测：`cmake --build build-release --target aethermind_unit_tests -j`；`./build-release/tests/unit/aethermind_unit_tests --gtest_filter='*CPUKernelGemm*:*LinearA16*:*CPUKernelLinear*:*CPUKernelMatMul*:*CpuLinearOptimized*:*F32GemmAlignment*'`（候选与恢复后的基线各跑一次，日志 `focused_tests.log`、`restored_focused_tests.log`）。
+  - 反汇编核对：`objdump -d -C -M intel` 对比 `noipa` 包装编译单元（`probe_rows1.cpp` 分别包含基线/候选头）和生产 `gemm_a32_b32_avx2.cpp.o` 中的 `AccumulateF32TileNx16Avx2<1, 4>` 实例（汇总 `disasm_probe_summary.json`）。基线与候选 K4 主循环均为 17 条指令、8 条 `vfmadd`，循环内 YMM 栈访问为 0；FMA 目标 YMM 寄存器数从基线 4 个（`ymm0..ymm3`）变为候选 8 个不同寄存器（`ymm1..ymm8`），整函数 YMM 栈存储为 0。
+  - 生产路径独立进程 A/B：harness `bench_rows1.cpp` 经 `CpuBackend::PrepareKernel(OpType::kLinear, kPlain)` 绑定并断言描述符为 `cpu::linear_f32_w32_avx2_fma`；KContig 权重逻辑视图 `[N,K]` strides `{pitch,1}`（`pitch=K`），NContig 权重视图 `[N,K]` strides `{1,pitch}`（`b_n_stride=1, b_k_stride=pitch`）。通过 `LD_LIBRARY_PATH` 切换基线/候选库（`ldd` 已核实指向对应快照），`taskset -c 2` 固定 guest CPU 2（拓扑显示 CPU 2 与 CPU 3 为同一物理核的 SMT 兄弟）。热缓存，每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 采 5 个目标 20 ms 批次的单次调用中位数。完整轮（raw `independent_process_ab/`）每形状 8 对交替 AB/BA + 4 对基线 A/A（共 24 个独立进程）。正确性门禁：全输出 `isfinite` + 覆盖首尾行、末 8 行、M 余数边界行与首尾/余数边界列的抽样 FP64 对照，误差判据为相对 L1 范数 `abs_err / sum|a_i*b_i| <= 1e-5`。测试输入乘 `0.013731F`（非二进制有限小数）使部分和在 FP32 下真实舍入、链顺序差异可在输出位中观察；不触发 `<1>` 的对照形状两侧输出 FNV-1a 哈希完全相同（`hash_eq=是`）而命中形状不同（`hash_eq=否`），由 runner 断言确认选路命中。首轮 4 个形状后因 KContig `pitch` 误填为 `N` 触发 harness 参数校验退出，部分结果和 traceback 保留于 raw `attempt1_partial/`，修正 `pitch=K` 并重跑完整轮。
+  - 机制微核对照（非生产结论依据，用于解释机制）：`micro/bench_micro.cpp` 链接基线/候选两个 `AccumulateF32TileNx16Avx2<1, 4>` 包装函数（同二进制、同输入缓冲，`CLOCK_THREAD_CPUTIME_ID`），12 个 `A-B-B-A` 平衡块（负值为候选更快），固定 CPU 2。另做寄存器/加载消融诊断（`micro/diag/loop_diag.cpp`、`ablate.cpp`，固定 8 个不同累加器逐次增减 B 向量加载与 A 广播项）定位共享瓶颈。
+  - 临时双模式同进程交错尝试：曾构建临时开关库（`g_rows1_k4_ab_mode` 在 K 循环外选分支，setter 在计时外设置），在同一进程内按 8–12 ms CPU 时间切片交错 A/B 与 A/A。其冒烟结果显示即便同代码 A/A 切片中位绝对差也有 2.4%–5.4%，短切片频率/调度抖动超过预期信号；正式裁决以独立进程 A/B 的噪声对照和微核机制对照为主。双模式 `.so` 中两个 17 指令 K4 内层循环均核对无 YMM 栈访问（`switch_disasm_summary.json`）。
+- 结果：
+  - correctness：候选库与恢复后的基线库上述聚焦单测均为 **676/676 通过**。完整轮 20 个形状 × 每形状 12 对共 240 对进程（480 次进程调用）全部通过全输出 `isfinite` 与 FP64 相对 L1 误差门禁，最大 `max_rel_l1_err` 为 `8.02e-07`（阈值 `1e-5`）；各形状两侧描述符均为 `cpu::linear_f32_w32_avx2_fma`，跨进程输出哈希一致，且命中 `<1>` 的形状基线/候选哈希不同、未命中 `<1>` 的对照形状哈希完全相同。
+  - 反汇编与机制对照：候选 K4 主循环确实生成了 8 个不同累加目标、零栈溢出，但**微核内层吞吐并未提升**：
+
+| 微核场景 | kc | B 行距（元素） | 基线中位数（ns/调用） | 候选中位数（ns/调用） | A-B-B-A 配对中位变化 | IQR |
+|---|---:|---:|---:|---:|---:|---|
+| L1_kmajor_kc512 | 512 | 16 | 242.70 | 241.77 | +0.309% | [-0.699%, +2.004%] |
+| L1_kmajor_kc128 | 128 | 16 | 64.53 | 64.20 | -0.846% | [-2.617%, +1.216%] |
+| strided_b4096_kc512 | 512 | 4096 | 1219.88 | 1248.56 | +3.762% | [+1.671%, +5.593%] |
+| strided_b4096_kc128 | 128 | 4096 | 98.07 | 99.12 | +1.196% | [+0.114%, +2.398%] |
+
+  - 瓶颈消融（固定 CPU 2，`CLOCK_THREAD_CPUTIME_ID`，各 5 次取最优 `ns/iter`，每次迭代 8 条 FMA）：
+    - 纯寄存器 FMA（无加载）：4 链 `RegFma 4 acc (8 FMA/iter)            ns/iter=1.8350 (approx cycles @4.2GHz=7.71)`，8 链 `RegFma 8 acc (8 FMA/iter)            ns/iter=0.9154 (approx cycles @4.2GHz=3.84)` —— 去掉内存加载后 4 链确为延迟瓶颈，8 链可使内层吞吐翻倍（符合 FMA 延迟理论）。
+    - 加入真实加载后（`ablate.cpp` 固定 8 个不同累加器）：纯 8 条内存操作数 FMA（8 次加载、0 广播）`V1: ns/iter=1.2006 -> approx cycles @4.4GHz=5.28`；微核真实模式（8 次 B 向量加载 + 4 次 A 广播 = 12 次加载喂 8 条 FMA）标准表达式 `V3: ns/iter=1.9732 -> approx cycles @4.4GHz=8.68`、分离局部变量表达式 `V4: ns/iter=1.5697 -> approx cycles @4.4GHz=6.91`（在 CPU 0 / 8 上数值一致）。即该模式的有效加载吞吐约 1.5–1.7 loads/周期，12 次加载本身就需要约 7–8 周期/迭代，恰好与 4 链 FMA 延迟下界（4 步 8 周期）重合——**加载端口吞吐先饱和，累加链不是该微核的限制因素**。
+  - 生产路径独立进程 A/B（完整轮，配对中位变化负值表示候选更快）：
+
+| 形状名 | 策略 | `<1>` 输出占比（模拟） | 基线中位数（ns） | 候选中位数（ns） | A/B 配对中位变化 | A/A 绝对变化（中位 / 最大） | 两侧输出哈希相同 |
+|---|---|---:|---:|---:|---:|---:|---|
+| k_m11_target | kPackBMicroPanel | 9.09% | 6286340.9 | 6159077.5 | -4.12% | 1.81% / 5.45% | 否 |
+| k_m13_target | kPackBMicroPanel | 7.69% | 6732540.9 | 6580881.2 | -3.07% | 1.47% / 3.49% | 否 |
+| k_m17_target | kPackBMicroPanel | 5.88% | 7974808.0 | 7898612.3 | -1.00% | 1.02% / 2.80% | 否 |
+| k_m11_k1024_target | kPackBMicroPanel | 9.09% | 1453209.3 | 1422616.6 | -3.24% | 2.37% / 6.48% | 否 |
+| k_m11_k1027_tail_target | kPackBMicroPanel | 9.09% | 339668.1 | 329569.0 | -2.93% | 1.09% / 3.25% | 否 |
+| k_m11_n512_target | kPackBMicroPanel | 9.09% | 684014.8 | 687988.8 | -1.16% | 2.18% / 8.48% | 否 |
+| k_m577_macro_tail | kPackBMacroPanel | 0.17% | 174078232.0 | 175142569.5 | +0.22% | 1.74% / 7.59% | 否 |
+| k_m12_control | kPackBMicroPanel | 0.00% | 6432891.4 | 6371599.1 | -1.34% | 1.11% / 5.01% | 是 |
+| k_m16_control | kPackBMicroPanel | 0.00% | 7599028.3 | 7591920.8 | +0.59% | 2.24% / 2.54% | 是 |
+| k_m576_macro_control | kPackBMacroPanel | 0.00% | 169074880.5 | 166652855.0 | -0.59% | 1.32% / 2.08% | 是 |
+| n_m1_n80_target | kTinyM | 20.00% | 23317.5 | 23026.2 | -1.22% | 0.64% / 6.78% | 否 |
+| n_m1_n208_target | kTinyM | 7.69% | 70943.6 | 72411.8 | +1.78% | 2.61% / 8.34% | 否 |
+| n_m1_n80_k1024_target | kTinyM | 20.00% | 4555.6 | 4569.6 | -0.03% | 1.09% / 2.09% | 否 |
+| n_m1_n80_pitch256_target | kTinyM | 20.00% | 52788.6 | 52836.2 | -0.78% | 5.31% / 10.93% | 否 |
+| n_m1_n64_control | kTinyM | 0.00% | 13923.0 | 13230.5 | -3.00% | 4.00% / 4.45% | 是 |
+| n_m1_n96_control | kTinyM | 0.00% | 27862.3 | 27205.6 | -0.15% | 5.02% / 10.24% | 是 |
+| n_m1_n4112_sparse | kTinyM | 0.39% | 3164373.5 | 3141678.9 | -0.55% | 1.62% / 11.05% | 否 |
+| n_m97_btail_target | kBlockedPanel | 1.03% | 34685480.0 | 35094532.5 | +1.10% | 1.38% / 9.20% | 否 |
+| n_m101_btail_target | kBlockedPanel | 0.99% | 36165021.0 | 38671526.5 | +7.99% | 1.18% / 11.49% | 否 |
+| n_m96_control | kBlockedPanel | 0.00% | 38124240.0 | 34168725.5 | -2.56% | 0.26% / 1.58% | 是 |
+
+  - 噪声与布局干扰分析：
+    - 不执行 `<1>` 且两侧输出逐位相同的对照形状同样出现系统性 A/B 偏移：`n_m1_n64_control` 配对中位 **-3.00%**（A/A 中位 4.00%），`k_m12_control` **-1.34%**，`n_m96_control` 8 对 A/B 范围达 `[-22.64%, +5.97%]` 而 A/A 最大仅 1.58%。`nm` 对比两侧 `.so` 符号地址显示，`<1, 4>` 自身起始地址未变（shift +0），但候选代码体积变化使后续 `RunNContigTinyMDriverAvx2` 起始地址偏移 **+96 字节**，其起始偏移 mod 64 从 **16 变为 48**，改变了未改动热循环的对齐，足以解释 `M=1, N=64`（几乎全走 `TinyMDriver`）对照组的系统性偏移。
+    - 多个形状存在非平稳跨进程漂移：如 `k_m13_target` 8 对 A/B 范围为 `[-17.14%, +1.48%]`，`n_m101_btail_target` 前 4 对为 `+12%～+32%`、后 4 对为 `-1.5%～+3.9%`。KContig 3 层 `<1>` 目标虽有 3 个形状落在 -2.9%～-3.2% 的配对中位，但与对照组偏移和 A/A 噪声处于同一量级，且微核机制对照直接证明内层没有加速，不能把这些差值归因于候选改进。
+- raw：`benchmark-results/operators/gemm/20261224T165725Z_9d55d507_desktop-qhihogq_nx16-rows1-8acc/`（`baseline/`、`candidate/`、`library.sha256`、`baseline_worktree.patch`、`candidate.patch`、`baseline_gemm_avx2_internal.h`、`pure_candidate_backup/`、`switch_patch.patch`、`switch_lib/`、`disasm_probe_summary.json`、`switch_disasm_summary.json`、`focused_tests.log`、`restored_focused_tests.log`、`restored_baseline.sha256`、`independent_process_ab/`（`results.json`、`processes.jsonl`、`run_ab.log`、`routing.json`）、`attempt1_partial/`、`micro/`（`bench_micro.cpp`、`micro_results.jsonl`、`wrap_base.s`、`wrap_cand.s`、`diag/` 各诊断源码与结果文本）、`bench_rows1.cpp`、`routing_check.cpp`、`run_ab.py`、`build_bench.sh`）。
+- 结论：**Rejected（不采用 8 累加器改动，已恢复基线源码）**。理由有三点相互印证：(1) 机制层面，`Rows=1` Nx16 每 4 个 K 步的 12 次加载（8 次 B 向量 + 4 次 A 广播）在加载端口上的耗时已与 4 链 FMA 延迟下界重合，8 累加器微核实测加速在 A/A 噪声内（L1 k-major B 下 +0.31% / -0.85%，跨步 B 下还略慢 +3.76% / +1.20%）；(2) 生产独立进程 A/B 中，不执行 `<1>` 的位一致对照形状出现同量级偏移，且受未改动驱动函数对齐移动（`RunNContigTinyMDriverAvx2` mod 64 由 16 变 48）和非平稳跨进程漂移污染，按 §6/§7.2 不能将观测差值判为收益（亦不满足 Accepted 门禁）；(3) 候选改动会改变浮点归约结合顺序（非逐位兼容），在没有真实收益的情况下不值得承担数值顺序变化与额外代码复杂度。已恢复实验前 `gemm_avx2_internal.h`，恢复后 `git diff` 与 `baseline_worktree.patch` 逐字节一致，重建 `libAetherMind.so` 的 SHA-256 与基线 `191bd93348ef8c8e...` 完全相同，恢复后 676 项聚焦单测通过。保留实验前已存在的 `static_assert(Rows > 2 || KUnroll == 4)` 契约收紧（它属于基线的一部分，不属于本候选）。若未来要继续降低 `Rows=1` 内层时间，方向应指向减少加载/FMA 比（例如更宽列块分摊 A 广播、或调整 N 分块让 1 行尾并入其他行块避免单独 Nx16 微核）而非增加累加链数，并需重新做机制与生产双层验证。
+
+- 后续状态补充（用户明确决定落地）：用户明确要求采用上述 `Rows == 1` 4 链/向量（8 个 YMM）实现且不再跑 benchmark。已将纯候选代码（不含临时 `g_rows1_k4_ab_mode` 开关或 setter，与 `candidate.patch` / `pure_candidate_backup/gemm_avx2_internal.h` 完全一致）落地到 `src/backend/cpu/kernels/gemm/gemm_avx2_internal.h`，并同步更新 handbook 现行描述（`GEMM 内核.md`、`SIMD 优化内核.md`、`线性变换算子.md`）。落地代码重新构建 Release 并通过同一聚焦单测 676/676（日志 `landed_focused_tests.log`）。上文结论保留为本次 benchmark 评估的历史裁决，不影响当前代码已按用户决定采用该实现的事实。
+
+## FP32 AVX2 Nx16/Nx8 行尾平衡拆分（7→4+3、5→3+2）候选评估
+
+- 决策与范围：评估 `RunF32Nx16RowsAvx2` 与 `RunNContigRemainder8ColAvx2` 将贪心 6/4/3/2/1 改为 7 行拆 4+3、5 行拆 3+2（使 `Rows=1` 只覆盖单行尾块）后，对命中该拆分的生产路径 M 尾块形状（M=5/7/11/17 等）的影响。机器 DESKTOP-QHIHOGQ，FP32，单线程，prepared plain Linear（`CpuBackend::PrepareKernel`，全部形状断言 descriptor 为 `cpu::linear_f32_w32_avx2_fma`）。注意：K 连续 plain Linear 的 M=5/7 走 `kRawRowsBlockedN` 直连路径，不经过 Nx16 分解；因此 M=5/7 的拆分命中形状用 N 连续 `kBlockedPanel` 覆盖，K 连续 macro 尾块用 M=581/583（尾块 5/7）覆盖。接受条件：目标形状配对收益超出 A/A 与对照噪声；若出现稳定回退则不满足全局接受。
+- 身份：基线为 commit `2a521ad9` 的 `src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp` 加同一未提交工作树（含上一轮已落地的 `Rows=1` 4 链实现与文档）构建；候选仅为当前工作树 `gemm_a32_b32_avx2.cpp`（新增 `NextF32RowTileRows` 与 switch 分发，并同步 Nx8 尾块循环），其余源码完全相同。源码快照为 raw `baseline_gemm_a32_b32_avx2.cpp`、`candidate_gemm_a32_b32_avx2.cpp`，差分为 `decomposition.patch`，完整工作树差分为 `candidate_worktree.patch`。GCC 14.2 Release，`build-release` 下 `-O3 -DNDEBUG -std=gnu++20 -fPIC -mavx2 -mfma`。基线库 SHA-256 `1e30f1d46bb436f9cd1c576e28eb166b1ffcfe497454d17f5416b3b1635d0553`，候选库 `dd033113918e1746b26a1cd65048815f290a8bc424c5bca312a2595cc53b9d54`（`library.sha256`）。符号布局对比（`symbol_layout.txt`）：`RunKContigPackBMicroPanelDriverAvx2` 大小 0x359→0x378，`RunF32MacroPanelDriverAvx2<kPackNContigMacroConfig>` 0x5ce→0x61e，`<kRawNContigMacroConfig>` 0x3b4→0x3cf；后续驱动/微核起始地址出现 +0x30～+0x90 偏移，对照形状用于估计这类布局噪声。
+- 命令与边界：
+  - 构建与库切换：`cmake --build build-release --target AetherMind -j`；基线与候选分别用对应 `gemm_a32_b32_avx2.cpp` 构建并快照为 `baseline/libAetherMind.so` 与 `candidate/libAetherMind.so`，通过 `LD_LIBRARY_PATH` 切换（`ldd` 核实路径）。
+  - 生产路径 harness：`bench_split.cpp` 经 `CpuBackend::PrepareKernel(OpType::kLinear, kPlain)` 绑定并调用冻结 driver；K 连续权重视图 `[N,K]` strides `{pitch,1}`（`pitch=K`），N 连续权重视图 `[N,K]` strides `{1,pitch}`（`b_n_stride=1, b_k_stride=pitch`）。`taskset -c 2`，每进程预热 3 次，`CLOCK_PROCESS_CPUTIME_ID` 采 5 个目标 20 ms（M≥512 macro 形状 50 ms）批次的单次调用中位数。
+  - 配对方式：27 个形状，每形状 8 对交替 A→B/B→A 独立进程 + 4 对基线 A/A（共 648 个独立进程）；记录每对变化、A/A 绝对变化和输出哈希。正确性门禁：全输出 `isfinite`；按首尾行/末 8 行/分布行与首尾/余数边界列做 FP64 对照，判据 `abs_err / sum|a_i*b_i| <= 1e-5`；两侧路由由 `routing_check.cpp` 校验策略与 6/4/3/2/1 拆分变化（`routing.json`）。
+  - 命中确认：目标形状两侧输出 FNV-1a 哈希均不相同（链顺序变化生效），对照形状与 A/A 两侧哈希相同；全部 27 形状两侧 descriptor 均为 `cpu::linear_f32_w32_avx2_fma`，216 对 A/B 与 108 对 A/A 全部通过正确性门禁，最大 `max_rel_l1_err` 为 `7.85e-07`（阈值 `1e-5`）。
+- 结果（中位数单位 µs；配对变化负值表示候选更快；A/A 为基线自比绝对变化）：
+
+| 形状名 | 策略 | 拆分变化 | 基线 µs | 候选 µs | A/B 配对中位 [范围] | A/A 绝对（中位 / 最大） | 两侧哈希相同 |
+|---|---|---|---:|---:|---|---|---|
+| k_m11_k512_n512_target | kPackBMicroPanel | 11:[6,4,1]->[6,3,2] | 81.34 | 83.40 | +3.56% [-2.62%, +4.38%] | 1.37% / 2.35% | 否 |
+| k_m13_k512_n512_target | kPackBMicroPanel | 13:[6,6,1]->[6,4,3] | 88.08 | 93.42 | +7.16% [+4.29%, +13.88%] | 0.37% / 1.51% | 否 |
+| k_m17_k512_n512_target | kPackBMicroPanel | 17:[6,6,4,1]->[6,6,3,2] | 106.86 | 108.42 | +1.38% [-13.08%, +5.95%] | 1.03% / 2.00% | 否 |
+| k_m11_k4096_n4096_target | kPackBMicroPanel | 11:[6,4,1]->[6,3,2] | 6326.90 | 6485.44 | +2.68% [-4.80%, +8.07%] | 6.96% / 14.01% | 否 |
+| k_m13_k4096_n4096_target | kPackBMicroPanel | 13:[6,6,1]->[6,4,3] | 6727.24 | 7108.59 | +5.20% [+2.80%, +8.57%] | 1.99% / 3.55% | 否 |
+| k_m17_k4096_n4096_target | kPackBMicroPanel | 17:[6,6,4,1]->[6,6,3,2] | 7946.95 | 8096.50 | +2.19% [-2.59%, +7.22%] | 1.63% / 3.30% | 否 |
+| k_m517_k1024_n256_macro_target | kPackBMacroPanel | 37:[6,6,6,6,6,6,1]->[6,6,6,6,6,4,3] | 2188.83 | 2175.37 | -0.99% [-3.71%, +1.84%] | 0.37% / 0.69% | 否 |
+| k_m581_k1024_n256_macro_target | kPackBMacroPanel | 5:[4,1]->[3,2] | 2471.13 | 2468.53 | -0.15% [-5.26%, +2.10%] | 2.01% / 7.72% | 否 |
+| k_m583_k1024_n256_macro_target | kPackBMacroPanel | 7:[6,1]->[4,3] | 2480.47 | 2473.66 | -1.65% [-8.84%, +3.58%] | 0.71% / 6.20% | 否 |
+| n_m5_k512_n512_target | kBlockedPanel | 5:[4,1]->[3,2] | 51.35 | 39.24 | -23.43% [-27.24%, -21.00%] | 0.86% / 3.45% | 否 |
+| n_m7_k512_n512_target | kBlockedPanel | 7:[6,1]->[4,3] | 55.93 | 44.41 | -20.71% [-23.32%, -19.18%] | 1.52% / 3.54% | 否 |
+| n_m11_k512_n512_target | kBlockedPanel | 11:[6,4,1]->[6,3,2] | 78.41 | 65.59 | -15.92% [-18.55%, -7.42%] | 2.63% / 3.45% | 否 |
+| n_m13_k512_n512_target | kBlockedPanel | 13:[6,6,1]->[6,4,3] | 80.81 | 70.39 | -12.23% [-15.19%, -10.17%] | 1.10% / 4.66% | 否 |
+| n_m17_k512_n512_target | kBlockedPanel | 17:[6,6,4,1]->[6,6,3,2] | 103.95 | 92.44 | -11.87% [-17.10%, -6.28%] | 3.22% / 3.81% | 否 |
+| n_m5_k4096_n4096_target | kBlockedPanel | 5:[4,1]->[3,2] | 8316.82 | 7876.88 | -5.72% [-12.86%, +0.08%] | 0.76% / 5.06% | 否 |
+| n_m7_k4096_n4096_target | kBlockedPanel | 7:[6,1]->[4,3] | 8925.67 | 9040.98 | +1.71% [-0.64%, +4.55%] | 3.45% / 11.87% | 否 |
+| n_m11_k4096_n4096_target | kBlockedPanel | 11:[6,4,1]->[6,3,2] | 10332.35 | 10286.37 | -0.27% [-1.88%, +2.08%] | 0.14% / 3.09% | 否 |
+| n_m13_k4096_n4096_target | kBlockedPanel | 13:[6,6,1]->[6,4,3] | 10858.75 | 11167.12 | +3.13% [-0.28%, +5.57%] | 1.75% / 2.96% | 否 |
+| n_m17_k4096_n4096_target | kBlockedPanel | 17:[6,6,4,1]->[6,6,3,2] | 12287.70 | 12174.58 | -0.27% [-5.51%, +3.71%] | 2.53% / 4.93% | 否 |
+| n_m5_k1024_n79_rem_target | kBlockedPanel | 5:[4,1]->[3,2]; x8: 5:[4,1]->[3,2] | 9.74 | 9.45 | -3.18% [-6.44%, +3.70%] | 2.23% / 2.60% | 否 |
+| n_m7_k1024_n79_rem_target | kBlockedPanel | 7:[6,1]->[4,3]; x8: 7:[6,1]->[4,3] | 11.66 | 12.25 | +5.06% [+3.37%, +6.48%] | 0.38% / 0.47% | 否 |
+| k_m12_k512_n512_control | kPackBMicroPanel | — | 80.15 | 80.57 | +0.85% [-4.71%, +5.53%] | 0.88% / 1.52% | 是 |
+| k_m12_k4096_n4096_control | kPackBMicroPanel | — | 6295.87 | 6361.50 | +1.11% [-1.51%, +6.29%] | 1.03% / 1.39% | 是 |
+| k_m576_k1024_n256_macro_control | kPackBMacroPanel | — | 2448.79 | 2469.40 | +0.75% [-0.33%, +2.83%] | 1.96% / 4.26% | 是 |
+| n_m6_k4096_n4096_control | kBlockedPanel | — | 8381.97 | 8204.63 | -1.91% [-5.99%, +0.73%] | 1.71% / 2.80% | 是 |
+| n_m12_k512_n512_control | kBlockedPanel | — | 54.29 | 54.15 | +0.78% [-4.63%, +5.17%] | 2.39% / 2.82% | 是 |
+| n_m6_k1024_n79_rem_control | kBlockedPanel | — | 8.71 | 8.68 | +0.27% [-5.72%, +19.18%] | 1.04% / 3.50% | 是 |
+
+  - 结果解读：
+    - **N 连续 `kBlockedPanel` 缓存驻留小 M（K=N=512）收益明确**：M=5/7/11/13/17 配对中位 **-23.43%～-11.87%**，8 对范围均落在负值区间（仅 n_m11 上界 -7.42%），A/A 中位 0.86%～3.22%，同形控制 n_m12_k512 仅 +0.78%；说明 N 连续小形状下消除单独 `Rows=1` 遍历的收益超出噪声。
+    - **N 连续 streaming 大形状（K=N=4096）基本中性**：-5.72%～+3.13%，其中 n_m13 +3.13% 的 8 对范围 [-0.28%, +5.57%]、A/A 1.75%/2.96%，控制 n_m6 为 -1.91%，不能判为一致改善或回退（带宽限制下计算拆分差异被摊薄）。
+    - **N 尾 8 列挂载（N=79）出现方向分裂**：n_m7 配对中位 **+5.06%**（8 对范围 [+3.37%, +6.48%]，A/A 仅 0.38%/0.47%，控制 n_m6 +0.27%）为稳定回退；n_m5 -3.18% 但 A/A 中位 2.23%、范围跨零，不能判为收益。
+    - **K 连续 `kPackBMicroPanel` 的 M=11/13/17 出现稳定回退**：K=N=512 为 +3.56%/+7.16%/+1.38%，K=N=4096 为 +2.68%/+5.20%/+2.19%；对应控制 k_m12 为 +0.85%/+1.11%，M=13（旧 [6,6,1]→新 [6,4,3]）在两组 K/N 均超过控制与 A/A 噪声。机制上与 `Rows=3` 仅 6 条独立累加链（4-cycle FMA 延迟下约 1.5 FMA/cycle）而 `Rows=6/4` 具备 12/8 条链的差异一致；K 连续直连/打包 B 的布局下 `Rows=1`（4 链 8 累加器）并未呈现 N 连续小形状中的拖累效应。
+    - **K 连续 macro 尾块（M=517/581/583）在噪声内**：受影响尾块只占 0.17%～0.34% 输出，观测 -0.15%～-1.65%，A/A 最大 7.72%，不作为支持或反对依据。
+  - 噪声与布局：各形状 A/A 中位 0.37%～3.45%（streaming 最大单次 14.01%）；对照形状配对中位 +0.27%～+1.11%（n_m6 streaming -1.91% 在 A/A 1.71%/2.80% 范围内）。符号大小/地址变化见 `symbol_layout.txt`：未改动驱动与微核起始地址有 +0x30～+0x90 偏移，因此以同形控制与 A/A 共同约束判读；本次未采 cache counter，N 连续 cache-fit 的大幅收益与 K 连续回退的微架构归因需裸机与 counter 复核。
+- raw：`benchmark-results/operators/gemm/20261225T161934Z_2a521ad9_desktop-qhihogq_nx16-balanced-row-split/`（`baseline/`、`candidate/`、`library.sha256`、`baseline.sha256`、`candidate.sha256`、`baseline_gemm_a32_b32_avx2.cpp`、`candidate_gemm_a32_b32_avx2.cpp`、`decomposition.patch`、`candidate_worktree.patch`、`bench_split.cpp`、`bench_split`、`build_bench.sh`、`routing_check.cpp`、`routing_check`、`run_ab.py`、`routing.json`、`results.json`、`processes.jsonl`、`run_ab.log`、`summary_table.txt`、`symbol_layout.txt`、`summarize.py`）。
+- 结论：**Needs More Data（全局统一启用未通过；按路径分离裁决）**。(1) N 连续 `kBlockedPanel` 缓存驻留小 M（K=N=512）目标形状的 11.87%～23.43% 收益稳定超出 A/A 与对照，Accepted；(2) K 连续 `kPackBMicroPanel` M=11/13/17 的 1.38%～7.16% 回退在 M=13 上超过控制与 A/A 噪声，Rejected for that path；(3) 当前工作树在测量前后保持用户先前指示的全局实现，本记录未改源码；若按证据收窄，可仅在 N 连续主体保留 7→4+3、5→3+2（或为 `RunF32Nx16RowsAvx2` 增加按 RHS 布局/策略选择的拆分参数），并同步处理 N 尾 `N=79,M=7` 的 +5.06% 回退。待补项：裸机交错 A/B 复核、cache counter/反汇编机制确认、以及按路径收窄后的融合回归。
+
+- 后续状态（用户决定撤回）：审阅完整 A/B 结果后，用户决定撤回该拆分逻辑。已恢复基线 `src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp` 的 6/4/3/2/1 贪心拆分（含 `RunNContigRemainder8ColAvx2` 的 8 列尾块循环），并撤销相关 handbook/优化文档中的 7→4+3、5→3+2 现行描述；上文 benchmark 记录与 raw 产物保留为历史证据，不代表当前代码启用了该拆分。

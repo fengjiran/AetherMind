@@ -129,17 +129,14 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context, DataType dtype,
         args.rhs_batch_strides[axis] = rhs_axis < 0 || rhs_dim == 1 ? 0 : rhs.stride(rhs_axis);
         args.output_batch_strides[axis] = output.stride(axis);
 
-        int64_t next_batch_count = 0;
-        if (CheckOverflowMul(args.batch_count, batch_dim, &next_batch_count)) {
+        if (CheckOverflowMul(args.batch_count, batch_dim, &args.batch_count)) {
             return Status::InvalidArgument(
                     "MatMulKernelEntry batch count overflow");
         }
-        args.batch_count = next_batch_count;
     }
 
-    const bool has_output_elements =
-            args.batch_count != 0 && args.m != 0 && args.n != 0;
-    if (!has_output_elements) {
+    if (bool has_output_elements = args.batch_count != 0 && args.m != 0 && args.n != 0;
+        !has_output_elements) {
         ::new (params_buffer) MatMulArgs(args);
         return Status::Ok();
     }

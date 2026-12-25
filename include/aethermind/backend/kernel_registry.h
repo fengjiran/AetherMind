@@ -45,7 +45,7 @@ class KernelRegistry {
 public:
     static KernelRegistry& Global() noexcept;
 
-    Status Register(const KernelDef& descriptor);
+    Status Register(const KernelDef& def);
 
     /// Returns every descriptor whose structural selector can serve `selector`.
     /// Callers must apply backend-specific execution requirements before they

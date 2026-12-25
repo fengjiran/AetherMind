@@ -27,7 +27,7 @@ KernelRegistry& KernelRegistry::Global() noexcept {
     return registry;
 }
 
-Status KernelRegistry::Register(const KernelDef& descriptor) {
+Status KernelRegistry::Register(const KernelDef& def) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     if (frozen_.load(std::memory_order_relaxed)) {
@@ -35,17 +35,19 @@ Status KernelRegistry::Register(const KernelDef& descriptor) {
                 "Cannot register kernel after registry has been frozen");
     }
 
-    if (auto status = ValidateKernelDef(descriptor); !status.ok()) {
+    if (auto status = ValidateKernelDef(def); !status.ok()) {
         return status;
     }
 
-    if (const RegistrationKey key{
-                descriptor.op_type, descriptor.selector, descriptor.cpu_requirements, descriptor.packing_recipe};
+    if (const RegistrationKey key{.op_type = def.op_type,
+                                  .selector = def.selector,
+                                  .cpu_requirements = def.cpu_requirements,
+                                  .packing_recipe = def.packing_recipe};
         !registration_keys_.insert(key).second) {
         return Status::AlreadyExists("Duplicate kernel registration");
     }
 
-    kernels_.push_back(descriptor);
+    kernels_.push_back(def);
     return Status::Ok();
 }
 

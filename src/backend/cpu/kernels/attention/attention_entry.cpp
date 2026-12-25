@@ -138,9 +138,9 @@ Status BuildAttentionA32Args(const KernelParamsBuildContext& context,
 }
 
 StatusOr<StridedAddrFootprint> BuildKVFootprint(const KVCacheLayerStorageBinding& storage,
-                                                   const std::byte* data,
-                                                   size_t visible_end,
-                                                   std::string_view role) noexcept {
+                                                const std::byte* data,
+                                                size_t visible_end,
+                                                std::string_view role) noexcept {
     const size_t token_stride = storage.token_stride_bytes / sizeof(float);
     const size_t head_stride = storage.head_stride_bytes / sizeof(float);
     if (!std::in_range<int64_t>(token_stride) ||
@@ -167,7 +167,7 @@ StatusOr<StridedAddrFootprint> BuildKVFootprint(const KVCacheLayerStorageBinding
                                                  ? "CPU Attention key cache"
                                                  : "CPU Attention value cache";
     return BuildStridedAddrFootprint(data, shape, strides,
-                                        sizeof(float), cache_label);
+                                     sizeof(float), cache_label);
 }
 
 StatusOr<StridedAddrFootprint> BuildOutputFootprint(

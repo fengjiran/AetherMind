@@ -297,7 +297,7 @@ StatusOr<StridedAddrFootprint> BuildTargetFootprintKV16(
                                                  ? "CPU KVCacheUpdate key cache"
                                                  : "CPU KVCacheUpdate value cache";
     return BuildStridedAddrFootprint(data + begin_bytes,
-                                        shape, strides, 2, cache_label);
+                                     shape, strides, 2, cache_label);
 }
 
 Status ValidateNoOverlapKV16(const KVCacheUpdateA32KernelArgs& args,

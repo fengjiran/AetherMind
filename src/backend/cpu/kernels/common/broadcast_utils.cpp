@@ -161,7 +161,7 @@ StatusOr<ElementwiseBroadcastArgs> ValidateAndBuildBroadcastArgs(
                     rhs, std::string(kernel_name) + " " + std::string(rhs_name)));
     AM_ASSIGN_OR_RETURN(const StridedAddrFootprint output_footprint,
                         BuildStridedAddrFootprint(output, std::string(kernel_name) +
-                                                                     " output"));
+                                                                  " output"));
 
     // A non-injective output writes one slot from several coordinates, so the
     // stored value would depend on iteration order.

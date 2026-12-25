@@ -197,10 +197,10 @@ Status MatMulF32ScalarEntry(const KernelContext& context) noexcept {
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status MatMulF32Avx2FmaEntry(const KernelContext& context) noexcept {
+Status MatMulF32Avx2Entry(const KernelContext& context) noexcept {
     const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunMatMulA32B32Avx2Fma(*args);
+    return RunMatMulA32B32Avx2(*args);
 }
 #endif
 
@@ -280,7 +280,7 @@ AM_REGISTER_KERNEL(
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuMatMulF32Avx2Fma,
-        MakeMatMulF32OptimizedDef(&MatMulF32Avx2FmaEntry, 20,
+        MakeMatMulF32OptimizedDef(&MatMulF32Avx2Entry, 20,
                                   CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
                                   "cpu::matmul_f32_avx2_fma"));
 #endif

@@ -267,7 +267,7 @@ protected:
 };
 
 TEST_F(CPUKernelMatMulAvx2, MatchesReferenceWithBroadcastBatchesAndPaddedRows) {
-    ExpectReferenceMatchForBroadcastBatches(&cpu::detail::RunMatMulA32B32Avx2Fma, 11, 129, 65);
+    ExpectReferenceMatchForBroadcastBatches(&cpu::detail::RunMatMulA32B32Avx2, 11, 129, 65);
 }
 
 TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContigShapesBelowFormerGate) {
@@ -298,11 +298,11 @@ TEST_F(CPUKernelMatMulAvx2, UsesFmaAtNContigShapesBelowFormerGate) {
             .output_n_stride = 1,
     };
 
-    ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2Fma(args).ok());
+    ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2(args).ok());
     EXPECT_EQ(output.front(), -0x1p-46F);
 
     args.k = k - 1;
-    ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2Fma(args).ok());
+    ASSERT_TRUE(cpu::detail::RunMatMulA32B32Avx2(args).ok());
     EXPECT_EQ(output.front(), -0x1p-46F);
 }
 
@@ -335,15 +335,15 @@ TEST_F(CPUKernelMatMulAvx2, UsesMaskedFmaForTallNarrowRhs) {
 }
 
 TEST_F(CPUKernelMatMulAvx2, StridedReductionFallsBackToDoubleAccumulation) {
-    ExpectStridedReductionFallsBackToDoubleAccumulation(&cpu::detail::RunMatMulA32B32Avx2Fma);
+    ExpectStridedReductionFallsBackToDoubleAccumulation(&cpu::detail::RunMatMulA32B32Avx2);
 }
 
 TEST_F(CPUKernelMatMulAvx2, ZeroInnerDimensionWritesPositiveZeroAcrossBatches) {
-    ExpectZeroInnerDimensionWritesPositiveZeroAcrossBatches(&cpu::detail::RunMatMulA32B32Avx2Fma);
+    ExpectZeroInnerDimensionWritesPositiveZeroAcrossBatches(&cpu::detail::RunMatMulA32B32Avx2);
 }
 
 TEST_F(CPUKernelMatMulAvx2, EmptyBatchDoesNotAccessStorage) {
-    ExpectEmptyBatchDoesNotAccessStorage(&cpu::detail::RunMatMulA32B32Avx2Fma);
+    ExpectEmptyBatchDoesNotAccessStorage(&cpu::detail::RunMatMulA32B32Avx2);
 }
 #endif
 

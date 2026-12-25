@@ -31,7 +31,7 @@ constexpr bool IsGemmContractExpressible(const MatMulArgs& args) noexcept {
 }
 
 template<size_t ElementBytes, typename RunGemm>
-Status RunMatMulBatches(const MatMulArgs& args, RunGemm run_gemm) noexcept {
+Status RunBatchMatMul(const MatMulArgs& args, RunGemm run_gemm) noexcept {
     if (args.batch_count == 0 || args.m == 0 || args.n == 0) {
         return Status::Ok();
     }
@@ -76,8 +76,8 @@ Status RunMatMulBatches(const MatMulArgs& args, RunGemm run_gemm) noexcept {
 }
 
 template<void (*RunGemm)(const GemmArgs&) noexcept>
-Status RunMatMulF32Batches(const MatMulArgs& args) noexcept {
-    return RunMatMulBatches<sizeof(float)>(args, [](const GemmArgs& matrix) noexcept {
+Status RunBatchMatMulF32(const MatMulArgs& args) noexcept {
+    return RunBatchMatMul<sizeof(float)>(args, [](const GemmArgs& matrix) noexcept {
         RunGemm(matrix);
     });
 }

@@ -23,7 +23,7 @@ Status RunCandidate(const KernelContext& context) noexcept {
 constexpr KernelFunc kRunReference = &RunCandidate<&cpu::detail::RunMatMulF32Reference>;
 constexpr KernelFunc kRunScalar = &RunCandidate<&cpu::detail::RunMatMulA32B32Scalar>;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-constexpr KernelFunc kRunAvx2 = &RunCandidate<&cpu::detail::RunMatMulA32B32Avx2Fma>;
+constexpr KernelFunc kRunAvx2 = &RunCandidate<&cpu::detail::RunMatMulA32B32Avx2>;
 #endif
 
 void BM_MatMulA32B32Prepared(benchmark::State& state, KernelFunc candidate, bool transpose_rhs) {

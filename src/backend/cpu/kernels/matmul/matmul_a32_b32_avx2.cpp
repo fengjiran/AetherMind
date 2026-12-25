@@ -36,8 +36,8 @@ MatMulGemmEntry SelectF32Avx2Entry(const MatMulArgs& args) noexcept {
 
 } // namespace
 
-Status RunMatMulA32B32Avx2Fma(const MatMulArgs& args) noexcept {
-    return RunMatMulBatches<sizeof(float)>(args, SelectF32Avx2Entry(args));
+Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept {
+    return RunBatchMatMul<sizeof(float)>(args, SelectF32Avx2Entry(args));
 }
 
 } // namespace aethermind::cpu::detail

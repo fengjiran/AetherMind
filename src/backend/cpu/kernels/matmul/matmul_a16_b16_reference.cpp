@@ -3,7 +3,7 @@
 namespace aethermind::cpu::detail {
 
 Status RunMatMulA16B16Reference(const MatMulArgs& args, DataType dtype) noexcept {
-    return RunMatMulBatches<sizeof(uint16_t)>(args, [dtype](const GemmArgs& matrix) noexcept {
+    return RunBatchMatMul<sizeof(uint16_t)>(args, [dtype](const GemmArgs& matrix) noexcept {
         return RunGemmA16B16Reference(GemmA16B16Args{
                 .gemm = matrix,
                 .operand_dtype = dtype,

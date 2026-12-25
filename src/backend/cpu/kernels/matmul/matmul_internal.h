@@ -63,7 +63,7 @@ Status RunMatMulA32B32Scalar(const MatMulArgs& args) noexcept;
 /// @brief Executes a binding-specialized batched FP32 MatMul with AVX2/FMA GEMM.
 /// Callers must check effective CPU support for both AVX2 and FMA. The GEMM
 /// driver handles layout selection and fallback for each batch matrix.
-Status RunMatMulA32B32Avx2Fma(const MatMulArgs& args) noexcept;
+Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept;
 #endif
 
 } // namespace aethermind::cpu::detail

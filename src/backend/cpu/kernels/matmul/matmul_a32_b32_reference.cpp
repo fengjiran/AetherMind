@@ -3,7 +3,7 @@
 namespace aethermind::cpu::detail {
 
 Status RunMatMulF32Reference(const MatMulArgs& args) noexcept {
-    return RunMatMulF32Batches<RunGemmA32B32Reference>(args);
+    return RunBatchMatMulF32<RunGemmA32B32Reference>(args);
 }
 
 } // namespace aethermind::cpu::detail

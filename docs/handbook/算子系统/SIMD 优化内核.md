@@ -260,7 +260,7 @@ classDiagram
 
 #### 寄存器使用与循环展开
 - 小 M 直连 3×4 主微核每 8 宽 K 步加载 3 个 A 向量、逐列复用 1 个 B 临时向量，12 个累加器占满 16 个 YMM；2×4 余数 kernel 使用 8 个累加器，1×4 余数 kernel 使用双累加链。
-- Blocked GEMM 使用 6×16 micro-kernel，12 个独立累加器链覆盖 96 个输出 lane，饱和两个 FMA 端口；统一通过模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll>` 实现：F32 6 行使用 `<6, 1>`（direct K1），B16/A16/packed-B 及 F32 4/3 尾使用默认 K4，F32 Rows=1 尾在 K4 上使用模 4 四链（8 个累加器），Rows=2 尾在 K4 上使用偶奇双链（8 个累加器），N 连续小 M 余块在 `M=3` 时使用 3×16 实例；4×16/2×16 变体按 6/4/2 行分解复用同一 B panel。
+- Blocked GEMM 使用 6×16 micro-kernel，12 个独立累加器链覆盖 96 个输出 lane，饱和两个 FMA 端口；统一通过模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll>` 实现：F32 6 行使用 `<6, 1>`（direct K1），B16/A16/packed-B 的 6 行使用 `<6, 2>`，F32 4/3 尾使用默认 K4，F32 Rows=1 尾在 K4 上使用模 4 四链（8 个累加器），Rows=2 尾在 K4 上使用偶奇双链（8 个累加器），N 连续小 M 余块在 `M=3` 时使用 3×16 实例；Rows=6 契约限制 KUnroll≤2（K4 会超出 16 YMM 预算并 spill）；4×16/2×16 变体按 6/4/2 行分解复用同一 B panel。
 - F32 blocked 直接读 A（`broadcast_ss`）；B16 长 Prefill 直接读 A，短 K 打包 A；packed-B 与 A16 按 48 行块打包 A。
 - 主循环按 KC=512、NR=16、M block 分块：F32 direct-A 优先让 B panel 跨全部 M 复用；packed-B 优先让 A panel 跨全部 N 复用。
 - 尾部通过 3/2/1 行块、4/2/1 列余数 kernel 或标量 K 尾处理未对齐边界。

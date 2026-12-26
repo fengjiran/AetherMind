@@ -188,8 +188,8 @@ bool TryGemmB16FullTiles(const GemmArgs& args, int64_t m_full, int64_t n_full) n
                     const float* a_row = a + row * a_stride;
                     float* const out_row = output + (mb + row) * output_m_stride + nb;
                     if (remaining >= kGemmAvx2MR6) {
-                        AccumulateF32TileNx16Avx2<6>(a_row, panel_b, out_row, a_stride,
-                                                     kGemmAvx2NR, output_m_stride, kc);
+                        AccumulateF32TileNx16Avx2<6, 2>(a_row, panel_b, out_row, a_stride,
+                                                        kGemmAvx2NR, output_m_stride, kc);
                         row += kGemmAvx2MR6;
                     } else if (remaining >= 4) {
                         AccumulateF32TileNx16Avx2<4>(a_row, panel_b, out_row, a_stride,

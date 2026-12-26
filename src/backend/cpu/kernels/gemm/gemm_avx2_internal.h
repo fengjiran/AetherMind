@@ -644,7 +644,8 @@ void AccumulateF32TileNx8Avx2(const float* buf_a,
 // KUnroll=4 and splits K across four interleaved chain pairs (8 accumulators)
 // to hide FMA latency; Rows=2 requires KUnroll=4 and pairs even/odd K into two
 // chain sets per vector (8 accumulators); both merge before the store.
-// Rows=6/4/3 accept KUnroll in {1, 2, 4}.
+// Rows=6 requires KUnroll in {1, 2}: KUnroll=4 exceeds the 16-YMM budget and
+// spills accumulators; Rows=4/3 accept KUnroll in {1, 2, 4}.
 // A is read directly from strided rows via scalar broadcast; B rows are read
 // via `_mm256_loadu_ps` with `rhs_k_stride` (`kGemmAvx2NR` for k-major blocks).
 // `accumulate=false` overwrites the output tile and is used by the first K
@@ -663,6 +664,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     static_assert(Rows == 1 || Rows == 2 || Rows == 3 || Rows == 4 || Rows == 6);
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     static_assert(Rows > 2 || KUnroll == 4);
+    static_assert(Rows != 6 || KUnroll <= 2);
     const float* const r0 = buf_a;
     const float* r1 = nullptr;
     const float* r2 = nullptr;

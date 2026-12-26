@@ -647,12 +647,14 @@ void AccumulateF32TileNx8Avx2(const float* buf_a,
 // Rows=6 requires KUnroll in {1, 2}: KUnroll=4 exceeds the 16-YMM budget and
 // spills accumulators; Rows=4/3 accept KUnroll in {1, 2, 4}.
 // A is read directly from strided rows via scalar broadcast; B rows are read
-// via `_mm256_loadu_ps` with `rhs_k_stride` (`kGemmAvx2NR` for k-major blocks).
+// via `_mm256_loadu_ps` stepping by `FixedRhsKStride` when nonzero, otherwise
+// by the runtime `rhs_k_stride` argument (`kGemmAvx2NR` for packed/buffered
+// k-major blocks; raw N-contiguous B keeps its runtime row stride).
 // `accumulate=false` overwrites the output tile and is used by the first K
 // panel; later panels add their partial sums at store time. Explicit named
 // accumulators keep the chains in YMM instead of materializing an indexed
 // array on the stack.
-template<int Rows, int KUnroll = 4>
+template<int Rows, int KUnroll = 4, int64_t FixedRhsKStride = 0>
 void AccumulateF32TileNx16Avx2(const float* buf_a,
                                const float* buf_b,
                                float* output,
@@ -665,6 +667,8 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     static_assert(KUnroll == 1 || KUnroll == 2 || KUnroll == 4);
     static_assert(Rows > 2 || KUnroll == 4);
     static_assert(Rows != 6 || KUnroll <= 2);
+    static_assert(FixedRhsKStride >= 0);
+
     const float* const r0 = buf_a;
     const float* r1 = nullptr;
     const float* r2 = nullptr;
@@ -702,6 +706,14 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
     __m256 s51 = _mm256_setzero_ps();
 
     const float* b_row = buf_b;
+    const int64_t b_row_stride = [&]() noexcept {
+        if constexpr (FixedRhsKStride != 0) {
+            return FixedRhsKStride;
+        } else {
+            return rhs_k_stride;
+        }
+    }();
+
     int64_t k = 0;
     if constexpr (Rows == 1) {
         __m256 c10 = _mm256_setzero_ps();
@@ -716,7 +728,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
             sum00 = _mm256_fmadd_ps(a0, b0, sum00);
             sum01 = _mm256_fmadd_ps(a0, b1, sum01);
-            b_row += rhs_k_stride;
+            b_row += b_row_stride;
         };
 
         for (; k + 4 <= kc; k += 4) {
@@ -752,12 +764,10 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
             sum00 = _mm256_fmadd_ps(a0, b0, sum00);
             sum01 = _mm256_fmadd_ps(a0, b1, sum01);
-            if constexpr (Rows == 2) {
-                const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
-                sum10 = _mm256_fmadd_ps(a1, b0, sum10);
-                sum11 = _mm256_fmadd_ps(a1, b1, sum11);
-            }
-            b_row += rhs_k_stride;
+            const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
+            sum10 = _mm256_fmadd_ps(a1, b0, sum10);
+            sum11 = _mm256_fmadd_ps(a1, b1, sum11);
+            b_row += b_row_stride;
         };
 
         for (; k + 4 <= kc; k += 4) {
@@ -777,10 +787,8 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
         }
         s00 = _mm256_add_ps(s00, o00);
         s01 = _mm256_add_ps(s01, o01);
-        if constexpr (Rows == 2) {
-            s10 = _mm256_add_ps(s10, o10);
-            s11 = _mm256_add_ps(s11, o11);
-        }
+        s10 = _mm256_add_ps(s10, o10);
+        s11 = _mm256_add_ps(s11, o11);
     } else {
         auto process_k = [&](int64_t inner_k) noexcept {
             const __m256 b0 = _mm256_loadu_ps(b_row);
@@ -788,17 +796,13 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
             const __m256 a0 = _mm256_broadcast_ss(r0 + inner_k);
             s00 = _mm256_fmadd_ps(a0, b0, s00);
             s01 = _mm256_fmadd_ps(a0, b1, s01);
-            if constexpr (Rows >= 2) {
-                const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
-                s10 = _mm256_fmadd_ps(a1, b0, s10);
-                s11 = _mm256_fmadd_ps(a1, b1, s11);
-            }
+            const __m256 a1 = _mm256_broadcast_ss(r1 + inner_k);
+            s10 = _mm256_fmadd_ps(a1, b0, s10);
+            s11 = _mm256_fmadd_ps(a1, b1, s11);
 
-            if constexpr (Rows >= 3) {
-                const __m256 a2 = _mm256_broadcast_ss(r2 + inner_k);
-                s20 = _mm256_fmadd_ps(a2, b0, s20);
-                s21 = _mm256_fmadd_ps(a2, b1, s21);
-            }
+            const __m256 a2 = _mm256_broadcast_ss(r2 + inner_k);
+            s20 = _mm256_fmadd_ps(a2, b0, s20);
+            s21 = _mm256_fmadd_ps(a2, b1, s21);
 
             if constexpr (Rows >= 4) {
                 const __m256 a3 = _mm256_broadcast_ss(r3 + inner_k);
@@ -814,7 +818,7 @@ void AccumulateF32TileNx16Avx2(const float* buf_a,
                 s50 = _mm256_fmadd_ps(a5, b0, s50);
                 s51 = _mm256_fmadd_ps(a5, b1, s51);
             }
-            b_row += rhs_k_stride;
+            b_row += b_row_stride;
         };
 
         for (; k + KUnroll <= kc; k += KUnroll) {

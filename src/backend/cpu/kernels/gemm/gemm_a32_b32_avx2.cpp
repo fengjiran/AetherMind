@@ -48,7 +48,7 @@ static_assert(kF32Avx2TinyMNBlock % 8 == 0);
 // RunF32MacroPanelDriverAvx2 owns the remaining Nc -> Kc -> Mc -> Nr loops.
 // PackBPanelAvx2 serves only the N-contiguous packed instance.
 
-template<int KUnroll6, int KUnroll4And3>
+template<int KUnroll6, int KUnroll4And3, int64_t FixedRhsKStride = 0>
 AM_ALWAYS_INLINE void RunF32Nx16RowsAvx2(const float* lhs,
                                          const float* rhs,
                                          float* output,
@@ -63,7 +63,7 @@ AM_ALWAYS_INLINE void RunF32Nx16RowsAvx2(const float* lhs,
         float* const c_row = output + row * output_m_stride;
         const int64_t remaining = mc - row;
         auto run_tile = [&]<int Rows, int KUnroll = 4>() noexcept {
-            AccumulateF32TileNx16Avx2<Rows, KUnroll>(
+            AccumulateF32TileNx16Avx2<Rows, KUnroll, FixedRhsKStride>(
                     a_row, rhs, c_row, lhs_m_stride, rhs_k_stride,
                     output_m_stride, kc, accumulate);
             row += Rows;
@@ -181,6 +181,7 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
     AM_DCHECK(n_full >= 0 && n_full <= args.n && n_full % kGemmAvx2NR == 0);
     static_assert(Config.nc % kGemmAvx2NR == 0 && Config.mc % kGemmAvx2MR6 == 0);
     constexpr bool b_buffered = Config.b_strategy != MacroPanelBStrategy::kRawNContig;
+    constexpr int64_t kFixedRhsKStride = b_buffered ? kGemmAvx2NR : 0;
 
     const auto* const lhs = reinterpret_cast<const float*>(args.a);
     auto* const output = reinterpret_cast<float*>(args.c);
@@ -206,7 +207,7 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
                     const float* const b_block =
                             b_buffered ? b_panel + MicroPanelOffset(cb / kGemmAvx2NR, kc)
                                        : b_panel + cb;
-                    RunF32Nx16RowsAvx2<Config.unroll6, Config.unroll4_and3>(
+                    RunF32Nx16RowsAvx2<Config.unroll6, Config.unroll4_and3, kFixedRhsKStride>(
                             a_block,
                             b_block,
                             c_block + cb,
@@ -295,15 +296,15 @@ AM_NOINLINE void RunKContigPackBMicroPanelDriverAvx2(const GemmArgs& args, int64
             const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
             BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc, buf_b);
-            RunF32Nx16RowsAvx2<1, 4>(lhs + kb,
-                                     buf_b,
-                                     output + nb,
-                                     lhs_m_stride,
-                                     kGemmAvx2NR,
-                                     output_m_stride,
-                                     args.m,
-                                     kc,
-                                     accumulate);
+            RunF32Nx16RowsAvx2<1, 4, kGemmAvx2NR>(lhs + kb,
+                                                  buf_b,
+                                                  output + nb,
+                                                  lhs_m_stride,
+                                                  kGemmAvx2NR,
+                                                  output_m_stride,
+                                                  args.m,
+                                                  kc,
+                                                  accumulate);
         }
     }
 }

@@ -120,19 +120,19 @@ bool TryRunBlocked(const GemmA16B16Args& params) noexcept {
                         const float* const a_row = panel_a + row * kGemmAvx2PanelKC;
                         float* const sum_row = sums + row * padded_cols + col;
                         if (remaining >= kGemmAvx2MR6) {
-                            AccumulateF32TileNx16Avx2<6, 2>(a_row, panel_b, sum_row,
-                                                            kGemmAvx2PanelKC,
-                                                            kGemmAvx2NR, padded_cols, kc);
+                            AccumulateF32TileNx16Avx2<6, 2, kGemmAvx2NR>(a_row, panel_b, sum_row,
+                                                                         kGemmAvx2PanelKC,
+                                                                         kGemmAvx2NR, padded_cols, kc);
                             row += kGemmAvx2MR6;
                         } else if (remaining >= 4) {
-                            AccumulateF32TileNx16Avx2<4>(a_row, panel_b, sum_row,
-                                                         kGemmAvx2PanelKC,
-                                                         kGemmAvx2NR, padded_cols, kc);
+                            AccumulateF32TileNx16Avx2<4, 4, kGemmAvx2NR>(a_row, panel_b, sum_row,
+                                                                         kGemmAvx2PanelKC,
+                                                                         kGemmAvx2NR, padded_cols, kc);
                             row += 4;
                         } else {
-                            AccumulateF32TileNx16Avx2<2>(a_row, panel_b, sum_row,
-                                                         kGemmAvx2PanelKC,
-                                                         kGemmAvx2NR, padded_cols, kc);
+                            AccumulateF32TileNx16Avx2<2, 4, kGemmAvx2NR>(a_row, panel_b, sum_row,
+                                                                         kGemmAvx2PanelKC,
+                                                                         kGemmAvx2NR, padded_cols, kc);
                             row += 2;
                         }
                     }

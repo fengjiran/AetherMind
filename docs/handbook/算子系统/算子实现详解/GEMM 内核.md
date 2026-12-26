@@ -102,7 +102,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `linear_a32_optimized.cpp` | B16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 
-6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4>` 实现（Rows 为 1/2/3/4/6，KUnroll 为 1/2/4；Rows=6 仅允许 KUnroll=1/2，KUnroll=4 会超出 16 YMM 预算并产生累加器 spill），通过 `rhs_k_stride` 同时支持 packed panel（默认 NR=16）与 N 连续原始 RHS 行距。核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；F32 N 连续的 6 行使用 `<6, 2>`、4 行使用 `<4, 2>`、2/1 行使用 K4；4/3/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6 行块使用 `<6, 2>`，这些路径的 4/2 行块使用默认 K 展开 4 的实例，N 连续小 M 的 3 行余块使用 `<3>` 实例。K1/K2/K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。N 连续小 M 策略在 `gemm_avx2_internal.h` 中使用 32 列 × 1/2/3 行的显式累加器模板 `AccumulateF32TileNx32Avx2`，不改变共享 Nx16 消费者。
+6×16 微内核统一由 `gemm_avx2_internal.h` 的模板 `AccumulateF32TileNx16Avx2<Rows, KUnroll = 4, FixedRhsKStride = 0>` 实现（Rows 为 1/2/3/4/6，KUnroll 为 1/2/4；Rows=6 仅允许 KUnroll=1/2，KUnroll=4 会超出 16 YMM 预算并产生累加器 spill），通过 `rhs_k_stride` 同时支持 packed panel（默认 NR=16）与 N 连续原始 RHS 行距；`FixedRhsKStride > 0` 时打包/缓冲路径使用编译期 B 行步长（`kGemmAvx2NR = 16`，生成固定位移寻址并释放步长寄存器），`0` 表示使用运行时 `rhs_k_stride`（N 连续原始 B 与 N 尾余块）。核心按 `Rows` 分支使用显式命名累加器以避免数组物化到栈。F32 direct-A 的 6 行主循环实例化 `<6, 1>`，K 逐 1 推进，12 个显式命名标量累加器使热循环保持 0 YMM 栈访问；F32 N 连续的 6 行使用 `<6, 2>`、4 行使用 `<4, 2>`、2/1 行使用 K4；4/3/2/1 行尾以及 packed-B、A32×B16、A16×B16 的 6 行块使用 `<6, 2>`，这些路径的 4/2 行块使用默认 K 展开 4 的实例，N 连续小 M 的 3 行余块使用 `<3>` 实例。K1/K2/K4 是同一模板的不同编译期展开实例，性能结论仍不能互相替代。N 连续小 M 策略在 `gemm_avx2_internal.h` 中使用 32 列 × 1/2/3 行的显式累加器模板 `AccumulateF32TileNx32Avx2`，不改变共享 Nx16 消费者。
 
 ```mermaid
 graph TB

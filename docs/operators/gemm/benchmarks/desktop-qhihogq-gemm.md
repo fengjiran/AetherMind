@@ -309,3 +309,26 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
 - 结论：**Needs More Data（全局统一启用未通过；按路径分离裁决）**。(1) N 连续 `kBlockedPanel` 缓存驻留小 M（K=N=512）目标形状的 11.87%～23.43% 收益稳定超出 A/A 与对照，Accepted；(2) K 连续 `kPackBMicroPanel` M=11/13/17 的 1.38%～7.16% 回退在 M=13 上超过控制与 A/A 噪声，Rejected for that path；(3) 当前工作树在测量前后保持用户先前指示的全局实现，本记录未改源码；若按证据收窄，可仅在 N 连续主体保留 7→4+3、5→3+2（或为 `RunF32Nx16RowsAvx2` 增加按 RHS 布局/策略选择的拆分参数），并同步处理 N 尾 `N=79,M=7` 的 +5.06% 回退。待补项：裸机交错 A/B 复核、cache counter/反汇编机制确认、以及按路径收窄后的融合回归。
 
 - 后续状态（用户决定撤回）：审阅完整 A/B 结果后，用户决定撤回该拆分逻辑。已恢复基线 `src/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp` 的 6/4/3/2/1 贪心拆分（含 `RunNContigRemainder8ColAvx2` 的 8 列尾块循环），并撤销相关 handbook/优化文档中的 7→4+3、5→3+2 现行描述；上文 benchmark 记录与 raw 产物保留为历史证据，不代表当前代码启用了该拆分。
+
+## 移除 FP32 AVX2 GEMM 入口的 GCC sibling-call 调用边界宏
+
+- 决策与范围：删除 `gemm_a32_b32_avx2.cpp` 中仅针对 GCC 的 `AM_GEMM_AVX2_KEEP_CALL_BOUNDARY` 宏及其在两个入口上的 `[[gnu::optimize("no-optimize-sibling-calls")]]` 属性，验证当前入口结构下 K/N 连续 prepared plain Linear 生产路径无性能回退。覆盖历史回归形状（`M=16,K=N=4096`、`M=32,K=N=512`）、删宏后由普通 `call` 变为尾 `jmp` 的低 M/N 余数路径，以及未改调用形式的 N 连续控制形状。FP32、单线程、hot 缓存重复调用；接受条件为各形状配对中位变化处于同组 A/A 噪声内且无稳定回退。历史 `54h5mmi-gemm.md` 记录的是引入该边界时的实验，本次按当前入口结构重新验证。
+- 身份：基线 commit `05634620`（干净工作树，保留宏）构建的 `libAetherMind.so` SHA-256 `985fe0c4a3fa2e6a1c62233dac20ad2a0d48ba1f94d8bfbf1fc3a2081ba843d8`；候选仅删除上述宏、两处属性与 `#undef`（补丁 `macro_removal.patch`），库 SHA-256 `cf77e926030f90c68c21bcfeee70d71471def32e42b50d74747965ce1c508e8d`。两侧所有形状 descriptor 均为 `cpu::linear_f32_w32_avx2_fma`；GCC 14.2 Release、`-O3 -DNDEBUG -std=gnu++20 -fPIC -mavx2 -mfma -fno-lto`。入口反汇编对比见 `entry_call_summary.txt`：删除后 `RunF32MacroPanelDriverAvx2`、`RunKContigPackBMicroPanelDriverAvx2`、`RunNContigTinyMDriverAvx2` 仍为普通 `call`；仅 `M<=2` 的 `RunKContigRawRowsAvx2`、K 连续 N 尾以及 N 连续 remainder-only 分支变为尾 `jmp`。
+- 命令与边界：`cmake --build build-release --target AetherMind aethermind_unit_tests -j` 分别构建两侧并快照 `baseline/libAetherMind.so`、`candidate/libAetherMind.so`，通过 `LD_LIBRARY_PATH` 切换。`bench_macro_removal.cpp` 经 `CpuBackend::PrepareKernel(OpType::kLinear, kPlain)` 绑定并调用生产入口；`taskset -c 2`；每进程先做一次正确性调用（全输出有限性 + FP64 抽样 `max_rel_l1_err <= 1e-5`）和 2 次预热，再用 `CLOCK_PROCESS_CPUTIME_ID` 采 5 个批次（目标 12/8/10/5 ms，随形状）取单次调用中位数。每个形状 8 对独立进程 AB/BA 交替 + 2 对基线 A/A + 2 对候选 A/A，共 9 形状、108 对、216 个进程；全部 A/B 与 A/A 两侧输出 FNV-1a 哈希相同，最大 `max_rel_l1_err = 7.56e-07`。聚焦单测 800 项通过（`*Gemm*:*Linear*:*MatMul*-*Inference*:*CliMatrix*`）。
+- 结果（耗时为 µs；配对变化负值表示候选更快；A/A 为同实现自比绝对变化）：
+
+| 形状名 | 布局/形状 | 删宏后入口代码生成 | 基线 µs | 候选 µs | A/B 配对中位 [范围] | A/A 绝对（中位 / 最大） | 两侧哈希相同 |
+|---|---|---|---:|---:|---|---|---|
+| k_m16_k4096_n4096_hist | k 16×4096×4096 | micro driver 仍为 `call` | 6762.19 | 6686.58 | -0.63% [-9.86%, +3.94%] | 2.08% / 3.45% | 是 |
+| k_m32_k512_n512_hist | k 32×512×512 | micro driver 仍为 `call` | 153.83 | 155.55 | +1.67% [-4.09%, +4.06%] | 0.70% / 1.99% | 是 |
+| k_m2_k4096_n4096_raw | k 2×4096×4096 | RawRowsFullN 变尾 `jmp` | 2488.20 | 2479.91 | +0.02% [-7.07%, +6.60%] | 3.56% / 4.76% | 是 |
+| k_m1_k4096_n4096_raw | k 1×4096×4096 | RawRowsFullN 变尾 `jmp` | 2353.58 | 2263.51 | -0.94% [-11.20%, +4.64%] | 2.02% / 2.79% | 是 |
+| k_m32_k512_n517_ntail | k 32×512×517 | micro driver 仍为 `call`；N 尾变尾 `jmp` | 162.32 | 162.55 | +0.45% [-7.26%, +4.48%] | 1.17% / 2.75% | 是 |
+| k_m512_k1024_n517_macro_ntail | k 512×1024×517 | macro driver 仍为 `call`；N 尾变尾 `jmp` | 4189.35 | 4275.59 | +1.10% [-3.34%, +30.10%] | 0.62% / 4.19% | 是 |
+| n_m96_k1024_n12_remainder | n 96×1024×12 | remainder-only 变尾 `jmp` | 28.92 | 29.06 | +0.17% [-1.96%, +2.70%] | 2.00% / 4.17% | 是 |
+| n_m96_k1024_n128_wp1024 | n 96×1024×128 | raw N-contig macro driver 仍为 `call` | 205.22 | 204.56 | -0.30% [-15.54%, +4.88%] | 2.23% / 6.32% | 是 |
+| n_m96_k1024_n128_wp128 | n 96×1024×128 | raw N-contig macro driver 仍为 `call` | 195.52 | 195.74 | +0.33% [-3.95%, +17.54%] | 1.03% / 5.09% | 是 |
+
+  - 结果解读：9 个形状配对中位为 `-0.94%～+1.67%`，全部落在各自 A/A 波动内；历史回归形状 `m16`/`m32` 分别 `-0.63%`/`+1.67%`，未复现历史上的约 8% 回退。全量采集中 `k_m512` 与两个 N 连续控制形状存在非平稳离群对（最大 `+30.10%`/`-15.54%`/`+17.54%`），因此对 `k_m512` 及两个历史形状各补 8 对、目标 20 ms 的独立进程定向复测（`focused_retest.txt`）：`k_m512` 中位 `-1.22%`（`[-4.10%, +6.18%]`），`k_m32` `-1.67%`（`[-6.70%, -0.48%]`），`k_m16` `-0.81%`（`[-6.97%, +3.87%]`），均无回退。删宏后只有低 M raw-row、N 尾及 N 余数路径变为尾调用，其配对中位均在 A/A 范围内；核心 macro/micro driver 调用保持普通 `call`。
+- raw：`benchmark-results/operators/gemm/20261227T025005Z_05634620_desktop-qhihogq_remove-sibling-call-macro/`（`baseline/`、`candidate/`、`baseline.sha256`、`candidate.sha256`、`baseline/gemm_a32_b32_avx2.cpp`、`candidate/gemm_a32_b32_avx2.cpp`、`macro_removal.patch`、`baseline/entry_disasm.txt`、`candidate/entry_disasm.txt`、`entry_call_summary.txt`、`bench_macro_removal.cpp`、`bench_macro_removal`、`run_ab.py`、`summarize.py`、`results.json`、`processes.jsonl`、`run_ab.log`、`focused_retest.txt`、`summary_table.txt`）。
+- 结论：**Accepted（移除宏）**。当前入口结构下删除宏不改变主 K/N 连续 blocked/micro/macro driver 的普通调用边界，仅少数尾路径变为尾调用，生产 A/B 与 A/A、定向复测均无回退；聚焦单测 800 项通过。适用范围为本机 GCC 14.2 Release prepared plain Linear；旧机器记录保留其当时结论。

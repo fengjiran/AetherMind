@@ -620,28 +620,17 @@ void RunNContigPlanAvx2(const GemmArgs& args, const F32NContigPlan& plan) noexce
 } // namespace
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-#if defined(__GNUC__) && !defined(__clang__)
-// GCC's sibling call to the blocked driver regressed prepared Linear prefill.
-#define AM_GEMM_AVX2_KEEP_CALL_BOUNDARY [[gnu::optimize("no-optimize-sibling-calls")]]
-#else
-#define AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
-#endif
-
-AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 void RunGemmA32B32RhsKContigAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
     AM_DCHECK(args.a_k_stride == 1 && args.b_k_stride == 1 && args.c_n_stride == 1);
     RunKContigPlanAvx2(args, PlanF32KContigAvx2(args));
 }
 
-AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 void RunGemmA32B32RhsNContigAvx2(const GemmArgs& args) noexcept {
     AM_DCHECK(args.m > 0 && args.n > 0 && args.k > 0);
     AM_DCHECK(args.a_k_stride == 1 && args.b_n_stride == 1 && args.c_n_stride == 1);
     RunNContigPlanAvx2(args, PlanF32NContigAvx2(args));
 }
-
-#undef AM_GEMM_AVX2_KEEP_CALL_BOUNDARY
 #endif
 
 } // namespace aethermind::cpu::detail

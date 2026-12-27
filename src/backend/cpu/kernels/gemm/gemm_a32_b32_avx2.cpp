@@ -8,7 +8,7 @@
 ///      plan helpers select shape strategies and own tail coverage.
 ///   L3 drivers: panel/rectangle loops over pre-described extents; never call
 ///      scalar or reference fallbacks.
-///   Shared L3 helpers: RunF32Nx16RowsAvx2 (greedy 6/4/3/2/1 row decomposition
+///   Shared L3 helpers: AccumulateF32PanelNx16Avx2 (greedy 6/4/3/2/1 row decomposition
 ///      over the Nx16 tiles) and RunF32MacroPanelDriverAvx2 (five-layer
 ///      Nc -> Kc -> Mc -> Nr -> Mr loops) serve both RHS-contiguity branches.
 ///   L2 primitives: single-tile intrinsics; no Status, allocation or fallback.
@@ -31,33 +31,27 @@
 namespace aethermind::cpu::detail {
 namespace {
 
-constexpr int64_t kAvx2RowMR = 3;
-constexpr int64_t kKContigPackBMacroPanelNC = 64;
-constexpr int64_t kKContigPackBMacroPanelMC = 96;
-constexpr int64_t kNContigTinyMKC = 64;
-
 static_assert(kF32Avx2NBlock == kGemmAvx2NR);
 static_assert(kF32Avx2TinyMNBlock % 8 == 0);
 
 // NOLINTBEGIN(portability-simd-intrinsics)
 
 // ---- Shared L3 helpers ----------------------------------------------------
-// Used by both RHS-contiguity branches. RunF32Nx16RowsAvx2 is the Mr layer of
+// Used by both RHS-contiguity branches. AccumulateF32PanelNx16Avx2 is the Mr layer of
 // the blocking model: it splits a row block into 6/4/3/2/1 Nx16 tiles, so its
 // loop lives with the tile dispatch instead of in every driver.
 // RunF32MacroPanelDriverAvx2 owns the remaining Nc -> Kc -> Mc -> Nr loops.
-// PackBPanelAvx2 serves only the N-contiguous packed instance.
 
 template<int KUnroll6, int KUnroll4And3, int64_t FixedRhsKStride = 0>
-AM_ALWAYS_INLINE void RunF32Nx16RowsAvx2(const float* lhs,
-                                         const float* rhs,
-                                         float* output,
-                                         int64_t lhs_m_stride,
-                                         int64_t rhs_k_stride,
-                                         int64_t output_m_stride,
-                                         int64_t mc,
-                                         int64_t kc,
-                                         bool accumulate) noexcept {
+AM_ALWAYS_INLINE void AccumulateF32PanelNx16Avx2(const float* lhs,
+                                                 const float* rhs,
+                                                 float* output,
+                                                 int64_t lhs_m_stride,
+                                                 int64_t rhs_k_stride,
+                                                 int64_t output_m_stride,
+                                                 int64_t mc,
+                                                 int64_t kc,
+                                                 bool accumulate) noexcept {
     for (int64_t row = 0; row < mc;) {
         const float* const a_row = lhs + row * lhs_m_stride;
         float* const c_row = output + row * output_m_stride;
@@ -89,21 +83,12 @@ constexpr int64_t MicroPanelOffset(int64_t panel, int64_t kc) noexcept {
     return panel * kc * kGemmAvx2NR;
 }
 
-// Store each 16-column block as consecutive 16-float rows in K order.
+// N-contiguous packed macro-panel helper; defined in the N-contiguous branch.
 void PackBPanelAvx2(const float* rhs,
                     int64_t rhs_k_stride,
                     int64_t kc,
                     int64_t nc,
-                    float* packed_b) noexcept {
-    for (int64_t k = 0; k < kc; ++k) {
-        const float* const row = rhs + k * rhs_k_stride;
-        for (int64_t cb = 0; cb < nc; cb += kGemmAvx2NR) {
-            std::memcpy(packed_b + MicroPanelOffset(cb / kGemmAvx2NR, kc) + k * kGemmAvx2NR,
-                        row + cb,
-                        kGemmAvx2NR * sizeof(float));
-        }
-    }
-}
+                    float* packed_b) noexcept;
 
 enum class MacroPanelBStrategy {
     kTransKContig,
@@ -151,28 +136,6 @@ struct MacroPanelConfig {
     int unroll4_and3;
 };
 
-constexpr MacroPanelConfig kTransKContigMacroConfig{
-        .b_strategy = MacroPanelBStrategy::kTransKContig,
-        .nc = kKContigPackBMacroPanelNC,
-        .kc = kGemmAvx2PanelKC,
-        .mc = kKContigPackBMacroPanelMC,
-        .unroll6 = 1,
-        .unroll4_and3 = 4};
-constexpr MacroPanelConfig kPackNContigMacroConfig{
-        .b_strategy = MacroPanelBStrategy::kPackNContig,
-        .nc = kGemmAvx2NContigNC,
-        .kc = kGemmAvx2NContigKC,
-        .mc = kGemmAvx2NContigMC,
-        .unroll6 = 2,
-        .unroll4_and3 = 2};
-constexpr MacroPanelConfig kRawNContigMacroConfig{
-        .b_strategy = MacroPanelBStrategy::kRawNContig,
-        .nc = kGemmAvx2NContigNC,
-        .kc = kGemmAvx2NContigKC,
-        .mc = kGemmAvx2NContigMC,
-        .unroll6 = 2,
-        .unroll4_and3 = 2};
-
 // Finish a C column block across K before advancing N. The buffered sources
 // build each B macro panel once before Mc so every row block reuses its
 // 16-column micro-panels; the raw source reads the N-contiguous B rows in place.
@@ -190,7 +153,7 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
     const auto rhs_k_stride = b_buffered ? kGemmAvx2NR : args.b_k_stride;
     alignas(64) float packed_b[b_buffered ? Config.nc * Config.kc : 1];
 
-    // Blocking layers: Nc(nb) -> Kc(kb) -> Mc(mb) -> Nr(cb) -> Mr(RunF32Nx16RowsAvx2).
+    // Blocking layers: Nc(nb) -> Kc(kb) -> Mc(mb) -> Nr(cb) -> Mr(AccumulateF32PanelNx16Avx2).
     for (int64_t nb = 0; nb < n_full; nb += Config.nc) {
         const int64_t nc = std::min(Config.nc, n_full - nb);
         for (int64_t kb = 0; kb < args.k; kb += Config.kc) {
@@ -207,7 +170,7 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
                     const float* const b_block =
                             b_buffered ? b_panel + MicroPanelOffset(cb / kGemmAvx2NR, kc)
                                        : b_panel + cb;
-                    RunF32Nx16RowsAvx2<Config.unroll6, Config.unroll4_and3, kFixedRhsKStride>(
+                    AccumulateF32PanelNx16Avx2<Config.unroll6, Config.unroll4_and3, kFixedRhsKStride>(
                             a_block,
                             b_block,
                             c_block + cb,
@@ -224,6 +187,18 @@ AM_NOINLINE void RunF32MacroPanelDriverAvx2(const GemmArgs& args, int64_t n_full
 }
 
 // ---- K-contiguous branch --------------------------------------------------
+
+constexpr int64_t kAvx2RowMR = 3;
+constexpr int64_t kKContigPackBMacroPanelNC = 64;
+constexpr int64_t kKContigPackBMacroPanelMC = 96;
+
+constexpr MacroPanelConfig kTransKContigMacroConfig{
+        .b_strategy = MacroPanelBStrategy::kTransKContig,
+        .nc = kKContigPackBMacroPanelNC,
+        .kc = kGemmAvx2PanelKC,
+        .mc = kKContigPackBMacroPanelMC,
+        .unroll6 = 1,
+        .unroll4_and3 = 4};
 
 // ---- L3 drivers -----------------------------------------------------------
 // Blocking over output extents. No scalar/reference fallback and no capability
@@ -296,15 +271,15 @@ AM_NOINLINE void RunKContigPackBMicroPanelDriverAvx2(const GemmArgs& args, int64
             const bool accumulate = kb != 0;
             const auto* const b_src = args.b + (nb * rhs_n_stride + kb) * sizeof(float);
             BuildGemmBKMajorAvx2<F32GemmBOperandOps, false>(b_src, rhs_row_bytes, kc, buf_b);
-            RunF32Nx16RowsAvx2<1, 4, kGemmAvx2NR>(lhs + kb,
-                                                  buf_b,
-                                                  output + nb,
-                                                  lhs_m_stride,
-                                                  kGemmAvx2NR,
-                                                  output_m_stride,
-                                                  args.m,
-                                                  kc,
-                                                  accumulate);
+            AccumulateF32PanelNx16Avx2<1, 4, kGemmAvx2NR>(lhs + kb,
+                                                          buf_b,
+                                                          output + nb,
+                                                          lhs_m_stride,
+                                                          kGemmAvx2NR,
+                                                          output_m_stride,
+                                                          args.m,
+                                                          kc,
+                                                          accumulate);
         }
     }
 }
@@ -336,6 +311,39 @@ void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexce
 }
 
 // ---- N-contiguous branch --------------------------------------------------
+
+constexpr int64_t kNContigTinyMKC = 64;
+
+constexpr MacroPanelConfig kPackNContigMacroConfig{
+        .b_strategy = MacroPanelBStrategy::kPackNContig,
+        .nc = kGemmAvx2NContigNC,
+        .kc = kGemmAvx2NContigKC,
+        .mc = kGemmAvx2NContigMC,
+        .unroll6 = 2,
+        .unroll4_and3 = 2};
+constexpr MacroPanelConfig kRawNContigMacroConfig{
+        .b_strategy = MacroPanelBStrategy::kRawNContig,
+        .nc = kGemmAvx2NContigNC,
+        .kc = kGemmAvx2NContigKC,
+        .mc = kGemmAvx2NContigMC,
+        .unroll6 = 2,
+        .unroll4_and3 = 2};
+
+// Store each 16-column block as consecutive 16-float rows in K order.
+void PackBPanelAvx2(const float* rhs,
+                    int64_t rhs_k_stride,
+                    int64_t kc,
+                    int64_t nc,
+                    float* packed_b) noexcept {
+    for (int64_t k = 0; k < kc; ++k) {
+        const float* const row = rhs + k * rhs_k_stride;
+        for (int64_t cb = 0; cb < nc; cb += kGemmAvx2NR) {
+            std::memcpy(packed_b + MicroPanelOffset(cb / kGemmAvx2NR, kc) + k * kGemmAvx2NR,
+                        row + cb,
+                        kGemmAvx2NR * sizeof(float));
+        }
+    }
+}
 
 // ---- L2 primitives --------------------------------------------------------
 // Single-tile intrinsics; callers pass validated typed pointers and strides.

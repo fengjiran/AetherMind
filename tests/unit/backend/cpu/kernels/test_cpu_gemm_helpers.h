@@ -33,6 +33,7 @@ inline bool CanExecuteAvx2Fma() {
            capabilities->effective_features.Contains(CpuFeature::kFma);
 }
 
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 inline void RunGemmViaSelector(const cpu::detail::GemmArgs& args) noexcept {
     switch (cpu::detail::SelectF32RhsContiguityAvx2(args)) {
         case cpu::detail::F32RhsContiguity::kKContig:
@@ -46,6 +47,7 @@ inline void RunGemmViaSelector(const cpu::detail::GemmArgs& args) noexcept {
     }
     cpu::detail::RunGemmA32B32Scalar(args);
 }
+#endif
 
 inline void ExpectGemmNearReference(const cpu::detail::GemmArgs& candidate_args,
                                     const cpu::detail::GemmArgs& reference_args,

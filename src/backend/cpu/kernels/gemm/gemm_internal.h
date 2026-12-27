@@ -162,6 +162,10 @@ void RunGemmA32B32Reference(const GemmArgs& args) noexcept;
 /// It uses no intrinsics or heap allocation.
 void RunGemmA32B32Scalar(const GemmArgs& args) noexcept;
 
+/// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.
+Status RunGemmA32B32PackedBReference(const PackedGemmF32Args& args) noexcept;
+
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 /// @brief Runs the K-contiguous RHS AVX2/FMA FP32 GEMM over the complete output.
 ///
 /// Requires positive M, N and K and unit lhs K, rhs K and output N strides;
@@ -178,10 +182,6 @@ void RunGemmA32B32RhsKContigAvx2(const GemmArgs& args) noexcept;
 /// covers the remaining N columns itself.
 void RunGemmA32B32RhsNContigAvx2(const GemmArgs& args) noexcept;
 
-/// @brief Runs the double-accumulation oracle over the KC=512, NR=16 packed-B layout.
-Status RunGemmA32B32PackedBReference(const PackedGemmF32Args& args) noexcept;
-
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 /// @brief Attempts F32 x BF16 computation without allocating or narrowing A.
 /// @return False requests full reference recomputation, including any output
 ///         already written; callers must guarantee disjoint input/weight/output.

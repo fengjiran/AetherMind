@@ -332,3 +332,145 @@ Accepted（直连小 M 微核替换）。M=1/M=2 与 M=16 对照落在 A/A 噪�
   - 结果解读：9 个形状配对中位为 `-0.94%～+1.67%`，全部落在各自 A/A 波动内；历史回归形状 `m16`/`m32` 分别 `-0.63%`/`+1.67%`，未复现历史上的约 8% 回退。全量采集中 `k_m512` 与两个 N 连续控制形状存在非平稳离群对（最大 `+30.10%`/`-15.54%`/`+17.54%`），因此对 `k_m512` 及两个历史形状各补 8 对、目标 20 ms 的独立进程定向复测（`focused_retest.txt`）：`k_m512` 中位 `-1.22%`（`[-4.10%, +6.18%]`），`k_m32` `-1.67%`（`[-6.70%, -0.48%]`），`k_m16` `-0.81%`（`[-6.97%, +3.87%]`），均无回退。删宏后只有低 M raw-row、N 尾及 N 余数路径变为尾调用，其配对中位均在 A/A 范围内；核心 macro/micro driver 调用保持普通 `call`。
 - raw：`benchmark-results/operators/gemm/20261227T025005Z_05634620_desktop-qhihogq_remove-sibling-call-macro/`（`baseline/`、`candidate/`、`baseline.sha256`、`candidate.sha256`、`baseline/gemm_a32_b32_avx2.cpp`、`candidate/gemm_a32_b32_avx2.cpp`、`macro_removal.patch`、`baseline/entry_disasm.txt`、`candidate/entry_disasm.txt`、`entry_call_summary.txt`、`bench_macro_removal.cpp`、`bench_macro_removal`、`run_ab.py`、`summarize.py`、`results.json`、`processes.jsonl`、`run_ab.log`、`focused_retest.txt`、`summary_table.txt`）。
 - 结论：**Accepted（移除宏）**。当前入口结构下删除宏不改变主 K/N 连续 blocked/micro/macro driver 的普通调用边界，仅少数尾路径变为尾调用，生产 A/B 与 A/A、定向复测均无回退；聚焦单测 800 项通过。适用范围为本机 GCC 14.2 Release prepared plain Linear；旧机器记录保留其当时结论。
+
+## K 连续 raw-row N 尾块开销（M=1024, K=4096, N=4096+15）
+
+- 决策与范围：量化 K 连续 plain Linear 在 `M=1024, K=4096, N=4111` 时最后 15 列走 `RunKContigRawRowsAvx2` 的生产开销。机器 DESKTOP-QHIHOGQ，FP32，单线程，prepared plain Linear（descriptor 为 `cpu::linear_f32_w32_avx2_fma`）。对比指标为实测尾块耗时、相对完整调用比例、以及相对主 macro 路径按列线性缩放（`15/4096 = 0.366%`）的额外开销。
+- 身份：commit `3d605036`，库 SHA-256 `cf77e926030f90c68c21bcfeee70d71471def32e42b50d74747965ce1c508e8d`。另以同一源码仅加 `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` 核心/尾块计时的临时库（`probe_tail.patch`、`probe_lib/`）直接拆分生产调用；生产源码未改。
+- 命令与边界：
+  - 直接拆分探针：`probe_tail_runner 1024 4096 4111 8` 与 `... 12`（两独立进程共 20 次调用），每次记录 `RunKContigPlanAvx2` 中 macro 主体与 N 尾调用的 CPU 纳秒耗时；`N=4096` 探针确认尾块计时为 0（最大 1766 ns，属噪声）。调用前后输入/权重/输出与生产 prepared Linear 相同。
+  - 独立进程配对：`bench_tail_probe` 采 N=4096/4111/4112 的 AB/BA 对与 A/A；结果受 WSL CPU 频率/顺序漂移影响明显（同一对第二进程系统性偏慢约 2%–3%，A/A 中位 +0.56%，部分配对差值达 ±10 ms），不足以分辨 <1% 差值，仅保留在 raw。
+  - 短形状对照：独立进程 prepared Linear 测 `N=15`（整条 raw-row 路径）与 `N=16`（macro core 路径），重复 4 次；同进程交替配对短测也记录在 raw。
+- 结果：
+  - 直接拆分探针（20 次）：核心中位 **302.15 ms**（294.66–322.20 ms）；15 列尾块中位 **1.577 ms**（1.417–1.742 ms，均值 1.588 ms）。
+  - 尾块占完整调用中位 **0.519%**；每列尾块 **105.1 µs**，核心每列 **73.8 µs**，尾块单列耗时约为核心的 **1.43×**。
+  - 若 15 列也按核心路径线性耗时，预计 **1.107 ms（0.366%）**；实测 **1.577 ms**，额外开销 **0.471 ms（约占完整调用 0.155%）**。
+  - 整条 raw-row 对照（M=1024,K=4096）：`N=15` 中位约 **1.48–1.70 ms**，`N=16` macro core 中位约 **1.23–1.36 ms**；15 列 raw 路径慢于 16 列核心路径，和探针的 1.43× 单列系数一致。
+- raw：`benchmark-results/operators/gemm/20261228T075744Z_3d605036_desktop-qhihogq_kcontig-raw-tail-m1024-n4111/`（`library.sha256`、`libAetherMind.so`、`bench_tail_probe.cpp`、`bench_tail_probe`、`run_pairs.py`、`run.log`、`results.json`、`processes.jsonl`、`paired_tail_bench.cpp`、`paired_tail_bench`、`run_paired.py`、`paired_run.log`、`paired_results.json`、`probe_tail.patch`、`probe_src/`、`probe_lib/`、`probe_tail_runner.cpp`、`probe_tail_runner`、`probe_tail_run1.jsonl`、`probe_tail_run2.jsonl`、`probe_core4096.jsonl`、`probe_tail_summary.json`）。
+- 结论：**Accepted（已量化，无代码改动）**。在本机该形状下 15 列 raw N 尾绝对耗时约 **1.58 ms**，占完整调用约 **0.52%**；比主 core 按列线性路径多约 **0.47 ms / 0.155%**，单列约为 core 的 **1.43×**。尾块绝对量很小，但 N<16 时整条输出走 raw-row 路径或 K 极大导致 15 行 B 超出缓存时，其占比与重复访存影响会显著放大。
+
+## K 连续 policy 实验 A：N<16 大 M 的 raw-row 路径开销
+
+- 决策与范围：验证 `PlanF32KContigAvx2` 在 `N<16` 时整体落到 `kRawRowsFullN`（raw-row 3/2/1 行块路径）的效率与代价。机器 DESKTOP-QHIHOGQ，FP32，单线程，prepared plain Linear（全部 72 个对照点 descriptor 为 `cpu::linear_f32_w32_avx2_fma`）。矩阵：`M=64/256/1024/4096`、`K=1024/4096/11008`，每个 `(M,K)` 对 `N=1/2/4/8/12/15` 分别与 `N=16` macro/micro core 路径配对。接受判据为可重复地识别 per-column 效率差，并据此决定是否需要窄 N 策略，不以单个形状直接改 policy。
+- 身份：commit `3d605036`，库 SHA-256 `cf77e926030f90c68c21bcfeee70d71471def32e42b50d74747965ce1c508e8d`；GCC 14.2 Release（`-O3 -DNDEBUG -std=gnu++20 -fPIC -mavx2 -mfma -fno-lto`）。`experiment_a_bench.cpp` 在同一进程内对 raw N 与 N=16 交替执行成对采样（每配置 2 次预热 + 3 次校准取最小值，样本目标 20 ms；每形状 8 对 AB/BA，每 `(M,K)` 另有 4 对 N=16 A/A 对照），对每个形状做 FP64 抽样误差检查（阈值 1e-5）。
+- 命令与边界：`build_experiment_a.sh` 编译并保存库校验和；`run_experiment_a.sh` 以 `taskset -c 2` 分别运行 `K=1024/4096/11008`，每进程复用输入/权重/输出缓冲并准备对应 TensorView 参数。指标为 raw/core 总耗时比、每列耗时（raw `T/N` 对 core `T/16`）的比值、GFLOP/s；负值/小于 1 不代表更快，按 `per_col_ratio > 1` 表示 raw 单列更慢。A/A 噪声中位 `1.08%–10.68%`、最大 `21.11%`，因此只对明显超出噪声的趋势作结论；全部 72 点 `raw_rel_err ≤ 8.8e-8`、`core_rel_err ≤ 1.05e-6`。
+- 结果（按 N 汇总，跨全部 12 个 `(M,K)`）：
+
+| N | raw per-col / core16 per-col（中位） | 范围 | raw 总耗时 / core16 总耗时（范围） |
+|---:|---:|---|---|
+| 1 | **3.99×** | 2.22–6.19× | 0.139–0.387 |
+| 2 | **2.12×** | 1.37–3.46× | 0.171–0.433 |
+| 4 | **1.32×** | 0.99–2.18× | 0.247–0.544 |
+| 8 | **1.11×** | 0.95–1.38× | 0.475–0.689 |
+| 12 | **1.10×** | 0.96–1.26× | 0.745–0.946 |
+| 15 | **1.21×** | 1.10–1.29× | 1.033–1.212 |
+
+- 重点观察 `N=15`（raw 15 列 vs core 16 列，raw/core 总耗时）：
+
+| M | K=1024 | K=4096 | K=11008 |
+|---:|---:|---:|---:|
+| 64 | 1.033 | 1.059 | 1.047 |
+| 256 | 1.046 | 1.158 | 1.144 |
+| 1024 | 1.153 | 1.189 | 1.183 |
+| 4096 | 1.212 | 1.121 | 1.073 |
+
+- 结果解读：
+  - `N=1/2` 的 raw per-column 效率显著差（中位 3.99×/2.12×），窄列 kernel 的标量/归约与加载开销占主导；但 raw 总耗时仍远小于计算 16 列的 core 路径，因此“补零到 N=16”对 N≤12 总耗时反而更慢（raw/core 均 <1）。
+  - `N=15` 的 raw per-column 比 core16 慢 10%–29%，且 15 列 raw 总耗时在全部 12 个 `(M,K)` 上都高于 16 列 core（1.033–1.212×）；仅此最接近 16 的宽度存在“padded-16-col 核心可能降低总耗时”的候选窗口，但需先实现 padded/masked 原型并计入 B 转换成本后才能确认。
+  - `N=8/12` 的单列效率与 core16 接近（中位约 1.10–1.11×），且 raw 总耗时显著低于 core16；单独重写窄 N 核心收益有限。
+  - M 增大时 `N=15` 的 raw/core 比值总体升高（M=1024/4096 多数 >1.12），与 3/2/1 行块反复扫描 B/A 的机制一致。
+- raw：`benchmark-results/operators/gemm/20261228T085745Z_3d605036_desktop-qhihogq_kcontig-policy-experiment-a/`（`build_experiment_a.sh`、`run_experiment_a.sh`、`experiment_a_bench.cpp`、`experiment_a_bench`、`libAetherMind.so`、`library.sha256`、`exp_a_k1024.jsonl`、`exp_a_k4096.jsonl`、`exp_a_k11008.jsonl`、`results.json`、`summary_table.txt`）。
+- 结论：**Needs More Data（暂不改 policy）**。实验 A 确认 `N<16` 的 raw-row 路径存在与 N 相关的 per-column 效率差，最突出的是 N=1/2 和 N=15；但 padding 到 16 只在 N=15 附近可能降低总耗时，不能在未测 padded/masked 原型与 B 转换成本前直接改 `PlanF32KContigAvx2`。下一步应实现 padded-16-col（含零填充 B 打包与有效列写回）原型，针对 `N=13–15` 与 `M>=256,K>=4096` 做配对 A/B，再决定是否为窄 N 增加新策略。
+
+## K 连续 policy 实验 B：小 N 与高尾列占比
+
+- 决策与范围：验证“N≥16 但 `N%16` 尾列占比较高或小 N 时，raw-row N 尾开销占比显著放大”的假设。机器 DESKTOP-QHIHOGQ，FP32，单线程，prepared plain Linear（89 个形状 descriptor 均为 `cpu::linear_f32_w32_avx2_fma`）。主矩阵 `M=512/1024/2048`、`K=4096/11008`；N 覆盖控 16 倍数（16/32/48/64/96/128）、尾 1（17/33/49）、尾 15（31/47/63/79/95）；另加宽尾参考 `N=4111/8207`（仅 K=4096，部分 M）。
+- 身份：commit `3d605036`，生产库 SHA-256 `cf77e926030f90c68c21bcfeee70d71471def32e42b50d74747965ce1c508e8d`。计时使用同一源码加 `RunKContigPlanAvx2` core/tail `clock_gettime` 探针的临时库（`probe_tail.patch`、`probe_lib/libAetherMind.so`，SHA-256 `0d59069ad13f...`），生产源码未改。
+- 命令与边界：`experiment_b_bench` 逐形状构建生产 params，预热后记录 `core_ns/tail_ns`（N<1024 取 5 次中位，宽尾参考取 2 次中位），并做 FP64 抽样检查（最大 `rel_err = 1.10e-6 < 1e-5`）；`taskset -c 2`。`tail_cols=0` 对照实测 tail 观测值仅约 1.1–1.4 µs（纯 clock 包裹开销）。`expected_tail = core × tail_cols / n_full`；`tail_pct`、`excess_pct` 均为相对完整调用 `core+tail` 的比例。
+- 结果（每个 N 跨 6 个 `(M,K)` 汇总；宽尾参考为对应 2–3 个点）：
+
+| N | tail_cols | tail/N | tail 占完整调用中位 [范围] | excess 占完整调用中位 [范围] | tail/core 单列因子中位 [范围] |
+|---:|---:|---:|---|---|---|
+| 17 | 1 | 5.9% | 26.66% [23.31, 28.13] | 22.08% [18.52, 23.64] | **5.82×** [4.86, 6.26] |
+| 33 | 1 | 3.0% | 17.16% [11.24, 18.65] | 14.57% [8.47, 16.11] | **6.63×** [4.05, 7.34] |
+| 49 | 1 | 2.0% | 12.71% [11.40, 13.59] | 10.89% [9.56, 11.79] | **6.99×** [6.18, 7.55] |
+| 31 | 15 | 48.4% | 53.72% [52.08, 59.09] | 10.33% [7.15, 20.74] | 1.24× [1.16, 1.54] |
+| 47 | 15 | 31.9% | 39.93% [37.16, 40.58] | 11.77% [7.71, 12.73] | 1.42× [1.26, 1.46] |
+| 63 | 15 | 23.8% | 32.04% [31.45, 33.12] | 10.80% [10.03, 12.22] | 1.51× [1.47, 1.59] |
+| 79 | 15 | 19.0% | 27.08% [23.84, 28.80] | 9.98% [5.99, 12.11] | 1.58× [1.34, 1.73] |
+| 95 | 15 | 15.8% | 20.93% [19.27, 24.02] | 6.11% [4.13, 9.77] | 1.41× [1.27, 1.69] |
+| 4111 | 15 | 0.4% | 0.595% [0.451, 0.595] | 0.231% [0.087, 0.231] | 1.64× [1.24, 1.64] |
+| 8207 | 15 | 0.2% | 0.303% [0.295, 0.312] | 0.121% [0.112, 0.129] | 1.66× [1.61, 1.71] |
+| 16/32/48/64/96/128 | 0 | 0 | 观测 tail 1.1–1.4 µs（clock 开销） | — | — |
+
+- 结果解读：
+  - **尾 1 小 N（17/33/49）是最严重盲区**：虽然尾列只占 2%–5.9%，单列开销却是核心单列的 5.8–7.0×，占完整调用 **12.7%–26.7%**，额外超过核心线性缩放 **10.9%–22.1%**。原因是 1 列尾块走 `RunKContigRawRowsAvx2` 的 `Cols=1` 路径并使 A 重新单独遍历，核心 16 列共享 A 的成本完全无法摊到这一列上。
+  - **高尾列占比（N=31/47/63/79/95）**：尾块占完整调用 **20.9%–53.7%**，相对核心线性缩放额外 **6.1%–11.8%**，单列效率 1.24–1.58×，随尾列占比增大而放大；在 `N=31` 时 tail 占比最高达 59.1%。
+  - **宽尾参考（N=4111/8207）**：单列仍慢约 1.6×，但尾列占比仅 0.2%–0.4%，占完整调用仅 0.30%–0.60%，额外开销 0.09%–0.23%，与实验 A/前一轮 `M=1024,N=4111` 结论一致。
+  - 16 倍数对照的 tail 观测仅 1 µs 量级，确认探针拆分噪声远小于上述尾块占比。
+- raw：`benchmark-results/operators/gemm/20261228T150803Z_3d605036_desktop-qhihogq_kcontig-policy-experiment-b/`（`build_experiment_b.sh`、`run_experiment_b.sh`、`experiment_b_bench.cpp`、`experiment_b_bench`、`probe_lib/libAetherMind.so`、`probe_tail.patch`、`probe_library.sha256`、`libAetherMind.so`、`library.sha256`、`exp_b_k4096.jsonl`、`exp_b_k11008.jsonl`、`results.json`、`summary_table.txt`）。
+- 结论：**Needs More Data（policy 应针对尾列做单独策略，不宜按宽尾外推）**。高尾列占比与小 N 尾 1 的额外开销明显大于噪声；其中尾 1 场景的关键不是简单补零到 16 列（会增加完整 16 列核心成本），而是避免尾列再单独遍历 A 或为窄尾设计专用/融合路径。下一步应评估：(1) 将尾列并入核心同一次 A 扫描/同一次 macro-panel 循环；(2) 针对 `N%16=1` 的专用窄尾 kernel 或 masked 单列扩展；(3) 对高尾占比 N 的 padded/masked 16 列尾块做配对原型测试，再改 `PlanF32KContigAvx2` 的分派与阈值。
+
+## K 连续 policy 实验 C：K/B 足迹跨越 L1/L2/L3 的尾块重复扫描
+
+- 决策与范围：直接调用生产 `RunKContigRawRowsAvx2(args, 0, 15)`（通过包含生产 `gemm_a32_b32_avx2.cpp` 的探针 TU），量化 K 增大使 15 行 B 足迹 `15×K×4` 跨越缓存容量时的吞吐拐点。机器 DESKTOP-QHIHOGQ，FP32，单线程；输入/权重按 K-contig 线性布局，输出列 stride=4111、起始偏移 4096 以模拟 `N=4096+15` 的尾块写入。
+- 身份：commit `3d605036`，库 SHA-256 `cf77e926030f90c68c21bcfeee70d71471def32e42b50d74747965ce1c508e8d`；`production_gemm_a32_b32_avx2.cpp` 为源快照；GCC 14.2 Release、`-O3 -DNDEBUG -DGEMM_HAS_AVX2_FMA_KERNEL=1 -mavx2 -mfma`。缓存几何：L1d 48 KiB、L2 1.25 MiB、L3 24 MiB；cold 测量用 64 MiB 写缓冲冲刷（> L3）。
+- 命令与边界：`experiment_c_bench` 覆盖主扫描 `M=3/64/256/1024` × `K=512/1024/4096/11008/16384/24576/32768`，加 L3 组 `M=64` × `K=131072/262144/393216/524288`；每个形状先做 FP64 抽样（普通 K 容差 1e-5，`K>=65536` 放宽到 1e-4；最大实测 `rel_err=4.98e-5`），再采 5 次 warm（连续调用、同进程 cache）和 3 次 cold（每次调用前 64 MiB 冲刷）的 CPU 时间中位。指标：warm/cold GFLOP/s、cold/warm 比、每行块耗时、`ns/(K·rowblock)`、按重扫描量估算的 B 扫描 GB/s。
+- 主结果：`M=1024`（342 个 3 行块）随 K/足迹变化：
+
+| K | B 15 行足迹 KiB | warm GF/s | cold GF/s | cold/warm | warm rowblock µs | ns/(K·rowblock) | warm B 扫描 GB/s |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 512 | 30.0 | 100.4 | 68.1 | 1.475 | 0.46 | 0.895 | 67.1 |
+| 1024 | 60.0 | 104.6 | 71.7 | 1.459 | 0.88 | 0.859 | 69.8 |
+| 4096 | 240.0 | 88.7 | 83.0 | 1.069 | 4.15 | 1.012 | 59.3 |
+| 11008 | 645.0 | 81.8 | 81.0 | 1.009 | 12.09 | 1.099 | 54.6 |
+| 16384 | 960.0 | 67.9 | 68.6 | 0.990 | 21.66 | 1.322 | 45.4 |
+| 24576 | 1440.0 | 50.0 | 48.7 | 1.026 | 44.18 | 1.798 | 33.4 |
+| 32768 | 1920.0 | 50.0 | 50.5 | 0.989 | 58.91 | 1.798 | 33.4 |
+
+- M 缩放与 cold/warm（`K=4096`，B=240 KiB）：
+
+| M | row_blocks | warm GF/s | cold GF/s | cold/warm | warm rowblock µs |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 1 | 99.8 | 18.6 | **5.366** | 3.69 |
+| 64 | 22 | 107.1 | 55.8 | 1.920 | 3.34 |
+| 256 | 86 | 104.8 | 77.4 | 1.354 | 3.49 |
+| 1024 | 342 | 88.7 | 83.0 | 1.069 | 4.15 |
+
+- L3 组（`M=64`，22 个行块）：K=131072/262144/393216/524288 对应 B=7.5/15/22.5/30 MiB，warm GFLOP/s=34.5/26.0/25.9/24.1，warm B 扫描 GB/s=23.7/17.9/17.8/16.6，cold/warm≈0.99/0.92/1.04/1.02。
+- 结果解读：
+  - **L1/L2 内（B 足迹约 30–645 KiB）**：warm 单列组吞吐保持 82–105 GF/s，`ns/(K·rowblock)` 约 0.86–1.10；cold 在 M=3/64 时因冲刷后 B/A 需从内存读取而慢 1.5–5.4×。M 越大，每次调用内已重复扫描 B 342 趟，warm 调用本身也处于连续重读状态，cold/warm 趋近 1。
+  - **跨 L2（B 约 960 KiB→1.44 MiB，接近 `15 B + 3 A` 行约 `18×K×4` 与 1.25 MiB L2 的拐点）**：M=1024 的 warm 吞吐从 82→68→50 GF/s 下降约 39%，`ns/(K·rowblock)` 从 1.10→1.80 增长 63%，B 扫描从 54.6→33.4 GB/s 下降约 39%；`K=16384` 起 warm 与 cold 基本重合，说明重复扫描已主要来自 L2 之外。
+  - **跨 L3（M=64，B 22.5→30 MiB）**：吞吐进一步下降约 7%（25.9→24.1 GF/s，B 扫描 17.8→16.6 GB/s），但不如 L2 拐点陡峭；此时已受带宽限制，WSL2 下无法用 PMU 进一步区分 L3/DRAM，需要裸机计数器复核。
+- raw：`benchmark-results/operators/gemm/20261228T151933Z_3d605036_desktop-qhihogq_kcontig-policy-experiment-c/`（`build_experiment_c.sh`、`run_experiment_c.sh`、`experiment_c_bench.cpp`、`experiment_c_bench`、`production_gemm_a32_b32_avx2.cpp`、`libAetherMind.so`、`library.sha256`、`exp_c.jsonl`、`results.json`、`summary_table.txt`）。
+- 结论：**Accepted（问题 C 已确认，至少 L2 级拐点明确）**。15 行 B 的重复扫描在 B/A 工作集超过 L2 后使 warm 吞吐下降约 39%–50%，`ns/(K·rowblock)` 上升约 0.6–1 倍；L3 跨越进一步下降约 7% 且受带宽限制。对 `K` 很大或 `N%16` 尾列需要重复扫描的形状，应避免让 raw-row 尾路径反复扫 B/A（如融合进核心同一次 A 扫描、或按足迹/缓存阈值选择打包/分块策略）；WSL2 无 PMU，L3/DRAM 归因待裸机 perf 复核。
+
+## K 连续尾路径 P0：K-panel raw tail
+
+- 决策与范围：对 K 连续 N 尾路径按 KC=512 切 K panel，使尾块 B 工作集从 `tail_cols×K×4` 降为最多约 30 KiB，并在每个 panel 内被所有行块复用；首个 panel 覆盖写输出，后续 panel 对尾列做 FP32 累加。机器 DESKTOP-QHIHOGQ，FP32，单线程，prepared plain Linear（全部测试点 descriptor 为 `cpu::linear_f32_w32_avx2_fma`）。触发条件为未分片尾块 B 足迹超过 768 KiB（`ShouldPanelizeF32KContigTail`），对应 15 列尾约 `K>13107`。
+- 身份：基线 commit `3d605036` 构建库 SHA-256 `cf77e926030f90c68c21bcfeee70d71471def32e42b50d74747965ce1c508e8d`；候选修改 `gemm_avx2_internal.h`（tile 增加 `Accumulate` 模板参数）、`gemm_a32_b32_policy.h`（768 KiB 足迹阈值）与 `gemm_a32_b32_avx2.cpp`（`RunKContigRawRowsPanelizedAvx2`），补丁 `p0.patch`，候选库 SHA-256 `474ae6d226422fc7d7085c580d59891fb31771138b7105e8fe7561a59678a9a7`。曾先以 512 KiB 阈值跑首轮（K=11008 中位 +1.57% 落在噪声内，`run_ab_threshold512k.log` 保留），随后按实验 C 的 L2 拐点收紧到 768 KiB。
+- 命令与边界：`bench_p0` 经 `CpuBackend::PrepareKernel(kLinear, plain)`；`taskset -c 2`；每个形状 8 对 AB/BA 独立进程交替 + 1 对基线 A/A + 1 对候选 A/A，每进程预热 2 次后采 5 个批次（目标 8–25 ms）中位；两侧均做 FP64 抽样检查（容差 1e-4，实测最大 `max_rel_l1_err=5.5e-6`）。控制形状 `enabled=False` 全部 A/B 输出哈希一致；启用形状因尾列跨 panel 累加改变 FP32 归约顺序，输出哈希不同属预期。
+- 结果（µs；负值表示候选更快）：
+
+| 形状 | P0启用 | 基线 µs | 候选 µs | 配对变化中位 [范围] | A/A 绝对中位/最大 |
+|---|---|---|---:|---:|---|---|
+| e2 M1024 K16384 N31 | 是 | 14977.1 | 13852.2 | **-5.81%** [-13.62, -1.38] | 1.19% / 1.98% |
+| e3 M1024 K24576 N31 | 是 | 25069.9 | 20760.2 | **-17.47%** [-20.82, -12.98] | 0.58% / 0.74% |
+| e4 M1024 K32768 N31 | 是 | 34705.5 | 27414.3 | **-21.51%** [-22.82, -17.66] | 1.38% / 1.90% |
+| e5 M512 K24576 N31 | 是 | 12127.5 | 9750.4 | **-20.10%** [-23.44, -17.45] | 1.62% / 2.70% |
+| e6 M2048 K16384 N31 | 是 | 29678.6 | 28578.1 | **-3.69%** [-8.56, +2.89] | 1.91% / 2.39% |
+| e7 M1024 K16384 N47 | 是 | 19094.8 | 17749.5 | **-7.27%** [-9.88, -2.98] | 2.65% / 2.70% |
+| e8 M1024 K16384 N63 | 是 | 23701.4 | 22315.0 | **-5.23%** [-9.36, -0.58] | 0.81% / 1.18% |
+| e9 M1024 K14336 N31 | 是 | 12801.3 | 12323.3 | **-4.17%** [-7.31, +29.71] | 2.82% / 4.24% |
+| c0 M1024 K11008 N31 | 否 | 9241.1 | 9123.8 | +1.36% [-16.77, +26.14] | 12.54% / 20.21% |
+| c1 M1024 K4096 N31 | 否 | 3014.8 | 3013.5 | -1.08% [-6.57, +14.84] | 1.48% / 2.88% |
+| c2 M1024 K8192 N31 | 否 | 6591.0 | 6592.5 | -0.52% [-3.71, +14.88] | 2.63% / 3.47% |
+| c3 M1024 K11008 N17 | 否 | 6002.0 | 5912.6 | -0.80% [-16.41, +5.97] | 5.83% / 6.98% |
+| c4 M1024 K16384 N16 | 否 | 6123.5 | 6114.1 | -0.69% [-4.54, +5.25] | 2.04% / 2.29% |
+
+- 结果解读：
+  - K 较大、尾 B 足迹超 768 KiB 的启用形状收益明确：K=16384 的 N31/47/63 分别 -5.81%/-7.27%/-5.23%，K24576–32768 的 N31 达到 **-17.47%～-21.51%**，M=512 同形状 -20.10%；K=14336 近阈值 -4.17%（除一对 +29.71% 离群外其余 7 对均为负）。
+  - 未启用控制形状全部输出哈希一致、配对中位在噪声内；K=11008（B 尾足迹 660 KiB，仍在 L2 工作集内）首轮 512 KiB 阈值下无收益，收紧到 768 KiB 后不再启用。
+  - P0 通过把尾 B 工作集限制在约 30 KiB，直接修复了实验 C 的 L2 溢出重复扫描；但尾 1 等小尾列的 A 重新遍历问题（实验 B，c3 对照）未被 P0 改变，仍需后续 P2。
+- raw：`benchmark-results/operators/gemm/20261228T153710Z_3d605036_desktop-qhihogq_kcontig-p0-kpanel-tail/`（`build_p0.sh`、`run_p0_ab.sh`、`bench_p0.cpp`、`bench_p0`、`baseline/`、`candidate/`、`baseline.sha256`、`candidate.sha256`、`p0.patch`、`run_p0_ab.py`、`run_ab.log`、`results.json`、`processes.jsonl`、`summary_table.txt`、`results_threshold512k.json`、`run_ab_threshold512k.log`）。
+- 结论：**Accepted（P0 K-panel raw tail，阈值 768 KiB）**。K=16384–32768 的高尾占比形状生产总耗时降低约 4%–22%，控制形状无回退；新增 tile `Accumulate` 实例与 `ShouldPanelizeF32KContigTail` 阈值单测覆盖，聚焦测试 802 项通过。适用范围为本机 prepared plain Linear；尾 1/小尾列 A 复用与 padded/masked 尾部策略仍待后续 P1/P2。

@@ -126,8 +126,8 @@ float BuildGemmBKMajorAvx2(const std::byte* rhs, size_t row_bytes,
     return max_tail;
 }
 
-// Overwrites one Rows x Cols tile from K-contiguous A and B rows.
-template<int Rows, int Cols>
+// Overwrites or accumulates one Rows x Cols tile from K-contiguous A and B rows.
+template<int Rows, int Cols, bool Accumulate = false>
 void ComputeF32KContigTileAvx2(const float* lhs,
                                const float* rhs,
                                float* out,
@@ -397,15 +397,23 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         }
     }
 
-    auto store_row = [](float* row, float s0, float s1, float s2, float s3) noexcept {
-        row[0] = s0;
+    auto store_value = [](float& destination, float value) noexcept {
+        if constexpr (Accumulate) {
+            destination += value;
+        } else {
+            destination = value;
+        }
+    };
+
+    auto store_row = [&](float* row, float s0, float s1, float s2, float s3) noexcept {
+        store_value(row[0], s0);
         if constexpr (Cols >= 2) {
-            row[1] = s1;
+            store_value(row[1], s1);
         }
 
         if constexpr (Cols == 4) {
-            row[2] = s2;
-            row[3] = s3;
+            store_value(row[2], s2);
+            store_value(row[3], s3);
         }
     };
 
@@ -421,7 +429,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
 
 // Covers a Rows x cols raw-row rectangle using full 4-column tiles and
 // 2/1-column remainder kernels for the N tail.
-template<int Rows>
+template<int Rows, bool Accumulate = false>
 void RunF32KContigRowBlockAvx2(const float* lhs,
                                const float* rhs,
                                float* out,
@@ -433,34 +441,34 @@ void RunF32KContigRowBlockAvx2(const float* lhs,
     static_assert(Rows == 1 || Rows == 2 || Rows == 3);
     int64_t col = 0;
     for (constexpr int64_t nr = 4; col + nr <= nc; col += nr) {
-        ComputeF32KContigTileAvx2<Rows, 4>(lhs,
-                                           rhs + col * rhs_n_stride,
-                                           out + col,
-                                           lhs_m_stride,
-                                           rhs_n_stride,
-                                           out_m_stride,
-                                           k);
+        ComputeF32KContigTileAvx2<Rows, 4, Accumulate>(lhs,
+                                                       rhs + col * rhs_n_stride,
+                                                       out + col,
+                                                       lhs_m_stride,
+                                                       rhs_n_stride,
+                                                       out_m_stride,
+                                                       k);
     }
 
     if (col + 2 <= nc) {
-        ComputeF32KContigTileAvx2<Rows, 2>(lhs,
-                                           rhs + col * rhs_n_stride,
-                                           out + col,
-                                           lhs_m_stride,
-                                           rhs_n_stride,
-                                           out_m_stride,
-                                           k);
+        ComputeF32KContigTileAvx2<Rows, 2, Accumulate>(lhs,
+                                                       rhs + col * rhs_n_stride,
+                                                       out + col,
+                                                       lhs_m_stride,
+                                                       rhs_n_stride,
+                                                       out_m_stride,
+                                                       k);
         col += 2;
     }
 
     if (col < nc) {
-        ComputeF32KContigTileAvx2<Rows, 1>(lhs,
-                                           rhs + col * rhs_n_stride,
-                                           out + col,
-                                           lhs_m_stride,
-                                           rhs_n_stride,
-                                           out_m_stride,
-                                           k);
+        ComputeF32KContigTileAvx2<Rows, 1, Accumulate>(lhs,
+                                                       rhs + col * rhs_n_stride,
+                                                       out + col,
+                                                       lhs_m_stride,
+                                                       rhs_n_stride,
+                                                       out_m_stride,
+                                                       k);
     }
 }
 

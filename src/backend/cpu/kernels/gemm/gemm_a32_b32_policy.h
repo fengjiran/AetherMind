@@ -25,6 +25,9 @@ inline constexpr int64_t kF32Avx2RawRowsBlockedNMinM = 3;
 inline constexpr int64_t kF32Avx2RawRowsBlockedNMaxM = 9;
 inline constexpr int64_t kF32Avx2RawRowsBlockedNMinK = 128;
 inline constexpr int64_t kF32Avx2PackBMacroPanelMinM = 512;
+// Bound the K-contiguous raw-row tail B working set by K-panelling once the
+// unpaged tail B rows plus A row slice approach the L2 working-set knee.
+inline constexpr int64_t kF32Avx2KContigTailPanelBudgetBytes = 768 * 1024;
 
 // N-contiguous tiny-M tile width and exact-row limit.
 inline constexpr int64_t kF32Avx2TinyMNBlock = 32;
@@ -93,6 +96,16 @@ constexpr F32KContigPlan PlanF32KContigAvx2(const GemmArgs& args) noexcept {
 
     // RawRowsFullN: N < 16 for any M, or M <= 8 outside the blocked raw-row shape.
     return {.strategy = F32KContigStrategy::kRawRowsFullN, .n_full = args.n};
+}
+
+/// @brief Whether the K-contiguous N tail should run in bounded K panels.
+///
+/// K-contiguous tail rows otherwise re-scan `tail_cols * k` floats for every
+/// row block; paneling keeps the tail B slice cache-resident across row blocks.
+constexpr bool ShouldPanelizeF32KContigTail(int64_t tail_cols, int64_t k) noexcept {
+    return tail_cols > 0 && tail_cols < kF32Avx2NBlock &&
+           k > kF32Avx2KContigTailPanelBudgetBytes /
+                           (tail_cols * static_cast<int64_t>(sizeof(float)));
 }
 
 /// @brief Compute strategy for the selected N-contiguous RHS.

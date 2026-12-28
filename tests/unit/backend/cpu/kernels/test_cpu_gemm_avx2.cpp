@@ -939,6 +939,40 @@ TEST(CPUKernelGemmAvx2, RoutesSmallMAndNContigShapesThroughSelector) {
     ExpectGemmNearReference(strided_args, strided_reference_args, &RunGemmViaSelector);
 }
 
+TEST(CPUKernelGemmAvx2, PanelizedKContigTailMatchesReference) {
+    if (!CanExecuteAvx2Fma()) {
+        GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
+    }
+
+    constexpr int64_t m = 10;
+    constexpr int64_t k = 16384;
+    constexpr int64_t n = 31;
+    std::vector<float> lhs(static_cast<size_t>(m * k));
+    std::vector<float> rhs(static_cast<size_t>(n * k));
+    std::vector<float> candidate_output(static_cast<size_t>(m * n), 7.0F);
+    std::vector<float> reference_output(static_cast<size_t>(m * n), -11.0F);
+    FillValues(lhs);
+    FillValues(rhs);
+
+    const cpu::detail::GemmArgs candidate_args = cpu::detail::GemmArgs{
+            .a = reinterpret_cast<const std::byte*>(lhs.data()),
+            .b = reinterpret_cast<const std::byte*>(rhs.data()),
+            .c = reinterpret_cast<std::byte*>(candidate_output.data()),
+            .m = m,
+            .n = n,
+            .k = k,
+            .a_m_stride = k,
+            .a_k_stride = 1,
+            .b_k_stride = 1,
+            .b_n_stride = k,
+            .c_m_stride = n,
+            .c_n_stride = 1,
+    };
+    auto reference_args = candidate_args;
+    reference_args.c = reinterpret_cast<std::byte*>(reference_output.data());
+    ExpectGemmNearReference(candidate_args, reference_args, &RunGemmViaSelector);
+}
+
 TEST(CPUKernelGemmAvx2, PreservesZeroDimensionAndOverwriteSemantics) {
     if (!CanExecuteAvx2Fma()) {
         GTEST_SKIP() << "AVX2+FMA GEMM kernel is unavailable on this host";
@@ -1618,6 +1652,17 @@ TEST(CPUKernelGemmPolicy, SelectsPackBMacroPanelForLargeM) {
             cpu::detail::PlanF32KContigAvx2(MakePlanArgs(1024, 65, 1025, 1, 1));
     EXPECT_EQ(above.strategy, F32KContigStrategy::kPackBMacroPanel);
     EXPECT_EQ(above.n_full, 64);
+}
+
+TEST(CPUKernelGemmPolicy, PanelizesKContigTailAboveWorkingSetBudget) {
+    EXPECT_FALSE(cpu::detail::ShouldPanelizeF32KContigTail(0, 24576));
+    EXPECT_FALSE(cpu::detail::ShouldPanelizeF32KContigTail(16, 24576));
+    EXPECT_FALSE(cpu::detail::ShouldPanelizeF32KContigTail(1, 196608));
+    EXPECT_TRUE(cpu::detail::ShouldPanelizeF32KContigTail(1, 196609));
+    EXPECT_FALSE(cpu::detail::ShouldPanelizeF32KContigTail(15, 13107));
+    EXPECT_TRUE(cpu::detail::ShouldPanelizeF32KContigTail(15, 13108));
+    EXPECT_FALSE(cpu::detail::ShouldPanelizeF32KContigTail(15, 11008));
+    EXPECT_TRUE(cpu::detail::ShouldPanelizeF32KContigTail(15, 16384));
 }
 
 TEST(CPUKernelGemmPolicy, PlansNContigStrategiesByShape) {

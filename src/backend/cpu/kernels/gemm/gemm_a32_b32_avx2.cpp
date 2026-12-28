@@ -250,6 +250,84 @@ void RunKContigRawRowsAvx2(const GemmArgs& args, int64_t nb, int64_t nc) noexcep
     }
 }
 
+// Covers all m rows of one K panel over a raw K-contiguous B slice.
+template<bool Accumulate>
+void RunKContigRawRowsSliceAvx2(const float* lhs,
+                                const float* rhs,
+                                float* out,
+                                int64_t m,
+                                int64_t lhs_m_stride,
+                                int64_t rhs_n_stride,
+                                int64_t output_m_stride,
+                                int64_t k,
+                                int64_t nc) noexcept {
+    int64_t row = 0;
+    for (; row + kAvx2RowMR <= m; row += kAvx2RowMR) {
+        RunF32KContigRowBlockAvx2<kAvx2RowMR, Accumulate>(lhs + row * lhs_m_stride,
+                                                          rhs,
+                                                          out + row * output_m_stride,
+                                                          lhs_m_stride,
+                                                          rhs_n_stride,
+                                                          output_m_stride,
+                                                          k,
+                                                          nc);
+    }
+
+    if (row + 2 <= m) {
+        RunF32KContigRowBlockAvx2<2, Accumulate>(lhs + row * lhs_m_stride,
+                                                 rhs,
+                                                 out + row * output_m_stride,
+                                                 lhs_m_stride,
+                                                 rhs_n_stride,
+                                                 output_m_stride,
+                                                 k,
+                                                 nc);
+        row += 2;
+    }
+
+    if (row < m) {
+        RunF32KContigRowBlockAvx2<1, Accumulate>(lhs + row * lhs_m_stride,
+                                                 rhs,
+                                                 out + row * output_m_stride,
+                                                 lhs_m_stride,
+                                                 rhs_n_stride,
+                                                 output_m_stride,
+                                                 k,
+                                                 nc);
+    }
+}
+
+// Bounds the tail B footprint by keeping its K panel cache-resident across row
+// blocks instead of re-scanning all tail rows for every 3-row block.
+void RunKContigRawRowsPanelizedAvx2(const GemmArgs& args, int64_t nb, int64_t nc) noexcept {
+    AM_DCHECK(nb >= 0 && nc > 0 && nb + nc <= args.n);
+    const auto* const lhs_data = reinterpret_cast<const float*>(args.a);
+    const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
+    auto* const out_data = reinterpret_cast<float*>(args.c);
+    const int64_t lhs_m_stride = args.a_m_stride;
+    const int64_t lhs_k_stride = args.a_k_stride;
+    const int64_t rhs_n_stride = args.b_n_stride;
+    const int64_t rhs_k_stride = args.b_k_stride;
+    const int64_t output_m_stride = args.c_m_stride;
+    const int64_t output_n_stride = args.c_n_stride;
+    const auto* const rhs = rhs_data + nb * rhs_n_stride;
+    auto* const out = out_data + nb * output_n_stride;
+    for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2PanelKC) {
+        const int64_t kc = std::min(kGemmAvx2PanelKC, args.k - kb);
+        const float* const lhs = lhs_data + kb * lhs_k_stride;
+        const float* const rhs_panel = rhs + kb * rhs_k_stride;
+        if (kb == 0) {
+            RunKContigRawRowsSliceAvx2<false>(
+                    lhs, rhs_panel, out, args.m, lhs_m_stride, rhs_n_stride,
+                    output_m_stride, kc, nc);
+        } else {
+            RunKContigRawRowsSliceAvx2<true>(
+                    lhs, rhs_panel, out, args.m, lhs_m_stride, rhs_n_stride,
+                    output_m_stride, kc, nc);
+        }
+    }
+}
+
 // The production 6x16 micro-kernel keeps twelve independent accumulator
 // chains. The three-layer core keeps each 16-column B group streaming and the
 // Mx16 C slice cache resident across K blocks.
@@ -306,7 +384,12 @@ void RunKContigPlanAvx2(const GemmArgs& args, const F32KContigPlan& plan) noexce
     }
 
     if (plan.n_full < args.n) {
-        RunKContigRawRowsAvx2(args, plan.n_full, args.n - plan.n_full);
+        const int64_t tail_cols = args.n - plan.n_full;
+        if (ShouldPanelizeF32KContigTail(tail_cols, args.k)) {
+            RunKContigRawRowsPanelizedAvx2(args, plan.n_full, tail_cols);
+        } else {
+            RunKContigRawRowsAvx2(args, plan.n_full, tail_cols);
+        }
     }
 }
 

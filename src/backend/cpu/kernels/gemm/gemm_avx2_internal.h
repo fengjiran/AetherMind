@@ -183,13 +183,11 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             const __m256 b0 = _mm256_loadu_ps(r0 + offset);
             s00 = _mm256_fmadd_ps(a0, b0, s00);
 
-            __m256 b1 = _mm256_setzero_ps();
             if constexpr (Cols >= 2) {
-                b1 = _mm256_loadu_ps(r1 + offset);
-                s01 = _mm256_fmadd_ps(a0, b1, s01);
+                s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + offset), s01);
             }
 
-            if constexpr (Cols == 4) {
+            if constexpr (Cols >= 4) {
                 s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + offset), s02);
                 s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + offset), s03);
             }
@@ -198,7 +196,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                 const __m256 a1 = _mm256_loadu_ps(l1 + offset);
                 s10 = _mm256_fmadd_ps(a1, b0, s10);
                 if constexpr (Cols == 2) {
-                    s11 = _mm256_fmadd_ps(a1, b1, s11);
+                    s11 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + offset), s11);
                 }
             }
         };
@@ -222,13 +220,9 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                 s00 = _mm256_fmadd_ps(a0, b0, s00);
                 sec00 = _mm256_fmadd_ps(a0_next, b0_next, sec00);
 
-                __m256 b1 = _mm256_setzero_ps();
-                __m256 b1_next = _mm256_setzero_ps();
                 if constexpr (Cols >= 2) {
-                    b1 = _mm256_loadu_ps(r1 + inner);
-                    b1_next = _mm256_loadu_ps(r1 + next_inner);
-                    s01 = _mm256_fmadd_ps(a0, b1, s01);
-                    sec01 = _mm256_fmadd_ps(a0_next, b1_next, sec01);
+                    s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
+                    sec01 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r1 + next_inner), sec01);
                 }
 
                 if constexpr (Cols == 4) {
@@ -245,8 +239,8 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                     sec10 = _mm256_fmadd_ps(a1_next, b0_next, sec10);
 
                     if constexpr (Cols == 2) {
-                        s11 = _mm256_fmadd_ps(a1, b1, s11);
-                        sec11 = _mm256_fmadd_ps(a1_next, b1_next, sec11);
+                        s11 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + inner), s11);
+                        sec11 = _mm256_fmadd_ps(a1_next, _mm256_loadu_ps(r1 + next_inner), sec11);
                     }
                 }
             }
@@ -287,7 +281,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         for (; inner + 8 <= k; inner += 8) {
             const __m256 a0 = _mm256_loadu_ps(l0 + inner);
             const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-            __m256 a2 = _mm256_setzero_ps();
+            __m256 a2;
             if constexpr (Rows == 3) {
                 a2 = _mm256_loadu_ps(l2 + inner);
             }

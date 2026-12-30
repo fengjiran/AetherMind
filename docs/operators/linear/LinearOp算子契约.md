@@ -225,19 +225,15 @@ kernel 解析与冻结由 `ExecutionPlanBuilder::PrepareKernelForNode` 按 `Kern
 执行期参数绑定：
 
 - `ExecutionPlanBuilder::Build` 解析并冻结 kernel，但不绑定 concrete TensorView。
-- 调用方提供 external bindings；`PrepareExecutionBindings` 生成 per-value/per-step TensorViews，并在 cold path 调用 `params_builder`（`BuildLinearF32Args`）完成全部 dtype/rank/shape/stride/alias/溢出校验并 placement-new `LinearArgs`。
+- 调用方提供 external bindings。`PrepareExecutionBindings` 生成每个 value 和 step 的 TensorView。F32 plain 和 identity-packed 的 `BuildLinearF32OptimizedArgs` 校验视图，再将 `GemmArgs` 和选好的 GEMM 函数指针写入 `LinearPreparedArgs`。
 - `ExecutionContext` 按值持有 `PreparedExecutionBindings`；执行热路径通过 `InvokePreparedKernel` 直接使用已准备的 params，不再按 step 构造或校验。
 - params 由 `PreparedExecutionBindings` 的 arena 持有（trivially destructible）；external data pointer、shape、stride、dtype 或 alias 变化时必须重新 prepare。
 
-`LinearF32ScalarEntry` 负责：
-
-- `static_cast` 出 `LinearArgs`（`AM_DCHECK` 非空）并调用 `RunLinearF32Ref`；不做热路径校验。
-
-`RunLinearF32Ref` 是已验证参数上的 typed compute primitive：
+`LinearF32Entry` 读取 `LinearPreparedArgs` 并调用其中的 GEMM 函数指针。`RunGemmA32B32Ref` 使用已验证的参数。
 
 - 调用方（bindings 构建期的 params builder）必须保证 args 中的指针非空、维度/stride 合法且 backing storage 覆盖所有访问元素；每个被访问操作数的行/列 stride 对至少有一个为 1。
 - 零 `row_count`/`out_features` 为 no-op；零 `in_features` 只写 0，不读取 input/weight。
-- 通过 `MakeLinearGemmArgs` 映射后复用 `RunGemmA32B32Ref` 的 double 累加并写回 float；不拥有输入、权重、输出内存；不延长任何指针生命周期。
+- 绑定期通过 `MakeLinearGemmArgs` 为 reference 和 optimized GEMM 提供相同的参数映射。reference 使用 double 累加并写回 float。参数借用输入、权重和输出内存。
 
 ---
 

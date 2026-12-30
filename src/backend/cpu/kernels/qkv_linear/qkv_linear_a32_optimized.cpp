@@ -24,9 +24,10 @@ Status RunProjection(const Args& args, const Weight* weight, float* output,
     return Runner(projection);
 }
 
-Status RunProjectionBound(const QkvLinearA32W32KernelArgs& args, LinearDriver runner,
-                          const float* weight, float* output, int64_t n,
-                          int64_t output_row_stride, int64_t output_col_stride) noexcept {
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+void RunProjectionBound(const QkvLinearA32W32KernelArgs& args, GemmKernel kernel,
+                        const float* weight, float* output, int64_t n,
+                        int64_t output_row_stride, int64_t output_col_stride) noexcept {
     const LinearArgs projection{
             .input = reinterpret_cast<const std::byte*>(args.input),
             .weight = reinterpret_cast<const std::byte*>(weight),
@@ -41,9 +42,10 @@ Status RunProjectionBound(const QkvLinearA32W32KernelArgs& args, LinearDriver ru
             .output_row_stride = output_row_stride,
             .output_col_stride = output_col_stride,
     };
-    AM_DCHECK(runner != nullptr);
-    return runner(projection);
+    AM_DCHECK(kernel != nullptr);
+    kernel(MakeLinearGemmArgs(projection));
 }
+#endif
 
 template<auto Runner, class Args>
 Status RunProjections(const Args& args) noexcept {
@@ -66,17 +68,16 @@ Status RunQkvLinearF32Bound(const QkvLinearA32W32BoundArgs& args) noexcept {
     if (args.linear.row_count == 0) {
         return Status::Ok();
     }
-    AM_RETURN_IF_ERROR((RunProjectionBound(args.linear, args.drivers[0], args.linear.q_weight,
-                                           args.linear.query, args.linear.q_out_features,
-                                           args.linear.query_row_stride,
-                                           args.linear.query_col_stride)));
-    AM_RETURN_IF_ERROR((RunProjectionBound(args.linear, args.drivers[1], args.linear.k_weight,
-                                           args.linear.key, args.linear.k_out_features,
-                                           args.linear.key_row_stride,
-                                           args.linear.key_col_stride)));
-    return RunProjectionBound(args.linear, args.drivers[2], args.linear.v_weight,
-                              args.linear.value, args.linear.v_out_features,
-                              args.linear.value_row_stride, args.linear.value_col_stride);
+    RunProjectionBound(args.linear, args.kernels[0], args.linear.q_weight,
+                       args.linear.query, args.linear.q_out_features,
+                       args.linear.query_row_stride, args.linear.query_col_stride);
+    RunProjectionBound(args.linear, args.kernels[1], args.linear.k_weight,
+                       args.linear.key, args.linear.k_out_features,
+                       args.linear.key_row_stride, args.linear.key_col_stride);
+    RunProjectionBound(args.linear, args.kernels[2], args.linear.v_weight,
+                       args.linear.value, args.linear.v_out_features,
+                       args.linear.value_row_stride, args.linear.value_col_stride);
+    return Status::Ok();
 }
 #endif
 

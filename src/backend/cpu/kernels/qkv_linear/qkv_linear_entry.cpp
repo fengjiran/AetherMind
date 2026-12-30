@@ -7,6 +7,7 @@
 #include "aethermind/backend/kernel_types.h"
 #include "aethermind/base/check.h"
 #include "aethermind/operators/op_params.h"
+#include "backend/cpu/kernels/linear/linear_internal.h"
 #include "qkv_linear_internal.h"
 #include "utils/overflow_check.h"
 
@@ -254,25 +255,18 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-LinearDriver SelectProjectionDriver(const QkvLinearA32W32KernelArgs& args,
-                                    const float* weight, float* output, int64_t n,
-                                    int64_t output_row_stride,
-                                    int64_t output_col_stride) noexcept {
-    return SelectLinearF32Driver(LinearArgs{
-                                         .input = reinterpret_cast<const std::byte*>(args.input),
-                                         .weight = reinterpret_cast<const std::byte*>(weight),
-                                         .output = reinterpret_cast<std::byte*>(output),
-                                         .row_count = args.row_count,
-                                         .in_features = args.in_features,
-                                         .out_features = n,
-                                         .input_row_stride = args.input_row_stride,
-                                         .input_col_stride = args.input_col_stride,
-                                         .weight_row_stride = args.in_features,
-                                         .weight_col_stride = 1,
-                                         .output_row_stride = output_row_stride,
-                                         .output_col_stride = output_col_stride,
-                                 },
-                                 true);
+GemmKernel SelectProjectionKernel(const QkvLinearA32W32KernelArgs& args,
+                                  int64_t n, int64_t output_col_stride) noexcept {
+    const GemmArgs gemm{
+            .m = args.row_count,
+            .n = n,
+            .k = args.in_features,
+            .a_k_stride = args.input_col_stride,
+            .b_k_stride = 1,
+            .c_n_stride = output_col_stride,
+    };
+    // Each identity-packed weight slice is K-contiguous.
+    return RequiresLinearF32Reference(gemm) ? &RunGemmA32B32Ref : &RunGemmA32B32RhsKContigAvx2;
 }
 
 Status BuildQkvLinearF32BoundArgs(const KernelParamsBuildContext& context,
@@ -281,16 +275,10 @@ Status BuildQkvLinearF32BoundArgs(const KernelParamsBuildContext& context,
     AM_RETURN_IF_ERROR(BuildQkvLinearF32IdentityArgs(context, &linear));
     const QkvLinearA32W32BoundArgs bound{
             .linear = linear,
-            .drivers = {
-                    SelectProjectionDriver(linear, linear.q_weight, linear.query,
-                                           linear.q_out_features, linear.query_row_stride,
-                                           linear.query_col_stride),
-                    SelectProjectionDriver(linear, linear.k_weight, linear.key,
-                                           linear.k_out_features, linear.key_row_stride,
-                                           linear.key_col_stride),
-                    SelectProjectionDriver(linear, linear.v_weight, linear.value,
-                                           linear.v_out_features, linear.value_row_stride,
-                                           linear.value_col_stride),
+            .kernels = {
+                    SelectProjectionKernel(linear, linear.q_out_features, linear.query_col_stride),
+                    SelectProjectionKernel(linear, linear.k_out_features, linear.key_col_stride),
+                    SelectProjectionKernel(linear, linear.v_out_features, linear.value_col_stride),
             },
     };
     ::new (params_buffer) QkvLinearA32W32BoundArgs(bound);

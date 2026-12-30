@@ -155,16 +155,16 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
         using namespace cpu::detail;
         const auto* prepared = reinterpret_cast<const cpu::detail::LinearPreparedArgs*>(params.data());
         const bool uses_optimized = !strided && shape.m > 0 && shape.k >= 8 && shape.n > 0;
-        auto expected_driver = uses_optimized ? &RunLinearF32Scalar : &RunLinearF32Ref;
+        auto expected_kernel = uses_optimized ? &RunGemmA32B32Scalar : &RunGemmA32B32Ref;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
         const auto avx2_fma = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
         if (uses_optimized && backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
             // Non-strided plain and packed identity weights both keep a unit
             // weight column stride, so binding selects the K-contiguous entry.
-            expected_driver = &RunLinearF32Avx2RhsKContig;
+            expected_kernel = &RunGemmA32B32RhsKContigAvx2;
         }
 #endif
-        EXPECT_EQ(prepared->driver, expected_driver);
+        EXPECT_EQ(prepared->kernel, expected_kernel);
     }
     ASSERT_TRUE(resolved->fn({.kernel_params = params.data()}).ok());
     std::vector<bool> written(output.size(), false);

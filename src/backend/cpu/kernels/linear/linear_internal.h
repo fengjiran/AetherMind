@@ -38,52 +38,26 @@ struct LinearArgs {
     int64_t output_col_stride{1};
 };
 
-/// @brief Binding-time driver for one FP32 Linear invocation.
-using LinearDriver = Status (*)(const LinearArgs&) noexcept;
-
-/// @brief Binding-specialized F32 Linear invocation. The code pointer borrows the
-///        same backend/library lifetime as the descriptor that prepared it.
+/// @brief FP32 GEMM arguments and entry selected when the Linear views are bound.
 struct LinearPreparedArgs {
-    LinearArgs linear{};
-    LinearDriver driver = nullptr;
+    GemmArgs gemm{};
+    GemmKernel kernel = nullptr;
 };
 
-/// @brief Selects the binding-time driver for validated FP32 Linear args.
-///
-/// The frozen reference conditions (empty extents, short K, non-unit
-/// activation/output column strides, generic weight layouts) are applied
-/// first. When `allow_avx2` is set in an AVX2/FMA build, the GEMM layout
-/// selector binds the K- or N-contiguous entry; every other supported layout
-/// keeps the scalar driver.
-LinearDriver SelectLinearF32Driver(const LinearArgs& args,
-                                   bool allow_avx2) noexcept;
-
-/// @brief Runs the scalar FP32 Linear reference kernel through the GEMM
-///        double-accumulation oracle.
-///
-/// `args` must have been produced by the binding-time params builder. A zero
-/// `row_count` or `out_features` is a no-op. With zero `in_features`, the
-/// kernel writes zero to every output element without reading input or weight.
-Status RunLinearF32Ref(const LinearArgs& args) noexcept;
+/// @brief Whether FP32 Linear binds the double-accumulation reference.
+constexpr bool RequiresLinearF32Reference(const GemmArgs& args) noexcept {
+    // The reference also avoids the measured small-M regression when K has no SIMD body.
+    return args.m == 0 || args.n == 0 || args.k == 0 ||
+           (args.k < 8 && (args.m <= 8 || args.n < 16)) ||
+           args.a_k_stride != 1 || args.c_n_stride != 1 ||
+           (args.b_k_stride != 1 && args.b_n_stride != 1);
+}
 
 /// @brief Runs Linear as FP32 GEMM with a logical transpose of the weight.
 ///
 /// The scalar GEMM accumulates in FP32 for supported strides and uses the
 /// double-accumulation reference for zero K and other legal strides.
 Status RunLinearF32Scalar(const LinearArgs& args) noexcept;
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief Runs FP32 Linear through the K-contiguous RHS AVX2/FMA GEMM entry.
-///
-/// Binding selects this driver only when the bound strides satisfy the entry's
-/// K-contiguous contract.
-Status RunLinearF32Avx2RhsKContig(const LinearArgs& args) noexcept;
-
-/// @brief Runs FP32 Linear through the N-contiguous RHS AVX2/FMA GEMM entry.
-///
-/// Binding selects this driver only when the bound strides satisfy the entry's
-/// N-contiguous contract.
-Status RunLinearF32Avx2RhsNContig(const LinearArgs& args) noexcept;
-#endif
 
 /// @brief Runs the scalar FP32-accumulating F16 Linear reference kernel.
 ///
@@ -106,19 +80,12 @@ Status RunLinearF32Bf16Avx2Fma(const LinearArgs& args) noexcept;
 Status RunLinearF32F16Avx2Fma(const LinearArgs& args) noexcept;
 #endif
 
-/// @brief Whether `args`' six Linear strides fit one GEMM contract.
-///
-/// Params builders must reject the inexpressible combinations; the execution
-/// time conversion in MakeLinearGemmArgs is then a pure restatement.
-constexpr bool IsGemmContractExpressible(const LinearArgs& args) noexcept {
-    return IsSupportedGemmStridePair(args.input_row_stride, args.input_col_stride) &&
-           IsSupportedGemmStridePair(args.weight_row_stride, args.weight_col_stride) &&
-           IsSupportedGemmStridePair(args.output_row_stride, args.output_col_stride);
-}
-
 inline GemmArgs MakeLinearGemmArgs(const LinearArgs& args) noexcept {
     AM_DCHECK(args.row_count == 0 || args.out_features == 0 ||
-              IsGemmContractExpressible(args));
+              IsSupportedGemmStridePair(
+                      args.input_row_stride, args.input_col_stride,
+                      args.weight_col_stride, args.weight_row_stride,
+                      args.output_row_stride, args.output_col_stride));
     // Linear stores W as [N, K], while GEMM addresses its RHS as [K, N].
     return GemmArgs{
             .a = args.input,

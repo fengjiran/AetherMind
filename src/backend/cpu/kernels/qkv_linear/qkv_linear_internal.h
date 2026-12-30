@@ -4,7 +4,6 @@
 #include "aethermind/base/status.h"
 #include "aethermind/dtypes/data_type.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
-#include "backend/cpu/kernels/linear/linear_internal.h"
 
 #include <array>
 #include <cstddef>
@@ -46,10 +45,10 @@ struct QkvLinearA32W32KernelArgs {
     int64_t value_col_stride{1};
 };
 
-/// @brief Prepared FP32 QKV args with one binding-time Linear driver per projection.
+/// @brief Prepared FP32 QKV args with one bound GEMM entry per projection.
 struct QkvLinearA32W32BoundArgs {
     QkvLinearA32W32KernelArgs linear{};
-    std::array<LinearDriver, 3> drivers{};
+    std::array<GemmKernel, 3> kernels{};
 };
 
 /// @brief Executes the compute-ready scalar FP32 QKV projection.

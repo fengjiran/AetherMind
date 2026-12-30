@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | prepared Linear（plain） | 权重按 `[N,K]` 视图；A 的 K 与 C 的 N 非单位步长时不可走 AVX2 | `row_count==0` / `out_features==0` / `in_features==0`、短 K（`k<8` 且 `m<=8` 或 `n<16`）落到 reference | FP32 | 绑定期选（[linear_entry.cpp](../../../src/backend/cpu/kernels/linear/linear_entry.cpp)）：reference 条件优先，其次 selector → K/N 专用入口，AVX2 不可用时 scalar；driver 存入 prepared 参数 |
 | prepared Linear（packed identity） | identity 布局 `weight_col_stride == 1`，按 K 连续处理 | 同 plain | FP32 | 同 plain；B-panel candidate 走 `BuildLinearF32BpanelArgs` → `RunGemmA32B32PackedB` |
-| QKV identity AVX2 | 三个投影各自输出指针与行列 stride；权重 `[N,K]` K 连续 | `row_count==0` 为 no-op；其余维度由参数构建校验 | FP32 | 绑定期按投影选择 `LinearDriver`（K/N 专用入口或 scalar/reference），执行期直调（[qkv_linear_a32_optimized.cpp](../../../src/backend/cpu/kernels/qkv_linear/qkv_linear_a32_optimized.cpp)） |
+| QKV identity AVX2 | 三个投影各自输出指针与行列 stride；权重 `[N,K]` K 连续 | `row_count==0` 为 no-op；其余维度由参数构建校验 | FP32 | 按投影绑定 K 连续 GEMM 或 reference，执行期调用已绑定的入口（[qkv_linear_a32_optimized.cpp](../../../src/backend/cpu/kernels/qkv_linear/qkv_linear_a32_optimized.cpp)） |
 | GateUp identity AVX2 | 同上（gate/up 两个投影） | 同上 | FP32 | 同 QKV，绑定期按投影选 driver（[gate_up_linear_a32_optimized.cpp](../../../src/backend/cpu/kernels/gate_up_linear/gate_up_linear_a32_optimized.cpp)） |
 | QKV / GateUp packed | 独立 `PackedGemmF32Args`，不参与 plain 布局选择 | 遵循 packed-B 合同 | FP32 | 绑定期选 scan/blocked/reference（`PlanPackedB`）→ `RunGemmA32B32PackedB` |
 | QKV / GateUp reference | 逐投影 `[N,K]` 视图 | 空输出为 no-op | FP32 双累加 | 注册的 reference 入口 |

@@ -7,6 +7,7 @@
 #include "aethermind/backend/kernel_types.h"
 #include "aethermind/base/check.h"
 #include "aethermind/operators/op_params.h"
+#include "backend/cpu/kernels/linear/linear_internal.h"
 #include "gate_up_linear_internal.h"
 #include "utils/overflow_check.h"
 
@@ -223,25 +224,18 @@ Status BuildGateUpLinearF32IdentityArgs(const KernelParamsBuildContext& context,
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-LinearDriver SelectProjectionDriver(const GateUpLinearA32W32KernelArgs& args,
-                                    const float* weight, float* output, int64_t n,
-                                    int64_t output_row_stride,
-                                    int64_t output_col_stride) noexcept {
-    return SelectLinearF32Driver(LinearArgs{
-                                         .input = reinterpret_cast<const std::byte*>(args.input),
-                                         .weight = reinterpret_cast<const std::byte*>(weight),
-                                         .output = reinterpret_cast<std::byte*>(output),
-                                         .row_count = args.row_count,
-                                         .in_features = args.in_features,
-                                         .out_features = n,
-                                         .input_row_stride = args.input_row_stride,
-                                         .input_col_stride = args.input_col_stride,
-                                         .weight_row_stride = args.in_features,
-                                         .weight_col_stride = 1,
-                                         .output_row_stride = output_row_stride,
-                                         .output_col_stride = output_col_stride,
-                                 },
-                                 true);
+GemmKernel SelectProjectionKernel(const GateUpLinearA32W32KernelArgs& args,
+                                  int64_t n, int64_t output_col_stride) noexcept {
+    const GemmArgs gemm{
+            .m = args.row_count,
+            .n = n,
+            .k = args.in_features,
+            .a_k_stride = args.input_col_stride,
+            .b_k_stride = 1,
+            .c_n_stride = output_col_stride,
+    };
+    // Each identity-packed weight slice is K-contiguous.
+    return RequiresLinearF32Reference(gemm) ? &RunGemmA32B32Ref : &RunGemmA32B32RhsKContigAvx2;
 }
 
 Status BuildGateUpLinearF32BoundArgs(const KernelParamsBuildContext& context,
@@ -250,13 +244,9 @@ Status BuildGateUpLinearF32BoundArgs(const KernelParamsBuildContext& context,
     AM_RETURN_IF_ERROR(BuildGateUpLinearF32IdentityArgs(context, &linear));
     const GateUpLinearA32W32BoundArgs bound{
             .linear = linear,
-            .drivers = {
-                    SelectProjectionDriver(linear, linear.gate_weight, linear.gate,
-                                           linear.gate_out_features, linear.gate_row_stride,
-                                           linear.gate_col_stride),
-                    SelectProjectionDriver(linear, linear.up_weight, linear.up,
-                                           linear.up_out_features, linear.up_row_stride,
-                                           linear.up_col_stride),
+            .kernels = {
+                    SelectProjectionKernel(linear, linear.gate_out_features, linear.gate_col_stride),
+                    SelectProjectionKernel(linear, linear.up_out_features, linear.up_col_stride),
             },
     };
     ::new (params_buffer) GateUpLinearA32W32BoundArgs(bound);

@@ -667,14 +667,14 @@ TEST(CPUKernelLinear, BindsNContigWeightsForAvailableIsa) {
             using namespace cpu::detail;
             LinearPreparedArgs bound;
             std::memcpy(&bound, prepared->storage.data(), sizeof(bound));
-            auto expected_driver = &RunLinearF32Scalar;
+            auto expected_kernel = &RunGemmA32B32Scalar;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
             if (CpuBackend(policy).cpu_capabilities().effective_features.ContainsAll(
                         CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}))) {
-                expected_driver = &RunLinearF32Avx2RhsNContig;
+                expected_kernel = &RunGemmA32B32RhsNContigAvx2;
             }
 #endif
-            EXPECT_EQ(bound.driver, expected_driver);
+            EXPECT_EQ(bound.kernel, expected_kernel);
             std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
             const Status status = RunLinearEntry(*kernel, *prepared);
             ASSERT_TRUE(status.ok()) << status.ToString();

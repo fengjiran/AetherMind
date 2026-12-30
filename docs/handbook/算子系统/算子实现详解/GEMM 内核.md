@@ -16,7 +16,7 @@
 - [gemm_a16_b16_avx512fp16.cpp](../../../../src/backend/cpu/kernels/gemm/gemm_a16_b16_avx512fp16.cpp)
 - [linear_internal.h](../../../../src/backend/cpu/kernels/linear/linear_internal.h)
 - [linear_a32_w32_scalar.cpp](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp)
-- [linear_a32_w32_avx2.cpp](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp)
+- [gemm_a32_b32_policy.h](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)
 - [linear_a32_optimized.cpp](../../../../src/backend/cpu/kernels/linear/linear_a32_optimized.cpp)
 - [linear_entry.cpp](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp)
 - [cpu_packed_weight_layout.h](../../../../include/aethermind/backend/cpu/cpu_packed_weight_layout.h)
@@ -96,8 +96,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 | `gemm_a16_b16_avx512bf16.cpp` | AVX-512 BF16 原生点积 | 仅通过 `IsBf16NativeDotProductSafe` 的域走原生指令 |
 | `gemm_a16_b16_avx512fp16.cpp` | AVX-512 FP16 widening + F32 FMA | FP16 乘积在 F32 中精确，无额外域检查 |
 | `linear_internal.h` | Linear 参数/驱动契约与 Linear 参数到 `GemmArgs` 的逻辑权重转置适配 | `MakeLinearGemmArgs` 只做字段映射，不做形状分类 |
-| `linear_a32_w32_scalar.cpp` | F32 scalar wrapper，调用 `RunGemmA32B32Scalar` | 不复制 GEMM 逻辑 |
-| `linear_a32_w32_avx2.cpp` | F32 K/N 连续 GEMM 入口的 Linear 适配（绑定期选择） | ISA 隔离在独立翻译单元 |
+| `linear_a32_w32_scalar.cpp` | QKV 和 Gate-Up 的 F32 scalar wrapper | 调用 `RunGemmA32B32Scalar` |
 | `linear_a32_optimized.cpp` | B16 BF16/F16 AVX2 wrapper 与 reference fallback | F32 适配不再位于此文件 |
 | `linear_entry.cpp` | binding 期冻结 driver、注册 descriptor | 热路径不查 registry、不做 shape 分类 |
 
@@ -145,9 +144,8 @@ graph TB
 **图示来源**
 - [gemm_internal.h:24-225](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L24-L225)
 - [gemm_avx2_internal.h:23-824](../../../../src/backend/cpu/kernels/gemm/gemm_avx2_internal.h#L23-L824)
-- [linear_internal.h:115-144](../../../../src/backend/cpu/kernels/linear/linear_internal.h#L115-L144)
+- [linear_internal.h](../../../../src/backend/cpu/kernels/linear/linear_internal.h)
 - [linear_a32_w32_scalar.cpp:1-9](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp#L1-L9)
-- [linear_a32_w32_avx2.cpp:1-15](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp#L1-L15)
 
 **章节来源**
 - [gemm_internal.h:1-225](../../../../src/backend/cpu/kernels/gemm/gemm_internal.h#L1-L225)
@@ -305,22 +303,20 @@ Linear 参数到 GEMM 参数的字段映射由 `MakeLinearGemmArgs` 完成，不
 | `output_row_stride` | `ldc` |
 | `output_col_stride` | `c_n_stride` |
 
-`MakeLinearGemmArgs` 把 Linear 的输入/权重/输出行列 stride 直接映射为六个 `GemmArgs` stride（权重 `[N,K]` 时 B 的 K 轴为单位 stride）；绑定期要求每个被访问操作数的行/列 stride 对至少有一个为 1，双非单位 stride 布局返回 `InvalidArgument`。输入或输出列 stride 非 1 时，绑定层按既有规则改选 reference driver；reference driver 也通过 `MakeLinearGemmArgs` 复用 `RunGemmA32B32Ref`。
+`MakeLinearGemmArgs` 将 Linear 的输入、权重和输出映射为 `GemmArgs`，用 stride 表达权重的逻辑转置。绑定期要求每个被访问操作数的行/列 stride 至少有一个为 1，双非单位 stride 布局返回 `InvalidArgument`。
 
-`BuildLinearF32OptimizedArgs<Packed, Native>` 通过共享的 `SelectLinearF32Driver` 选择：
+`BuildLinearF32OptimizedArgs<Packed, Native>` 将 `GemmArgs` 和所选入口一起保存。
 
-1. 若 `row_count == 0 || out_features == 0 || in_features == 0`、K 很小且 M/N 也小、或输入或输出列 stride 非 1，则冻结为 `RunLinearF32Ref`；
-2. 否则若编译期有 AVX2/FMA 且 `allow_avx2`：按 `SelectF32RhsContiguityAvx2` 绑定 K 连续 `RunLinearF32Avx2RhsKContig` 或 N 连续 `RunLinearF32Avx2RhsNContig`；
-3. 其余保持 `RunLinearF32Scalar`。
+1. 空维度、短 K 条件或输入或输出列 stride 非 1 时绑定 `RunGemmA32B32Ref`。
+2. 其余合法视图在 AVX2 descriptor 下通过 `SelectGemmA32B32Avx2` 选择 K 连续、N 连续或 scalar GEMM。
+3. scalar descriptor 对其余合法视图绑定 `RunGemmA32B32Scalar`。
 
-这里的“K 很小”条件是 `in_features < 8 && (row_count <= 8 || out_features < 16)`；N 连续 AVX2 的条件是 `K >= 8` 且 `M == 1 ? N >= 64 : N >= 8`。原因是极短 K 没有足够的向量主体，单行窄 N 与不足一个 8-lane 向量的形状仍由 scalar 更划算；通过该谓词后，小 M、窄 N 与常规多行策略由 `PlanF32NContigAvx2` 选择。
+短 K 条件是 `in_features < 8 && (row_count <= 8 || out_features < 16)`。N 连续 AVX2 的形状门槛由 `CanUseF32NContigAvx2` 定义。通过门槛后，`PlanF32NContigAvx2` 决定分块和尾部处理。
 
 **章节来源**
-- [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)
-- [linear_internal.h:115-144](../../../../src/backend/cpu/kernels/linear/linear_internal.h#L115-L144)
-- [linear_a32_w32_scalar.cpp:1-9](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_scalar.cpp#L1-L9)
-- [linear_a32_w32_avx2.cpp:1-15](../../../../src/backend/cpu/kernels/linear/linear_a32_w32_avx2.cpp#L1-L15)
-- [linear_internal.h:20-43](../../../../src/backend/cpu/kernels/linear/linear_internal.h#L20-L43)
+- [linear_entry.cpp](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp)
+- [linear_internal.h](../../../../src/backend/cpu/kernels/linear/linear_internal.h)
+- [gemm_a32_b32_policy.h](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_policy.h)
 
 ### descriptor 与优先级
 

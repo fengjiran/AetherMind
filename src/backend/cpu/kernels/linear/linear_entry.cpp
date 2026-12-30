@@ -20,36 +20,6 @@
 
 namespace aethermind::cpu::detail {
 
-LinearDriver SelectLinearF32Driver(const LinearArgs& args,
-                                   bool allow_avx2) noexcept {
-    // No K-vector body exists here; prepared A/B evidence showed a material
-    // small-M regression. Freeze the compatible oracle rather than dispatching
-    // through the SIMD driver on every execution. Empty outputs also avoid all
-    // input pointer arithmetic, including the native driver's row setup.
-    if (args.row_count == 0 || args.out_features == 0 || args.in_features == 0 ||
-        (args.in_features < 8 && (args.row_count <= 8 || args.out_features < 16)) ||
-        args.input_col_stride != 1 || args.output_col_stride != 1 ||
-        (args.weight_col_stride != 1 && args.weight_row_stride != 1)) {
-        return &RunLinearF32Ref;
-    }
-
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-    if (allow_avx2) {
-        switch (SelectF32RhsContiguityAvx2(MakeLinearGemmArgs(args))) {
-            case F32RhsContiguity::kKContig:
-                return &RunLinearF32Avx2RhsKContig;
-            case F32RhsContiguity::kNContig:
-                return &RunLinearF32Avx2RhsNContig;
-            case F32RhsContiguity::kUnsupported:
-                break;
-        }
-    }
-#else
-    static_cast<void>(allow_avx2);
-#endif
-    return &RunLinearF32Scalar;
-}
-
 namespace {
 
 Status BuildLinearF32Args(const KernelParamsBuildContext& context,
@@ -925,15 +895,25 @@ Status BuildLinearF32OptimizedArgs(const KernelParamsBuildContext& context, void
     } else {
         AM_RETURN_IF_ERROR(BuildLinearF32Args(context, &bound));
     }
-    const LinearDriver driver = SelectLinearF32Driver(bound, Native);
-    ::new (params_buffer) LinearPreparedArgs{bound, driver};
+    const GemmArgs gemm = MakeLinearGemmArgs(bound);
+    GemmKernel kernel = &RunGemmA32B32Scalar;
+    if (RequiresLinearF32Reference(gemm)) {
+        kernel = &RunGemmA32B32Ref;
+    }
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+    else if constexpr (Native) {
+        kernel = SelectGemmA32B32Avx2(gemm);
+    }
+#endif
+    ::new (params_buffer) LinearPreparedArgs{gemm, kernel};
     return Status::Ok();
 }
 
-Status LinearF32ScalarEntry(const KernelContext& ctx) noexcept {
+Status LinearF32Entry(const KernelContext& ctx) noexcept {
     const auto* args = static_cast<const LinearPreparedArgs*>(ctx.kernel_params);
-    AM_DCHECK(args != nullptr && args->driver != nullptr);
-    return args->driver(args->linear);
+    AM_DCHECK(args != nullptr && args->kernel != nullptr);
+    args->kernel(args->gemm);
+    return Status::Ok();
 }
 
 Status LinearF32F16ReferenceEntry(const KernelContext& ctx) noexcept {
@@ -999,7 +979,7 @@ AM_REGISTER_KERNEL(
                         .weight_format = WeightFormat::kPlain,
                         .phase = ExecPhase::kBoth,
                 },
-                .kernel_func = &LinearF32ScalarEntry,
+                .kernel_func = &LinearF32Entry,
                 .priority = 10,
                 .params_size = sizeof(LinearPreparedArgs),
                 .params_builder = &BuildLinearF32OptimizedArgs<false, false>,
@@ -1093,7 +1073,7 @@ AM_REGISTER_KERNEL(
                         .phase = ExecPhase::kBoth,
                 },
                 .packing_recipe = CpuIdentityPackingRecipe(),
-                .kernel_func = &LinearF32ScalarEntry,
+                .kernel_func = &LinearF32Entry,
                 .priority = 10,
                 .params_size = sizeof(LinearPreparedArgs),
                 .params_builder = &BuildLinearF32OptimizedArgs<true, false>,
@@ -1416,13 +1396,6 @@ AM_REGISTER_KERNEL(
 namespace {
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status LinearF32Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const LinearPreparedArgs*>(ctx.kernel_params);
-    AM_DCHECK(args != nullptr && args->driver != nullptr);
-    return args->driver(args->linear);
-}
-#endif
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status LinearF32Bf16Avx2FmaEntry(const KernelContext& ctx) noexcept {
     const auto* args = static_cast<const LinearArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
@@ -1466,12 +1439,12 @@ KernelDef LinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(
         CpuLinearF32Avx2Optimized,
-        (LinearOptimizedDef<false, false>(DataType::Float32(), &LinearF32Avx2FmaEntry,
+        (LinearOptimizedDef<false, false>(DataType::Float32(), &LinearF32Entry,
                                           &BuildLinearF32OptimizedArgs<false, true>, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
                                           "cpu::linear_f32_w32_avx2_fma")))
 AM_REGISTER_KERNEL(
         CpuLinearF32PackedIdentityAvx2Optimized,
-        (LinearOptimizedDef<false, true>(DataType::Float32(), &LinearF32Avx2FmaEntry,
+        (LinearOptimizedDef<false, true>(DataType::Float32(), &LinearF32Entry,
                                          &BuildLinearF32OptimizedArgs<true, true>, CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
                                          "cpu::linear_f32_w32_packed_identity_avx2_fma")))
 #endif

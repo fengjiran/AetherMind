@@ -305,25 +305,34 @@ void RunKContigRawRowsPanelizedAvx2(const GemmArgs& args, int64_t nb, int64_t nc
     const auto* const rhs_data = reinterpret_cast<const float*>(args.b);
     auto* const out_data = reinterpret_cast<float*>(args.c);
     const int64_t lhs_m_stride = args.a_m_stride;
-    const int64_t lhs_k_stride = args.a_k_stride;
     const int64_t rhs_n_stride = args.b_n_stride;
-    const int64_t rhs_k_stride = args.b_k_stride;
     const int64_t output_m_stride = args.c_m_stride;
-    const int64_t output_n_stride = args.c_n_stride;
     const auto* const rhs = rhs_data + nb * rhs_n_stride;
-    auto* const out = out_data + nb * output_n_stride;
+    auto* const output = out_data + nb;
     for (int64_t kb = 0; kb < args.k; kb += kGemmAvx2PanelKC) {
         const int64_t kc = std::min(kGemmAvx2PanelKC, args.k - kb);
-        const float* const lhs = lhs_data + kb * lhs_k_stride;
-        const float* const rhs_panel = rhs + kb * rhs_k_stride;
+        const float* const lhs = lhs_data + kb;
+        const float* const rhs_panel = rhs + kb;
         if (kb == 0) {
-            RunKContigRawRowsSliceAvx2<false>(
-                    lhs, rhs_panel, out, args.m, lhs_m_stride, rhs_n_stride,
-                    output_m_stride, kc, nc);
+            RunKContigRawRowsSliceAvx2<false>(lhs,
+                                              rhs_panel,
+                                              output,
+                                              args.m,
+                                              lhs_m_stride,
+                                              rhs_n_stride,
+                                              output_m_stride,
+                                              kc,
+                                              nc);
         } else {
-            RunKContigRawRowsSliceAvx2<true>(
-                    lhs, rhs_panel, out, args.m, lhs_m_stride, rhs_n_stride,
-                    output_m_stride, kc, nc);
+            RunKContigRawRowsSliceAvx2<true>(lhs,
+                                             rhs_panel,
+                                             output,
+                                             args.m,
+                                             lhs_m_stride,
+                                             rhs_n_stride,
+                                             output_m_stride,
+                                             kc,
+                                             nc);
         }
     }
 }

@@ -211,36 +211,35 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             __m256 sec10 = _mm256_setzero_ps();
             __m256 sec11 = _mm256_setzero_ps();
             for (; inner + 16 <= k; inner += 16) {
-                const int64_t next_inner = inner + 8;
                 const __m256 a0 = _mm256_loadu_ps(l0 + inner);
-                const __m256 a0_next = _mm256_loadu_ps(l0 + next_inner);
+                const __m256 a0_sec = _mm256_loadu_ps(l0 + inner + 8);
                 const __m256 b0 = _mm256_loadu_ps(r0 + inner);
-                const __m256 b0_next = _mm256_loadu_ps(r0 + next_inner);
+                const __m256 b0_sec = _mm256_loadu_ps(r0 + inner + 8);
 
                 s00 = _mm256_fmadd_ps(a0, b0, s00);
-                sec00 = _mm256_fmadd_ps(a0_next, b0_next, sec00);
+                sec00 = _mm256_fmadd_ps(a0_sec, b0_sec, sec00);
 
                 if constexpr (Cols >= 2) {
                     s01 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r1 + inner), s01);
-                    sec01 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r1 + next_inner), sec01);
+                    sec01 = _mm256_fmadd_ps(a0_sec, _mm256_loadu_ps(r1 + inner + 8), sec01);
                 }
 
                 if constexpr (Cols >= 4) {
                     s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
-                    sec02 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r2 + next_inner), sec02);
+                    sec02 = _mm256_fmadd_ps(a0_sec, _mm256_loadu_ps(r2 + inner + 8), sec02);
                     s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
-                    sec03 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r3 + next_inner), sec03);
+                    sec03 = _mm256_fmadd_ps(a0_sec, _mm256_loadu_ps(r3 + inner + 8), sec03);
                 }
 
                 if constexpr (Rows == 2) {
                     const __m256 a1 = _mm256_loadu_ps(l1 + inner);
-                    const __m256 a1_next = _mm256_loadu_ps(l1 + next_inner);
+                    const __m256 a1_sec = _mm256_loadu_ps(l1 + inner + 8);
                     s10 = _mm256_fmadd_ps(a1, b0, s10);
-                    sec10 = _mm256_fmadd_ps(a1_next, b0_next, sec10);
+                    sec10 = _mm256_fmadd_ps(a1_sec, b0_sec, sec10);
 
                     if constexpr (Cols == 2) {
                         s11 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(r1 + inner), s11);
-                        sec11 = _mm256_fmadd_ps(a1_next, _mm256_loadu_ps(r1 + next_inner), sec11);
+                        sec11 = _mm256_fmadd_ps(a1_sec, _mm256_loadu_ps(r1 + inner + 8), sec11);
                     }
                 }
             }
@@ -369,7 +368,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         const float a0 = l0[inner];
         const float a1 = Rows >= 2 ? l1[inner] : 0.0f;
         const float a2 = Rows >= 3 ? l2[inner] : 0.0f;
-        auto accumulate_column = [&](float b, float& sum0, float& sum1, float& sum2) noexcept {
+        auto accumulate_col = [&](float b, float& sum0, float& sum1, float& sum2) noexcept {
             sum0 += a0 * b;
             if constexpr (Rows >= 2) {
                 sum1 += a1 * b;
@@ -380,22 +379,22 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             }
         };
 
-        accumulate_column(r0[inner], o00, o10, o20);
+        accumulate_col(r0[inner], o00, o10, o20);
         if constexpr (Cols >= 2) {
-            accumulate_column(r1[inner], o01, o11, o21);
+            accumulate_col(r1[inner], o01, o11, o21);
         }
 
         if constexpr (Cols >= 4) {
-            accumulate_column(r2[inner], o02, o12, o22);
-            accumulate_column(r3[inner], o03, o13, o23);
+            accumulate_col(r2[inner], o02, o12, o22);
+            accumulate_col(r3[inner], o03, o13, o23);
         }
     }
 
-    auto store_value = [](float& destination, float value) noexcept {
+    auto store_value = [](float& dst, float value) noexcept {
         if constexpr (Accumulate) {
-            destination += value;
+            dst += value;
         } else {
-            destination = value;
+            dst = value;
         }
     };
 

@@ -225,7 +225,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                     sec01 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r1 + next_inner), sec01);
                 }
 
-                if constexpr (Cols == 4) {
+                if constexpr (Cols >= 4) {
                     s02 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r2 + inner), s02);
                     sec02 = _mm256_fmadd_ps(a0_next, _mm256_loadu_ps(r2 + next_inner), sec02);
                     s03 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(r3 + inner), s03);
@@ -302,7 +302,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
                 }
             }
 
-            if constexpr (Cols == 4) {
+            if constexpr (Cols >= 4) {
                 const __m256 b2 = _mm256_loadu_ps(r2 + inner);
                 s02 = _mm256_fmadd_ps(a0, b2, s02);
                 s12 = _mm256_fmadd_ps(a1, b2, s12);
@@ -336,7 +336,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
         o01 = HorizontalSumAvx2(s01);
     }
 
-    if constexpr (Cols == 4) {
+    if constexpr (Cols >= 4) {
         o02 = HorizontalSumAvx2(s02);
         o03 = HorizontalSumAvx2(s03);
     }
@@ -347,7 +347,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             o11 = HorizontalSumAvx2(s11);
         }
 
-        if constexpr (Cols == 4) {
+        if constexpr (Cols >= 4) {
             o12 = HorizontalSumAvx2(s12);
             o13 = HorizontalSumAvx2(s13);
         }
@@ -359,7 +359,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             o21 = HorizontalSumAvx2(s21);
         }
 
-        if constexpr (Cols == 4) {
+        if constexpr (Cols >= 4) {
             o22 = HorizontalSumAvx2(s22);
             o23 = HorizontalSumAvx2(s23);
         }
@@ -385,7 +385,7 @@ void ComputeF32KContigTileAvx2(const float* lhs,
             accumulate_column(r1[inner], o01, o11, o21);
         }
 
-        if constexpr (Cols == 4) {
+        if constexpr (Cols >= 4) {
             accumulate_column(r2[inner], o02, o12, o22);
             accumulate_column(r3[inner], o03, o13, o23);
         }

@@ -13,4 +13,4 @@ A32/B32 候选沿用对应 GEMM 入口的数值合同。FP32 归约中的舍入�
 
 基准通过 `CpuBackend::PrepareKernel` 与同一 params builder 准备参数，计时覆盖稳态内核执行。过滤 `BM_MatMulA32B32Prepared` 可运行矩阵形状、批量和 B 布局的对照。
 
-[QHIHOGQ 单机验证记录](benchmarks/qhihogq-matmul.md)
+[QHIHOGQ 单机验证记录](benchmarks/qhihogq-matmul.md) · [DESKTOP-54H5MMI 单机验证记录](benchmarks/desktop-54h5mmi-matmul.md)

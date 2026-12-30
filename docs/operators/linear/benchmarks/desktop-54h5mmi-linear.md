@@ -82,3 +82,24 @@
 - raw：`benchmark-results/operators/linear/20261117T084348Z_cab0c145_54h5mmi_cpu02-03/` 的索引、summary 与验证 XML；完整不可变二进制、prepared/model/fusion/ISA 数据关联到同批 `benchmark-results/operators/gemm/20261117T084348Z_cab0c145_54h5mmi_cpu02-03/`。全部为本地 gitignored 留存，无远端 retention。
 - 命令：`collect_prepared.py prepared|msweep|fusion`、`collect_models.py` 及每 phase 的 `commands.json` 保留精确参数；不是脱离上下文的加速数字。
 - 结论：**Accepted（CPU-02，本机、已记录精度/layout/workload 范围）**。其他平台/ISA 未验收的组合仍 not-run；模型质量与产品 7B 门禁继续独立。
+
+## F32 Linear 直接绑定 GEMM 入口
+
+- 比较本机 F32 plain、identity-packed、QKV 和 Gate-Up 的已绑定 hot 路径。单独测量 plain 绑定时延，检查将参数转换移到绑定期后的影响。
+- 基线是改动前保存的 `build/src/libAetherMind.so`。候选以 `c3eead61` 为基点，沿用 GCC 14.2、Release `-O3 -DNDEBUG` 和同一构建目录。候选补丁、两份库、共享的 benchmark 可执行文件及校验和随原始数据保存。两侧实际 descriptor 和融合 recipe 一致。
+- 使用 `taskset -c 0` 和各自的 `LD_LIBRARY_PATH` 启动 `aethermind_benchmark`，每进程 3 次 repetitions，预热 0.005 s，最短计时 0.02 s。先收集 4 对 A/A，再交替 A→B 和 B→A 收集 4 对 A/B。表内为进程 CPU time 中位数，配对差值以 A 为分母，负值表示 B 更快。
+- 默认构建通过 747 项聚焦测试，关闭 AVX2 的构建通过 478 项相关测试。两种配置均通过 `fixture.cpu_isa_build`。benchmark 的独立数值对照全部通过。
+
+| Workload（M/K/N） | A | B | A/A 配对范围 | A/B 配对范围 | A/B 配对中位数 |
+|---|---:|---:|---:|---:|---:|
+| Plain ref 1/7/5 | 17.09 ns | 14.85 ns | −24.03% 至 +0.79% | −15.89% 至 −12.75% | −14.35% |
+| Plain AVX2 1/33/31 | 75.72 ns | 59.18 ns | −11.60% 至 −0.60% | −28.26% 至 −14.85% | −23.15% |
+| Plain AVX2 1/4096/4096 | 2.886 ms | 2.752 ms | −14.77% 至 +5.91% | −11.90% 至 +7.55% | −4.87% |
+| Identity AVX2 16/4096/4096 | 6.912 ms | 7.476 ms | −16.39% 至 +1.46% | +3.69% 至 +38.51% | +8.16% |
+| Plain binding 1/33/31 | 350.47 ns | 342.21 ns | −20.65% 至 +0.88% | −10.41% 至 +9.26% | −1.63% |
+| QKV identity AVX2 1/512/512 | 16.49 µs | 15.92 µs | +0.06% 至 +8.46% | −17.34% 至 +5.24% | −3.09% |
+| Gate-Up identity AVX2 1/512/512 | 22.27 µs | 20.42 µs | −10.92% 至 +8.08% | −14.49% 至 +3.05% | −11.86% |
+
+- 对 identity 16/4096/4096 交错补测 6 对 A/A 和 6 对 A/B。A、B 的进程中位数为 7.355 ms 和 7.219 ms，A/A 配对范围为 −7.24% 至 +4.68%，A/B 为 −12.01% 至 +17.84%，配对中位数为 +2.18%。首轮的同向差值在复测中未复现。
+- 原始数据在 `benchmark-results/operators/linear/20261230T161053Z_c3eead61_desktop-54h5mmi_direct-gemm/`，精确参数见 `commands.json`，补测见 `packed-repeat/`。
+- 本机 plain 1/33/31 的候选耗时在四对进程中均下降。较大形状、融合和绑定时延的效应保留为 **Needs More Data**。

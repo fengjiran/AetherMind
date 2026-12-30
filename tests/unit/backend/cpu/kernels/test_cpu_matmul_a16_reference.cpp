@@ -61,7 +61,7 @@ TYPED_TEST(CPUKernelMatMulA16Reference, ExecutesLoweredBroadcastTransposedMatMul
     ASSERT_TRUE(plan.ok()) << plan.status().ToString();
     ASSERT_EQ(plan->steps().size(), 1U);
     EXPECT_EQ(plan->steps().front().kernel.name,
-              dtype.IsFloat16() ? "cpu::matmul_f16_reference" : "cpu::matmul_bf16_reference");
+              dtype.IsFloat16() ? "cpu::matmul_f16_ref" : "cpu::matmul_bf16_ref");
 
     const std::array<TypeParam, 12> lhs{1.0F, 2.0F, 3.0F, 0.0F, 0.0F, 0.0F,
                                         0.0F, -1.0F, 0.0F, 4.0F, 0.0F, 0.0F};

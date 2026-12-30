@@ -92,7 +92,7 @@ $$
 - `M == 0`（任一 leading dim 为 0）或 `N == 0`：成功 no-op，不访问任何指针，也不做输出行重叠/别名校验。
 - `K == 0`：成功，输出全部写 `+0.0F`，不读取 `input` / `weight`（同样豁免别名校验）。
 
-上述行为由 `BuildLinearF32ReferenceArgs` 的显式分支实现（见 6.2），对应测试见 `CPUKernelLinear.Zero*`。
+上述行为由 `BuildLinearF32Args` 的显式分支实现（见 6.2），对应测试见 `CPUKernelLinear.Zero*`。
 
 ---
 

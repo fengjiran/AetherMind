@@ -82,7 +82,7 @@ KV16 near-limit 验收模型（`.models/kv16-acceptance`，2048 capacity）由�
 | GateUpLinear | F32 / F32 / F32 | **unsupported** | `cpu::gate_up_linear_f32_w32_avx2_fma` |
 | GateUpLinear | F32 / F16 / F32 | **unsupported** | `cpu::gate_up_linear_f32_wf16_avx2_fma` |
 | GateUpLinear | F32 / BF16 / F32 | **unsupported** | `cpu::gate_up_linear_f32_wbf16_avx2_fma` |
-| MatMul | F32 / F32 / F32 | `cpu::matmul_f32_avx2_fma`（无 AVX2/FMA 时 `cpu::matmul_f32_scalar`） | **unsupported** |
+| MatMul | F32 / F32 / F32 | `cpu::matmul_f32_avx2`（无 AVX2/FMA 时 `cpu::matmul_f32_scalar`） | **unsupported** |
 | MatMul | F16 / F16 / F16 | `cpu::matmul_f16_ref` | **unsupported** |
 | MatMul | BF16 / BF16 / BF16 | `cpu::matmul_bf16_ref` | **unsupported** |
 

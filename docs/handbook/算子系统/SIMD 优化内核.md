@@ -226,7 +226,7 @@ classDiagram
         +n_blocks
     }
 
-    class RunGemmA32B32Reference
+    class RunGemmA32B32Ref
     class RunGemmA32B32Scalar
     class RunGemmA32B32RhsKContigAvx2
     class RunGemmA32B32RhsNContigAvx2
@@ -235,7 +235,7 @@ classDiagram
     class ComputeF32KContigTileAvx2
     class RunKContigPackBMicroPanelDriverAvx2
 
-    RunGemmA32B32Reference --> GemmArgs : "消费"
+    RunGemmA32B32Ref --> GemmArgs : "消费"
     RunGemmA32B32Scalar --> GemmArgs : "消费"
     RunGemmA32B32RhsKContigAvx2 --> GemmArgs : "消费"
     RunGemmA32B32RhsNContigAvx2 --> GemmArgs : "消费"

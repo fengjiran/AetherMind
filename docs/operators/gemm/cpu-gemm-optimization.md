@@ -43,7 +43,7 @@ CPU-02/03 已建立生产基线。下一轮优先在 **plain / identity-packed**
 
 | 能力 | 当前实现 | 对优化的影响 |
 |---|---|---|
-| GEMM primitive | `RunGemmA32B32Reference`，三重循环，double accumulator，支持二维 stride | correctness baseline，不是性能基线 |
+| GEMM primitive | `RunGemmA32B32Ref`，三重循环，double accumulator，支持二维 stride | correctness baseline，不是性能基线 |
 | scalar optimized | `RunGemmA32B32Scalar` 覆盖 `M=1`、small-M（`M<=8`）与 generic-M；K-contiguous 在 `M>=3,K>=32,N>=32` 时将完整 32 列的临时权重块跨 M 行复用（`M=2` 只有一次 B 遍历，保留 4 列路径），其余形状与尾列使用原有直接点积或 4 列块。N-contiguous 保留单行入口，多行优先取 4 行，再取 2 行和 1 行，在 K panel 内遍历相邻 N 块。前提仍是 lhs K 与 output N 单位 stride 且 RHS K 或 N 连续，`k==0` 与其他布局委托 reference。CPU-03 已接入 plain/identity Linear 与 QKV/GateUp 生产入口，并继续供 AVX2 fallback 消费；MatMul 仍为 reference | N-contiguous 专项仍按其独立机器记录解释；本批主要验收实际 row-major 权重的 K-contiguous 路径；`kScalarSmallMMax=8` 仅用于 K-contiguous 的直接行块分派；仅 `M=1` 与 `M=2` 的 K-contiguous 仍受转置式 4 列上限约束；不能取代 double-accumulation reference oracle |
 | MatMul | FP32 reference；支持 batch broadcast、`transpose_rhs` 和任意已验证 stride | 通用性高，首轮优化不应受其最宽 layout 合同约束 |
 | Linear | plain/identity 按 ISA 选择 scalar/AVX2；binding 冻结具体 Linear driver，小形状与不适合 optimized 的布局保留原 reference；另有 B-panel candidate | identity optimized priority 20，B-panel candidate 10；exact recipe 纳入注册身份，不因 ISA 相同产生去重冲突；candidate 由显式实验入口验证 |
@@ -118,7 +118,7 @@ GEMM driver
 
 ### 4.1 Backend-internal contracts
 
-当前调用参数为非模板 `GemmArgs`：A/B 与 output 使用 `std::byte` 指针，M/N/K 与元素 stride 保持原合同。`RunGemmA32B32Reference`、`RunGemmA32B32Scalar`、`RunGemmA32B32RhsKContigAvx2` 和 `RunGemmA32B32RhsNContigAvx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
+当前调用参数为非模板 `GemmArgs`：A/B 与 output 使用 `std::byte` 指针，M/N/K 与元素 stride 保持原合同。`RunGemmA32B32Ref`、`RunGemmA32B32Scalar`、`RunGemmA32B32RhsKContigAvx2` 和 `RunGemmA32B32RhsNContigAvx2` 明确按 F32 解释存储，内部使用经过调用方验证的 typed pointer；byte 指针不放宽 alignment、对象访问或 dtype 约束。reference 的 double accumulation 与 optimized 的 F32/FMA 归约继续独立。packed-B 仍由独立 `PackedGemmF32Args` 描述 exact F32 布局。此前的参数迁移本身不扩张精度支持；CPU-02 后续补入明确的 A32/F16、A32/BF16 optimized entry，identity 物理字节不变。引用内部头与 `RegistrationKey` 的 C++ 调用方须重新编译。
 
 CPU-03 的 F32 Linear 已使用 `LinearA32W32PreparedArgs { linear, driver }`：params builder 复用原有 layout/alias 验证，在 cold path 冻结 scalar、AVX2 或原 reference；小 K/无 SIMD 主体、空输出与不适合 optimized 的合法布局直接保留 reference 短路径。原始 Linear 参数继续表达端口语义，各 driver 在内部映射到同一 `GemmArgs`（reference 经 `MakeLinearGemmArgs` 复用 `RunGemmA32B32Ref`）；绑定期要求每个被访问操作数的行/列 stride 对至少有一个为 1，双非单位 stride 布局返回 `InvalidArgument`。不新增与 `GemmArgs` 同义的 `GemmProblemF32`，也不引入全局 planner/autotuner。W16 的明确 F16/BF16 entry 与数值 fallback 见 [Linear 方案](../linear/linear-optimization.md)。
 
@@ -145,7 +145,7 @@ FP32 AVX2 的 K 连续路径以 16 列为一组复用原始权重。适用范围
 
 ### 4.3 Scalar optimized 路径
 
-scalar optimized 必须是独立实现，不能修改或覆盖 `RunGemmA32B32Reference`。建议使用 backend-private 的 `RunGemmA32B32ScalarOptimized` 或等价 driver。
+scalar optimized 必须是独立实现，不能修改或覆盖 `RunGemmA32B32Ref`。建议使用 backend-private 的 `RunGemmA32B32ScalarOptimized` 或等价 driver。
 
 优先验证以下机制：
 
@@ -307,7 +307,7 @@ Resolved ISA kernel
 
 ### 6.4 Baseline 与对照
 
-- correctness oracle：`RunGemmA32B32Reference` 或算子 reference kernel；
+- correctness oracle：`RunGemmA32B32Ref` 或算子 reference kernel；
 - performance baseline 为同精度、同 preset、同权重格式下的当前 production driver。reference 对照用于诊断原始差距；
 - scalar candidate：scalar optimized（允许 auto-vectorization；不建设 strict 归因变体）；
 - ISA candidate：AVX2/AVX-512/量化 descriptor；
@@ -413,7 +413,7 @@ runtime thread-pool contract + 单线程证据 ──> 多线程与 NUMA
 
 目标是先建立可重复、可解释的 correctness 与性能事实，不修改 production 优先级。
 
-- 保留 `RunGemmA32B32Reference` 的 double accumulation，作为 correctness oracle；
+- 保留 `RunGemmA32B32Ref` 的 double accumulation，作为 correctness oracle；
 - 明确外部语义为 `C = A × B`；K blocking 所需的 accumulate 仅为 microkernel 内部状态，不扩张成公共 `alpha/beta` API；
 - 新增 prepared Linear/GEMM、packing 和 cache-mode benchmark；
 - 覆盖 Decode/Prefill canonical shapes、tile boundary、zero-size、合法 stride、unaligned pointer、alias/injectivity 和 overflow；
@@ -425,7 +425,7 @@ runtime thread-pool contract + 单线程证据 ──> 多线程与 NUMA
 
 目标是在不依赖显式 SIMD 的前提下，独立验证 loop/layout、address generation、unroll、multi-accumulator 和 scalar register blocking 的收益，同时建立可移植的 optimized fallback。
 
-- 新增独立 `RunGemmA32B32ScalarOptimized` 或等价 backend-private driver，不修改 `RunGemmA32B32Reference`；
+- 新增独立 `RunGemmA32B32ScalarOptimized` 或等价 backend-private driver，不修改 `RunGemmA32B32Ref`；
 - 分别覆盖 N-contiguous 与 K-contiguous RHS，优先优化 `M=1`/small-M；
 - 测试 pointer bumping、K unroll、multi-accumulator 与小型 scalar register block，所有参数由 benchmark 决定；
 - binding time 根据 concrete `M/N/K/stride` 选择 scalar fast driver 或 reference-compatible fallback；

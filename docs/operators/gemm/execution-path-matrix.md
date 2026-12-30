@@ -37,7 +37,7 @@
 
 ## MatMul 接入决策（Step 3）
 
-- 注册 `cpu::matmul_f32_scalar`（priority 10，无 ISA 要求）与 `cpu::matmul_f32_avx2_fma`（priority 20，AVX2+FMA）；F32 reference 函数保留为数值 oracle，不再注册（A16 reference 注册不变）。
+- 注册 `cpu::matmul_f32_scalar`（priority 10，无 ISA 要求）与 `cpu::matmul_f32_avx2`（priority 20，AVX2+FMA）；F32 reference 函数保留为数值 oracle，不再注册（A16 reference 注册不变）。
 - 选路由注册优先级完成：AVX2+FMA host 走 AVX2（batch 循环前选一次布局），其余 host 走 scalar；`IsGemmContractExpressible` 继续在绑定期拒绝不可表达的 stride 组合。
 - 本机微基准（`BM_MatMulA32B32Prepared`，CPU 时间）：`Reference → AVX2` 在 8/1/129/129 K 连续为 55.9 µs → 6.4 µs，4/16/129/65 K 连续为 221.7 µs → 11.8 µs，1/64/256/128 K 连续为 930.5 µs → 42.1 µs；N 连续 4/16/129/65 为 224.9 µs → 13.6 µs。极小的 1/1/3/2 上 AVX2 慢于 reference（17.6 ns vs 12.8 ns），记录为可接受代价。微基准只用于解释 tile 行为，生产路径由解析到的 `Production*` 基准与单测覆盖。
 

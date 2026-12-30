@@ -237,7 +237,7 @@ packed-B 参数在 `GemmArgs` 之上增加 artifact 描述：
 
 | 入口 | 前置条件 | 不满足时 |
 |---|---|---|
-| `RunGemmA32B32Reference` | 任意 reference-legal stride | 无 fallback；自身是 oracle |
+| `RunGemmA32B32Ref` | 任意 reference-legal stride | 无 fallback；自身是 oracle |
 | `RunGemmA32B32Scalar` | `k > 0`、`a_k_stride == 1`、`c_n_stride == 1`，且 RHS K 或 N 连续 | 委托 reference |
 | `RunGemmA32B32RhsKContigAvx2` | `m/n/k > 0`、`a_k_stride == 1`、`b_k_stride == 1`、`c_n_stride == 1`；内部按尺寸选策略并覆盖全部尾部 | 无 fallback；前置条件由调用方保证 |
 | `RunGemmA32B32RhsNContigAvx2` | `m/n/k > 0`、`a_k_stride == 1`、`b_n_stride == 1`、`c_n_stride == 1`；16 列对齐主体 + masked 8 列 AVX2 尾列 | 无 fallback；前置条件由调用方保证 |
@@ -363,7 +363,7 @@ flowchart TD
     NMM -->|否| NBlocked["blocked N AVX2<br/>KC=128、6/4/2/1 行、16 列"]
     RhsN -->|否| Scalar
     Scalar --> ScalarLayout{"k>0 且 A-K/输出-N 单位 stride？"}
-    ScalarLayout -->|否| Ref["RunGemmA32B32Reference"]
+    ScalarLayout -->|否| Ref["RunGemmA32B32Ref"]
     ScalarLayout -->|"RHS K 连续"| KPath{"M"}
     KPath -->|"M=1"| K4["4 列 K-contiguous block"]
     KPath -->|"M≥3 且 N≥32 且 K≥32"| Panel["32×128 转置 panel"]
@@ -409,7 +409,7 @@ C (row-major, M×N) ◄────────────── 覆盖写 / K 
 
 ### F32 reference
 
-`RunGemmA32B32Reference` 是三重循环：行 → 列 → K。每个点积先用 `double` 保存，最后一次窄化为 F32。零 `m/n` 直接返回；零 `k` 写 `+0.0F`。它同时是所有 layout 的最终 fallback，不能作为性能基线。
+`RunGemmA32B32Ref` 是三重循环：行 → 列 → K。每个点积先用 `double` 保存，最后一次窄化为 F32。零 `m/n` 直接返回；零 `k` 写 `+0.0F`。它同时是所有 layout 的最终 fallback，不能作为性能基线。
 
 **章节来源**
 - [gemm_a32_b32_reference.cpp:5-25](../../../../src/backend/cpu/kernels/gemm/gemm_a32_b32_reference.cpp#L5-L25)

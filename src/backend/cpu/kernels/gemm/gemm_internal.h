@@ -156,7 +156,7 @@ void RunGemmA32B32Ref(const GemmArgs& args) noexcept;
 /// reference oracle. It specializes pre-validated M=1, small-M, and generic-M
 /// cases with unit-stride lhs K, unit-stride output N, and either contiguous
 /// RHS K or N. Every other reference-legal layout falls back to
-/// RunGemmA32B32Reference. The N-contiguous driver interleaves N tiles within K
+/// RunGemmA32B32Ref. The N-contiguous driver interleaves N tiles within K
 /// panels, carrying ascending-K FP32 sums through bounded stack storage and
 /// partial output; the first panel overwrites output without reading it.
 /// It uses no intrinsics or heap allocation.

@@ -150,7 +150,7 @@ flowchart TD
 ### 后端内核与 KV16 窄化策略
 CPU 内核入口承担以下职责：
 - 校验激活张量有效性、rank、正维度、正 stride、非空指针与 float 对齐；
-- 构建激活的 StridedAddressFootprint；
+- 构建激活的 StridedAddrFootprint；
 - 根据缓存 dtype 分别构建目标缓存足迹；
 - 证明 K/V 源与 K/V 目标之间无重叠；
 - 校验 append 范围、head_dim 几何、stride 覆盖性与容量边界；
@@ -311,7 +311,7 @@ sequenceDiagram
 KVCacheUpdate 的依赖链如下：
 - 算子推断依赖 `TensorSpec`、`OpParams`、`InferenceResult`；
 - 执行层依赖 `ExecutionContext`、`PreparedExecutionBindings`、`StateAliasPlan`；
-- 内核依赖 `KernelContext`、`TensorView`、`StridedAddressFootprint`、`KVCacheAppendBinding`；
+- 内核依赖 `KernelContext`、`TensorView`、`StridedAddrFootprint`、`KVCacheAppendBinding`；
 - 存储依赖 `Allocator`、`Buffer`、`KVCacheLayout`、`KVCacheSessionView`。
 
 ```mermaid

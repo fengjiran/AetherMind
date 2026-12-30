@@ -373,7 +373,7 @@ StatusOr<StridedAddrFootprint> BuildStridedAddrFootprint(
         const TensorView& tensor,
         std::string_view context) noexcept;
 
-/// @see BuildStridedAddressFootprint(const TensorView&, std::string_view)
+/// @see BuildStridedAddrFootprint(const TensorView&, std::string_view)
 StatusOr<StridedAddrFootprint> BuildStridedAddrFootprint(
         const MutableTensorView& tensor,
         std::string_view context) noexcept;

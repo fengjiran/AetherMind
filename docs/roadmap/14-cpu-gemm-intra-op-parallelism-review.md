@@ -47,7 +47,7 @@
 | 提案论断 | 核查结果 | 代码依据 |
 |---|---|---|
 | "现有 FP32 AVX2 driver 在 M=1..8 与 M>=9 采用不同路径" | ✅ 属实 | `gemm_a32_b32_avx2.cpp`：`m∈[1,8]` 走 rows-per-pair 路径（约 L319），`m>=9` 走 tile-6 blocked 路径（约 L347/L364）；scalar 侧同有 `kScalarSmallMMax=8` 分界 |
-| "W16 的 TryRunGemm* 可在写入部分结果后要求 reference 重算" | ✅ 属实 | `linear_a32_optimized.cpp` L36-38/L45-47：TryRun 返回 false 后调用 `RunLinearF32W16Reference` 全量重算覆盖输出。提案"先汇合再覆盖整份输出"的约束正确且必要 |
+| "W16 的 TryRunGemm* 可在写入部分结果后要求 reference 重算" | ✅ 属实 | `linear_a32_optimized.cpp` L7-8/L16-17：TryRun 返回 false 后调用 `RunLinearF32Bf16Ref` / `RunLinearF32F16Ref` 全量重算覆盖输出。提案"先汇合再覆盖整份输出"的约束正确且必要 |
 | "当前 Runtime 未提供生产 worker pool" | ✅ 属实 | `src/runtime/` 无 thread/worker 实现；`KernelContext`（`include/aethermind/backend/kernel_context.h`）无任何并行接口字段——"借用窄的同步并行接口"属新增设计而非现状，提案表述与事实无矛盾 |
 | "Decode 从权重直读路径开始" | ✅ 属实 | FP32 identity Decode 为 direct-weight 路径；blocked/panel 仅用于 Prefill（[GEMM 证据索引](../operators/gemm/README.md)） |
 | 分片"先按完整形状选 driver，再划分其外层 tile 循环"的必要性 | ✅ 论证成立 | 若先按行拆分再选路，会改变 M=1..8/M>=9 的路径选择、blocked 策略与 panel 复用，确实改变数值路径与性能形态 |

@@ -216,7 +216,7 @@ Status AddrComputationOverflow(std::string_view context) {
 
 AM_NODISCARD ByteAddrRange RowAddrEnvelope(const RowwiseAddrFootprint& footprint,
                                            int64_t row) noexcept {
-    // BuildRowwiseAddressFootprintImpl proved that the final row end is representable.
+    // BuildRowwiseAddrFootprintImpl proved that the final row end is representable.
     const std::uintptr_t row_offset = static_cast<std::uintptr_t>(row) * footprint.row_stride_bytes();
     const std::uintptr_t begin = footprint.envelope().begin + row_offset;
     return ByteAddrRange{.begin = begin, .end = begin + footprint.row_envelope_bytes()};

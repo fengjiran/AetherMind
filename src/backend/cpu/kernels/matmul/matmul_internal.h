@@ -72,8 +72,8 @@ constexpr bool IsGemmContractExpressible(const MatMulArgs& args) noexcept {
            IsSupportedGemmStridePair(args.rhs_k_stride, args.rhs_n_stride);
 }
 
-template<size_t ElementBytes, typename GemmKernel>
-Status RunBatchMatMul(const MatMulArgs& args, GemmKernel gemm_kernel) noexcept {
+template<size_t ElementBytes, typename GemmCallable>
+Status RunBatchMatMul(const MatMulArgs& args, GemmCallable gemm_kernel) noexcept {
     if (args.batch_count == 0 || args.m == 0 || args.n == 0) {
         return Status::Ok();
     }
@@ -109,7 +109,7 @@ Status RunBatchMatMul(const MatMulArgs& args, GemmKernel gemm_kernel) noexcept {
                 .c_n_stride = args.output_n_stride,
         };
 
-        if constexpr (std::is_void_v<std::invoke_result_t<GemmKernel, const GemmArgs&>>) {
+        if constexpr (std::is_void_v<std::invoke_result_t<GemmCallable, const GemmArgs&>>) {
             gemm_kernel(gemm_args);
         } else {
             AM_RETURN_IF_ERROR(gemm_kernel(gemm_args));

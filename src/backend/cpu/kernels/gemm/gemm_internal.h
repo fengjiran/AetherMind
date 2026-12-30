@@ -70,6 +70,8 @@ struct GemmArgs {
     int64_t c_n_stride{};
 };
 
+using GemmKernel = void (*)(const GemmArgs&) noexcept;
+
 static_assert(std::is_trivially_copyable_v<GemmArgs>);
 static_assert(alignof(GemmArgs) <= alignof(std::max_align_t));
 

@@ -209,6 +209,21 @@ constexpr F32RhsContiguity SelectF32RhsContiguityAvx2(const GemmArgs& args) noex
     return F32RhsContiguity::kUnsupported;
 }
 
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+/// @brief Chooses an FP32 GEMM entry after the caller has established AVX2/FMA eligibility.
+constexpr GemmKernel SelectGemmA32B32Avx2(const GemmArgs& args) noexcept {
+    switch (SelectF32RhsContiguityAvx2(args)) {
+        case F32RhsContiguity::kKContig:
+            return &RunGemmA32B32RhsKContigAvx2;
+        case F32RhsContiguity::kNContig:
+            return &RunGemmA32B32RhsNContigAvx2;
+        case F32RhsContiguity::kUnsupported:
+            break;
+    }
+    return &RunGemmA32B32Scalar;
+}
+#endif
+
 enum class PackedBStrategy {
     kScan,
     kBlocked,

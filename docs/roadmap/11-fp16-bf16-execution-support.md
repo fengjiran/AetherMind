@@ -182,14 +182,14 @@ Norm 与矩阵共享 backing 时，Norm 创建 F32 storage，矩阵保留原 vie
 
 **P2：复用已有 act/weight selector。** Linear 使用 `{act=F32, weight=F16}` 或 `{act=F32, weight=BF16}`，输出 F32；Embedding 从显式 activation output 得出 act dtype。reference 读取 16-bit weight 并提升为 float，用 FP32 累加，直接写回 F32。不得用 reduced wrapper 的 `operator+=` 作为归约，也不在每个 token 展开整份 FP32 权重。
 
-**P2 W16 Linear args 合同（当前实现）。** 现有 [LinearA32W32KernelArgs](../../src/backend/cpu/kernels/linear/linear_internal.h) 持有 `const float* weight`。新增 CPU-private `LinearA32W16KernelArgs`，由注册的 params builder 一次构造。
+**P2 W16 Linear args 合同（当前实现）。** CPU-private `LinearArgs`（[linear_internal.h](../../src/backend/cpu/kernels/linear/linear_internal.h)）统一承载 F32 与 W16 Linear 参数，由注册的 params builder 一次构造；所有指针为 byte 借用指针、stride 按元素计量，精度由具体 F32/F16/BF16 entry 定义。
 
 | 字段 / 行为 | 合同 |
 |---|---|
-| `input` / `output` | `const float*` / `float*`，activation/output 为 F32 |
-| `weight` | `const std::byte*`，用 `memcpy` 读取 16-bit 元素 |
-| `weight_dtype` | 实际 scalar F16 或 BF16，须与 weight TensorView 和 selector 一致 |
-| 所有 row/col stride | 按对应张量的**元素数**计量，默认 col stride 为 1 |
+| `input` / `output` | `const std::byte*` / `std::byte*`；F32/W16 entry 均按自然对齐 F32 解释 |
+| `weight` | `const std::byte*`；F32 entry 按自然对齐 F32 解释，W16 entry 用 `memcpy` 读取 16-bit 元素 |
+| 精度 | 独立 F32/F16/BF16 reference/optimized entry 决定，args 不再携带 dtype |
+| 所有 row/col stride | 按对应张量的**元素数**计量，默认 col stride 为 1；每个被访问操作数须至少一个单位 stride |
 | weight 地址计算 | 将逻辑元素 offset 显式乘以 2 转为 byte offset，binding-time 校验最大 offset 和字节范围溢出 |
 | shape / layout / alias | 复用现有 TensorView、`AnalyzeRowwiseView` 与范围/alias 校验，沿用 rank flatten、空输出和零 K 合同 |
 

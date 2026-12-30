@@ -64,7 +64,8 @@ $$
 ### 2.4 Layout / stride / alignment
 
 - 语义 layout 为 row-major：`input` 尾维为 `K`，`weight` 为 `[N, K]`，`output` 尾维为 `N`；kernel 不接受转置 weight。
-- 当前 reference 实现支持任意正 stride：`input`/`weight`/`output` 的每个维度 stride 必须为正；rank-1 输入的行 stride 视为 0（单行）；rank > 2 时 leading dims 必须可折叠（低维跨度等于下一维 extent × stride 的乘积），否则拒绝；列 stride 可含空隙（如 padded rows），不做连续化假设。
+- `input`/`weight`/`output` 的每个维度 stride 必须为正；rank-1 输入的行 stride 视为 0（单行）；rank > 2 时 leading dims 必须可折叠（低维跨度等于下一维 extent × stride 的乘积），否则拒绝。
+- 每个被访问操作数的行/列 stride 对必须至少有一个为 1（与 GEMM 合同一致），另一维可含空隙（如 padded rows）；两个 stride 都非 1 的布局在绑定期以 `InvalidArgument` 拒绝。
 - 不支持负 stride、gather/scatter、blocked layout、transposed weight（如 `[K, N]`）、packed weight layout（`kPacked` 由 `PrepackWeightRequests` 处理，见 8.2）。
 - 不要求调用方提供 32B / 64B 对齐地址；CPU kernel 必须能处理 unaligned load/store。
 - 后续如果引入 aligned fast path，必须保留 unaligned fallback。
@@ -224,19 +225,19 @@ kernel 解析与冻结由 `ExecutionPlanBuilder::PrepareKernelForNode` 按 `Kern
 执行期参数绑定：
 
 - `ExecutionPlanBuilder::Build` 解析并冻结 kernel，但不绑定 concrete TensorView。
-- 调用方提供 external bindings；`PrepareExecutionBindings` 生成 per-value/per-step TensorViews，并在 cold path 调用 `params_builder`（`BuildLinearF32ReferenceArgs`）完成全部 dtype/rank/shape/stride/alias/溢出校验并 placement-new `LinearA32W32KernelArgs`。
+- 调用方提供 external bindings；`PrepareExecutionBindings` 生成 per-value/per-step TensorViews，并在 cold path 调用 `params_builder`（`BuildLinearF32Args`）完成全部 dtype/rank/shape/stride/alias/溢出校验并 placement-new `LinearArgs`。
 - `ExecutionContext` 按值持有 `PreparedExecutionBindings`；执行热路径通过 `InvokePreparedKernel` 直接使用已准备的 params，不再按 step 构造或校验。
 - params 由 `PreparedExecutionBindings` 的 arena 持有（trivially destructible）；external data pointer、shape、stride、dtype 或 alias 变化时必须重新 prepare。
 
-`LinearF32ReferenceEntry` 负责：
+`LinearF32ScalarEntry` 负责：
 
-- `static_cast` 出 `LinearA32W32KernelArgs`（`AM_DCHECK` 非空）并调用 `RunLinearF32Reference`；不做热路径校验。
+- `static_cast` 出 `LinearArgs`（`AM_DCHECK` 非空）并调用 `RunLinearF32Ref`；不做热路径校验。
 
-`RunLinearF32Reference` 是已验证参数上的 typed compute primitive：
+`RunLinearF32Ref` 是已验证参数上的 typed compute primitive：
 
-- 调用方（bindings 构建期的 params builder）必须保证 args 中的指针非空、维度/stride 合法且 backing storage 覆盖所有访问元素。
+- 调用方（bindings 构建期的 params builder）必须保证 args 中的指针非空、维度/stride 合法且 backing storage 覆盖所有访问元素；每个被访问操作数的行/列 stride 对至少有一个为 1。
 - 零 `row_count`/`out_features` 为 no-op；零 `in_features` 只写 0，不读取 input/weight。
-- 执行 double 累积并写回 float；不拥有输入、权重、输出内存；不延长任何指针生命周期。
+- 通过 `MakeLinearGemmArgs` 映射后复用 `RunGemmA32B32Ref` 的 double 累加并写回 float；不拥有输入、权重、输出内存；不延长任何指针生命周期。
 
 ---
 

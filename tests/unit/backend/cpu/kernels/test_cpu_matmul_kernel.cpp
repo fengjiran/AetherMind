@@ -97,7 +97,7 @@ TEST(CPUKernelMatMul, CpuBackendPreparesPlainF32Kernel) {
 #endif
     EXPECT_EQ(kernel->op_type, OpType::kMatMul);
     EXPECT_EQ(std::string_view{kernel->name},
-              vector ? "cpu::matmul_f32_avx2_fma" : "cpu::matmul_f32_scalar");
+              vector ? "cpu::matmul_f32_avx2" : "cpu::matmul_f32_scalar");
     EXPECT_NE(kernel->fn, nullptr);
     EXPECT_NE(kernel->params_builder, nullptr);
     EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::MatMulArgs));

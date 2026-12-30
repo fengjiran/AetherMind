@@ -7,7 +7,7 @@ namespace {
 using aethermind::ByteAddrRange;
 using aethermind::ByteRangesOverlap;
 
-TEST(ByteAddressRange, DetectsOverlapInHalfOpenIntervals) {
+TEST(ByteAddrRange, DetectsOverlapInHalfOpenIntervals) {
     EXPECT_TRUE(ByteRangesOverlap(ByteAddrRange{.begin = 100, .end = 110},
                                   ByteAddrRange{.begin = 105, .end = 115}));
     EXPECT_FALSE(ByteRangesOverlap(ByteAddrRange{.begin = 100, .end = 110},

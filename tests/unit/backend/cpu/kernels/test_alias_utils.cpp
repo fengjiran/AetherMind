@@ -751,7 +751,7 @@ TEST(CpuAliasUtils, ValidateContiguousDisjointRejectsProvenOverlap) {
     EXPECT_EQ(status.message(), "TestKernel output must not overlap input");
 }
 
-TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsInvalidGeometry) {
+TEST(CpuAliasUtils, BuildStridedAddrFootprintRejectsInvalidGeometry) {
     std::array<float, 4> storage{};
     constexpr int64_t shape[2] = {2, 2};
     constexpr int64_t strides[2] = {2, 1};
@@ -776,7 +776,7 @@ TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsInvalidGeometry) {
               "null data has invalid strided address geometry");
 }
 
-TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsOffsetOverflow) {
+TEST(CpuAliasUtils, BuildStridedAddrFootprintRejectsOffsetOverflow) {
     std::array<float, 4> storage{};
     constexpr int64_t shape[2] = {2, 2};
     constexpr int64_t huge_strides[2] = {std::numeric_limits<int64_t>::max(), 1};
@@ -788,7 +788,7 @@ TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsOffsetOverflow) {
     EXPECT_EQ(footprint.status().message(), "huge stride address range overflow");
 }
 
-TEST(CpuAliasUtils, BuildStridedAddressFootprintRejectsAddressOverflow) {
+TEST(CpuAliasUtils, BuildStridedAddrFootprintRejectsAddressOverflow) {
     const auto near_address_limit = reinterpret_cast<const void*>(
             std::numeric_limits<std::uintptr_t>::max() - std::uintptr_t{3});
     constexpr int64_t shape[1] = {2};

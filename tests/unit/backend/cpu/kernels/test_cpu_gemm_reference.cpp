@@ -42,7 +42,7 @@ TEST(CPUKernelGemmReference, ComputesStridedMatrices) {
             .c_n_stride = 1,
     };
 
-    cpu::detail::RunGemmA32B32Reference(args);
+    cpu::detail::RunGemmA32B32Ref(args);
 
     EXPECT_FLOAT_EQ(output[0], 14.0F);
     EXPECT_FLOAT_EQ(output[1], 32.0F);
@@ -84,7 +84,7 @@ TEST(CPUKernelGemmReference, ComputesColumnMajorContract) {
             .c_n_stride = 2,
     };
 
-    cpu::detail::RunGemmA32B32Reference(args);
+    cpu::detail::RunGemmA32B32Ref(args);
 
     EXPECT_FLOAT_EQ(output[0], 14.0F);
     EXPECT_FLOAT_EQ(output[2], 32.0F);
@@ -102,7 +102,7 @@ TEST(CPUKernelGemmReference, OverwritesExistingOutputInsteadOfAccumulating) {
     };
     std::array<float, 2> output = {100.0F, -100.0F};
 
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32Ref(cpu::detail::GemmArgs{
             .a = reinterpret_cast<const std::byte*>(lhs.data()),
             .b = reinterpret_cast<const std::byte*>(rhs.data()),
             .c = reinterpret_cast<std::byte*>(output.data()),
@@ -125,7 +125,7 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
     std::array<float, 10> output{};
     output.fill(3.0F);
 
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32Ref(cpu::detail::GemmArgs{
             .a = nullptr,
             .b = nullptr,
             .c = reinterpret_cast<std::byte*>(output.data()),
@@ -149,7 +149,7 @@ TEST(CPUKernelGemmReference, ZeroInnerDimensionWritesZeroWithoutInputPointers) {
 }
 
 TEST(CPUKernelGemmReference, EmptyOutputIsNoOp) {
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32Ref(cpu::detail::GemmArgs{
             .a = nullptr,
             .b = nullptr,
             .c = nullptr,

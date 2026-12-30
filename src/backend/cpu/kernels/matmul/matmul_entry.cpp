@@ -185,7 +185,7 @@ Status BuildMatMulRefArgs(const KernelParamsBuildContext& context,
 Status MatMulF32ReferenceEntry(const KernelContext& context) noexcept {
     const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunMatMulF32Reference(*args);
+    return RunMatMulF32Ref(*args);
 }
 
 Status MatMulF32ScalarEntry(const KernelContext& context) noexcept {

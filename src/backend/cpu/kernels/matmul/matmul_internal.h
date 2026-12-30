@@ -119,8 +119,8 @@ Status RunBatchMatMul(const MatMulArgs& args, GemmKernel gemm_kernel) noexcept {
 }
 
 /// @brief Executes a binding-specialized batched FP32 MatMul reference kernel.
-inline Status RunMatMulF32Reference(const MatMulArgs& args) noexcept {
-    return RunBatchMatMul<sizeof(float)>(args, RunGemmA32B32Reference);
+inline Status RunMatMulF32Ref(const MatMulArgs& args) noexcept {
+    return RunBatchMatMul<sizeof(float)>(args, RunGemmA32B32Ref);
 }
 
 /// @brief Executes a binding-specialized batched FP32 MatMul with scalar GEMM.

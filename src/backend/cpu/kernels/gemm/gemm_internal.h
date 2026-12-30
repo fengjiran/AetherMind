@@ -148,7 +148,7 @@ bool IsBf16NativeDotProductSafe(const std::byte* lhs,
 /// float storage; byte pointers do not admit F16/BF16 or unaligned scalar
 /// accesses. A zero `m` or `n` is a no-op. A zero `k` writes `+0.0F` to every
 /// output element without reading `lhs` or `rhs`.
-void RunGemmA32B32Reference(const GemmArgs& args) noexcept;
+void RunGemmA32B32Ref(const GemmArgs& args) noexcept;
 
 /// @brief Runs the scalar-optimized FP32 GEMM candidate.
 ///

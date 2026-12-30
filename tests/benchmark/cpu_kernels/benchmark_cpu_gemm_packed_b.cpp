@@ -130,7 +130,7 @@ Status CheckAgainstReference(const ResolvedKernel& kernel,
                              int64_t n) {
     std::vector<float> expected(static_cast<size_t>(m * n),
                                 std::numeric_limits<float>::quiet_NaN());
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32Ref(cpu::detail::GemmArgs{
             .a = reinterpret_cast<const std::byte*>(input.data()),
             .b = reinterpret_cast<const std::byte*>(weights.data()),
             .c = reinterpret_cast<std::byte*>(expected.data()),

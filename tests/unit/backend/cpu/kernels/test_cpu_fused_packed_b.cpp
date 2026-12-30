@@ -80,7 +80,7 @@ void ExpectSegmentNearReference(const std::vector<float>& input,
             .c_m_stride = output_stride,
             .c_n_stride = 1,
     };
-    cpu::detail::RunGemmA32B32Reference(reference);
+    cpu::detail::RunGemmA32B32Ref(reference);
     for (int64_t row = 0; row < rows; ++row) {
         for (int64_t col = 0; col < output_n; ++col) {
             const size_t index = static_cast<size_t>(row * output_stride + col);

@@ -10,7 +10,7 @@ void RunProjection(const GateUpLinearA32W32KernelArgs& args,
                    int64_t out_features,
                    int64_t output_row_stride,
                    int64_t output_col_stride) noexcept {
-    RunGemmA32B32Reference(GemmArgs{
+    RunGemmA32B32Ref(GemmArgs{
             .a = reinterpret_cast<const std::byte*>(args.in_features == 0 ? nullptr : args.input),
             .b = reinterpret_cast<const std::byte*>(args.in_features == 0 ? nullptr : weight),
             .c = reinterpret_cast<std::byte*>(output),

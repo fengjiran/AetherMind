@@ -666,7 +666,7 @@ TEST(CPUKernelGemmScalar, HandlesLayoutOutsideAvx2Contract) {
     cpu::detail::RunGemmA32B32Scalar(args);
     auto reference_args = args;
     reference_args.c = reinterpret_cast<std::byte*>(expected.data());
-    cpu::detail::RunGemmA32B32Reference(reference_args);
+    cpu::detail::RunGemmA32B32Ref(reference_args);
     EXPECT_EQ(actual, expected);
 }
 

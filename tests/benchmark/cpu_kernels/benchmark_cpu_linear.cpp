@@ -140,7 +140,7 @@ Status ValidateLinearAgainstGemmReference(const ResolvedKernel& kernel,
     const auto output_elements = static_cast<size_t>(m * n);
     std::vector<float> expected(output_elements,
                                 std::numeric_limits<float>::quiet_NaN());
-    cpu::detail::RunGemmA32B32Reference(cpu::detail::GemmArgs{
+    cpu::detail::RunGemmA32B32Ref(cpu::detail::GemmArgs{
             .a = reinterpret_cast<const std::byte*>(input),
             .b = reinterpret_cast<const std::byte*>(weight),
             .c = reinterpret_cast<std::byte*>(expected.data()),

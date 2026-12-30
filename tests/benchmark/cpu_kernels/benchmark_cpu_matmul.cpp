@@ -20,7 +20,7 @@ Status RunCandidate(const KernelContext& context) noexcept {
     return Run(args);
 }
 
-constexpr KernelFunc kRunReference = &RunCandidate<&cpu::detail::RunMatMulF32Reference>;
+constexpr KernelFunc kRunReference = &RunCandidate<&cpu::detail::RunMatMulF32Ref>;
 constexpr KernelFunc kRunScalar = &RunCandidate<&cpu::detail::RunMatMulA32B32Scalar>;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 constexpr KernelFunc kRunAvx2 = &RunCandidate<&cpu::detail::RunMatMulA32B32Avx2>;

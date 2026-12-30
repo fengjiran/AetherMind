@@ -55,7 +55,7 @@ inline void ExpectGemmNearReference(const cpu::detail::GemmArgs& candidate_args,
                                     float absolute_tolerance = -1.0F,
                                     float relative_tolerance = 2.0e-4F) {
     run_candidate(candidate_args);
-    cpu::detail::RunGemmA32B32Reference(reference_args);
+    cpu::detail::RunGemmA32B32Ref(reference_args);
 
     const float scale_adjusted_absolute_tolerance =
             absolute_tolerance >= 0.0F

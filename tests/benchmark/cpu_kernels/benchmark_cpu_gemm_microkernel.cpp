@@ -155,13 +155,13 @@ void BenchmarkGemmF32(benchmark::State& state, RhsLayout rhs_layout, GemmRunner 
 
 void BM_GemmF32ReferenceNContig(benchmark::State& state) {
     BenchmarkGemmF32(state, RhsLayout::kNContig,
-                     &cpu::detail::RunGemmA32B32Reference,
+                     &cpu::detail::RunGemmA32B32Ref,
                      1.0e-5F);
 }
 
 void BM_GemmF32ReferenceKContig(benchmark::State& state) {
     BenchmarkGemmF32(state, RhsLayout::kKContig,
-                     &cpu::detail::RunGemmA32B32Reference,
+                     &cpu::detail::RunGemmA32B32Ref,
                      1.0e-5F);
 }
 

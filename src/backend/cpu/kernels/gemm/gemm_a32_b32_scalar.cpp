@@ -358,7 +358,7 @@ void RunGemmA32B32Scalar(const GemmArgs& args) noexcept {
     // Preserve the reference's exact zero-inner semantics and retain it for
     // every layout that this candidate does not explicitly optimize.
     if (args.k == 0 || args.a_k_stride != 1 || args.c_n_stride != 1) {
-        RunGemmA32B32Reference(args);
+        RunGemmA32B32Ref(args);
         return;
     }
 
@@ -386,7 +386,7 @@ void RunGemmA32B32Scalar(const GemmArgs& args) noexcept {
         }
         return;
     }
-    RunGemmA32B32Reference(args);
+    RunGemmA32B32Ref(args);
 }
 
 } // namespace aethermind::cpu::detail

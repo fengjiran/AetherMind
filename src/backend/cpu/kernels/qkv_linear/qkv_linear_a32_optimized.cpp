@@ -24,7 +24,7 @@ Status RunProjection(const Args& args, const Weight* weight, float* output,
     return Runner(projection);
 }
 
-Status RunProjectionBound(const QkvLinearA32W32KernelArgs& args, LinearA32W32Driver runner,
+Status RunProjectionBound(const QkvLinearA32W32KernelArgs& args, LinearDriver runner,
                           const float* weight, float* output, int64_t n,
                           int64_t output_row_stride, int64_t output_col_stride) noexcept {
     const LinearArgs projection{

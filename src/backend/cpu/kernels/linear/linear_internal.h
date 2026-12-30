@@ -39,13 +39,13 @@ struct LinearArgs {
 };
 
 /// @brief Binding-time driver for one FP32 Linear invocation.
-using LinearA32W32Driver = Status (*)(const LinearArgs&) noexcept;
+using LinearDriver = Status (*)(const LinearArgs&) noexcept;
 
 /// @brief Binding-specialized F32 Linear invocation. The code pointer borrows the
 ///        same backend/library lifetime as the descriptor that prepared it.
-struct LinearA32W32PreparedArgs {
+struct LinearPreparedArgs {
     LinearArgs linear{};
-    LinearA32W32Driver driver = nullptr;
+    LinearDriver driver = nullptr;
 };
 
 /// @brief Selects the binding-time driver for validated FP32 Linear args.
@@ -55,8 +55,8 @@ struct LinearA32W32PreparedArgs {
 /// first. When `allow_avx2` is set in an AVX2/FMA build, the GEMM layout
 /// selector binds the K- or N-contiguous entry; every other supported layout
 /// keeps the scalar driver.
-LinearA32W32Driver SelectLinearF32Driver(const LinearArgs& args,
-                                         bool allow_avx2) noexcept;
+LinearDriver SelectLinearF32Driver(const LinearArgs& args,
+                                   bool allow_avx2) noexcept;
 
 /// @brief Runs the scalar FP32 Linear reference kernel through the GEMM
 ///        double-accumulation oracle.

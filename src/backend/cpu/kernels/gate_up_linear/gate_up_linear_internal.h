@@ -44,7 +44,7 @@ struct GateUpLinearA32W32KernelArgs {
 /// @brief Prepared FP32 Gate-Up args with one binding-time Linear driver per projection.
 struct GateUpLinearA32W32BoundArgs {
     GateUpLinearA32W32KernelArgs linear{};
-    std::array<LinearA32W32Driver, 2> drivers{};
+    std::array<LinearDriver, 2> drivers{};
 };
 
 /// @brief Executes the compute-ready scalar FP32 Gate-Up projection.

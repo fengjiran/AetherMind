@@ -107,7 +107,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 graph TB
     subgraph "语义与绑定"
         Linear["Linear / QKV / GateUp"]
-        Prepared["LinearA32W32PreparedArgs<br/>args + driver"]
+        Prepared["LinearPreparedArgs<br/>args + driver"]
         GemmArgs["GemmArgs<br/>byte 指针 + 元素 stride"]
     end
 
@@ -273,7 +273,7 @@ sequenceDiagram
     participant Op as "Linear 算子"
     participant Registry as "KernelRegistry / CpuBackend"
     participant Builder as "KernelParamsBuilder"
-    participant Prepared as "LinearA32W32PreparedArgs"
+    participant Prepared as "LinearPreparedArgs"
     participant Driver as "GEMM driver"
     participant Core as "microkernel"
 
@@ -871,7 +871,7 @@ CPU 后端在 `PrepareKernel` 时只能看到 dtype、weight format、phase 和 
 - registry 层：按 dtype/format/ISA 选 descriptor；
 - binding 层：`params_builder` 看到 concrete shape 后冻结 driver 与参数。
 
-热路径 `Execute` 直接调用 `LinearA32W32PreparedArgs::driver`，不查 registry、不做 shape 分类、不分配内存。代价是不能在运行期 autotune；所有阈值都必须在 binding 或编译期确定。
+热路径 `Execute` 直接调用 `LinearPreparedArgs::driver`，不查 registry、不做 shape 分类、不分配内存。代价是不能在运行期 autotune；所有阈值都必须在 binding 或编译期确定。
 
 **章节来源**
 - [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)

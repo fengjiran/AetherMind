@@ -254,10 +254,10 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-LinearA32W32Driver SelectProjectionDriver(const QkvLinearA32W32KernelArgs& args,
-                                          const float* weight, float* output, int64_t n,
-                                          int64_t output_row_stride,
-                                          int64_t output_col_stride) noexcept {
+LinearDriver SelectProjectionDriver(const QkvLinearA32W32KernelArgs& args,
+                                    const float* weight, float* output, int64_t n,
+                                    int64_t output_row_stride,
+                                    int64_t output_col_stride) noexcept {
     return SelectLinearF32Driver(LinearArgs{
                                          .input = reinterpret_cast<const std::byte*>(args.input),
                                          .weight = reinterpret_cast<const std::byte*>(weight),

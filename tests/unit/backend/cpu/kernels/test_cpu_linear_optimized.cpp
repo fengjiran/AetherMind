@@ -153,7 +153,7 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
     ASSERT_TRUE(built.ok()) << built.ToString();
     if (dtype == DataType::Float32()) {
         using namespace cpu::detail;
-        const auto* prepared = reinterpret_cast<const cpu::detail::LinearA32W32PreparedArgs*>(params.data());
+        const auto* prepared = reinterpret_cast<const cpu::detail::LinearPreparedArgs*>(params.data());
         const bool uses_optimized = !strided && shape.m > 0 && shape.k >= 8 && shape.n > 0;
         auto expected_driver = uses_optimized ? &RunLinearF32Scalar : &RunLinearF32Ref;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)

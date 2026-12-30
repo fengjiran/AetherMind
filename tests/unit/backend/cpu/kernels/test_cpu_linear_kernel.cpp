@@ -224,7 +224,7 @@ TEST(CPUKernelLinear, CpuBackendPreparesConfiguredPlainF32Kernel) {
     EXPECT_EQ(std::string_view{kernel->name}, test::ExpectedA32ProjectionKernelName(OpType::kLinear, DataType::Float32()));
     EXPECT_NE(kernel->fn, nullptr);
     EXPECT_NE(kernel->params_builder, nullptr);
-    EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::LinearA32W32PreparedArgs));
+    EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::LinearPreparedArgs));
 }
 
 TEST(CPUKernelLinear, RejectsSelectorsWithoutPlainF32ReferenceSupport) {
@@ -665,7 +665,7 @@ TEST(CPUKernelLinear, BindsNContigWeightsForAvailableIsa) {
             const auto prepared = BuildLinearPreparedParams(*kernel, views);
             ASSERT_TRUE(prepared.ok()) << prepared.status().ToString();
             using namespace cpu::detail;
-            LinearA32W32PreparedArgs bound;
+            LinearPreparedArgs bound;
             std::memcpy(&bound, prepared->storage.data(), sizeof(bound));
             auto expected_driver = &RunLinearF32Scalar;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)

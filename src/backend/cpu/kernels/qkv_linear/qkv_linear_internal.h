@@ -49,7 +49,7 @@ struct QkvLinearA32W32KernelArgs {
 /// @brief Prepared FP32 QKV args with one binding-time Linear driver per projection.
 struct QkvLinearA32W32BoundArgs {
     QkvLinearA32W32KernelArgs linear{};
-    std::array<LinearA32W32Driver, 3> drivers{};
+    std::array<LinearDriver, 3> drivers{};
 };
 
 /// @brief Executes the compute-ready scalar FP32 QKV projection.

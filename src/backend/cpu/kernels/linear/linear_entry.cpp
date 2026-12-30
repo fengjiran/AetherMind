@@ -20,8 +20,8 @@
 
 namespace aethermind::cpu::detail {
 
-LinearA32W32Driver SelectLinearF32Driver(const LinearArgs& args,
-                                         bool allow_avx2) noexcept {
+LinearDriver SelectLinearF32Driver(const LinearArgs& args,
+                                   bool allow_avx2) noexcept {
     // No K-vector body exists here; prepared A/B evidence showed a material
     // small-M regression. Freeze the compatible oracle rather than dispatching
     // through the SIMD driver on every execution. Empty outputs also avoid all
@@ -925,13 +925,13 @@ Status BuildLinearF32OptimizedArgs(const KernelParamsBuildContext& context, void
     } else {
         AM_RETURN_IF_ERROR(BuildLinearF32Args(context, &bound));
     }
-    const LinearA32W32Driver driver = SelectLinearF32Driver(bound, Native);
-    ::new (params_buffer) LinearA32W32PreparedArgs{bound, driver};
+    const LinearDriver driver = SelectLinearF32Driver(bound, Native);
+    ::new (params_buffer) LinearPreparedArgs{bound, driver};
     return Status::Ok();
 }
 
 Status LinearF32ScalarEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const LinearA32W32PreparedArgs*>(ctx.kernel_params);
+    const auto* args = static_cast<const LinearPreparedArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr && args->driver != nullptr);
     return args->driver(args->linear);
 }
@@ -981,9 +981,9 @@ Status LinearA16F16Avx512Fp16Entry(const KernelContext& ctx) noexcept {
 } // namespace
 
 static_assert(std::is_trivially_destructible_v<LinearArgs>);
-static_assert(std::is_trivially_copyable_v<LinearA32W32PreparedArgs>);
-static_assert(sizeof(LinearA32W32PreparedArgs) <= kMaxKernelParamsSize);
-static_assert(alignof(LinearA32W32PreparedArgs) <= alignof(std::max_align_t));
+static_assert(std::is_trivially_copyable_v<LinearPreparedArgs>);
+static_assert(sizeof(LinearPreparedArgs) <= kMaxKernelParamsSize);
+static_assert(alignof(LinearPreparedArgs) <= alignof(std::max_align_t));
 static_assert(alignof(LinearArgs) <= alignof(std::max_align_t));
 static_assert(sizeof(LinearArgs) <= kMaxKernelParamsSize);
 
@@ -1001,7 +1001,7 @@ AM_REGISTER_KERNEL(
                 },
                 .kernel_func = &LinearF32ScalarEntry,
                 .priority = 10,
-                .params_size = sizeof(LinearA32W32PreparedArgs),
+                .params_size = sizeof(LinearPreparedArgs),
                 .params_builder = &BuildLinearF32OptimizedArgs<false, false>,
                 .name = "cpu::linear_f32_w32_scalar"})
 
@@ -1095,7 +1095,7 @@ AM_REGISTER_KERNEL(
                 .packing_recipe = CpuIdentityPackingRecipe(),
                 .kernel_func = &LinearF32ScalarEntry,
                 .priority = 10,
-                .params_size = sizeof(LinearA32W32PreparedArgs),
+                .params_size = sizeof(LinearPreparedArgs),
                 .params_builder = &BuildLinearF32OptimizedArgs<true, false>,
                 .name = "cpu::linear_f32_w32_packed_identity_scalar"})
 
@@ -1417,7 +1417,7 @@ namespace {
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status LinearF32Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const LinearA32W32PreparedArgs*>(ctx.kernel_params);
+    const auto* args = static_cast<const LinearPreparedArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr && args->driver != nullptr);
     return args->driver(args->linear);
 }
@@ -1455,7 +1455,7 @@ KernelDef LinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
             .cpu_requirements = requirements,
             .kernel_func = entry,
             .priority = 20,
-            .params_size = Reduced ? sizeof(LinearArgs) : sizeof(LinearA32W32PreparedArgs),
+            .params_size = Reduced ? sizeof(LinearArgs) : sizeof(LinearPreparedArgs),
             .params_builder = builder,
             .name = name,
     };

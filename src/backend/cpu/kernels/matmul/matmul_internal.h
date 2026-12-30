@@ -9,6 +9,9 @@
 #include "aethermind/base/status.h"
 #include "aethermind/dtypes/data_type.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
+#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
+#include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
+#endif
 
 #include <array>
 #include <cstddef>
@@ -147,9 +150,23 @@ inline Status RunMatMulA16B16Ref(const MatMulArgs& args, DataType dtype) noexcep
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 /// @brief Executes a binding-specialized batched FP32 MatMul with AVX2/FMA GEMM.
-/// Callers must check effective CPU support for both AVX2 and FMA. The GEMM
-/// driver handles layout selection and fallback for each batch matrix.
-Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept;
+/// Callers must check effective CPU support for both AVX2 and FMA.
+inline Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept {
+    const GemmArgs probe{
+            .m = args.m,
+            .n = args.n,
+            .k = args.k,
+            .a_m_stride = args.lhs_m_stride,
+            .a_k_stride = args.lhs_k_stride,
+            .b_k_stride = args.rhs_k_stride,
+            .b_n_stride = args.rhs_n_stride,
+            .c_m_stride = args.output_m_stride,
+            .c_n_stride = args.output_n_stride,
+    };
+
+    // All batches share the same extents and strides, so select the entry once.
+    return RunBatchMatMul<sizeof(float)>(args, SelectGemmA32B32Avx2(probe));
+}
 #endif
 
 } // namespace aethermind::cpu::detail

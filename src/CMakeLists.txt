@@ -24,7 +24,6 @@ set(AETHERMIND_AVX2_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_b32_avx2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_bf16_avx2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/gemm/gemm_a32_b32_packed_b_avx2.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/backend/cpu/kernels/matmul/matmul_a32_b32_avx2.cpp
 )
 
 if (NOT AETHERMIND_HAS_AVX2_FMA)

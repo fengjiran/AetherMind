@@ -398,6 +398,38 @@ TEST(CPUKernelGateUpLinear, RejectsAliasingAndUndecidablePackedStorageOverlap) {
               StatusCode::kUnimplemented);
 }
 
+TEST(CPUKernelGateUpLinear, RejectsDualNonUnitStridesForInputAndOutputs) {
+    constexpr int64_t input_shape[2] = {2, 3};
+    constexpr int64_t gate_shape[2] = {2, 2};
+    constexpr int64_t empty_shape[2] = {2, 0};
+    constexpr int64_t empty_strides[2] = {1, 1};
+    constexpr int64_t unit_input_strides[2] = {3, 1};
+    constexpr int64_t unit_output_strides[2] = {2, 1};
+    constexpr int64_t dual_input_strides[2] = {7, 2};
+    constexpr int64_t dual_output_strides[2] = {8, 3};
+    constexpr std::array<int64_t, 2> packed_shape{2, 3};
+    std::array<float, 16> input{};
+    std::array<float, 16> gate{};
+    alignas(64) std::array<float, 6> packed{};
+    const auto kernel = PrepareGateUpKernel(2, 0);
+    ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
+    const PackedWeightView packed_view =
+            MakeIdentityPackedWeight(packed.data(), packed.size() * sizeof(float), packed_shape);
+    const auto reject = [&](IntArrayView input_strides, IntArrayView gate_strides) {
+        return RunGateUpEntry(
+                *kernel,
+                {.input = TensorView{input.data(), DataType::Float32(), input_shape, input_strides},
+                 .gate = MutableTensorView{gate.data(), DataType::Float32(), gate_shape, gate_strides},
+                 .up = MutableTensorView{nullptr, DataType::Float32(), empty_shape, empty_strides}},
+                packed_view);
+    };
+
+    SCOPED_TRACE("input");
+    EXPECT_EQ(reject(dual_input_strides, unit_output_strides), StatusCode::kInvalidArgument);
+    SCOPED_TRACE("output");
+    EXPECT_EQ(reject(unit_input_strides, dual_output_strides), StatusCode::kInvalidArgument);
+}
+
 TEST(CPUKernelGateUpLinear, RejectsMalformedPackedMetadataAndTensorViews) {
     constexpr int64_t input_shape[2] = {1, 1};
     constexpr int64_t input_strides[2] = {1, 1};

@@ -1,8 +1,8 @@
-#include "linear_gemm_internal.h"
+#include "linear_internal.h"
 
 namespace aethermind::cpu::detail {
 
-Status RunLinearF32Scalar(const LinearA32W32KernelArgs& args) noexcept {
+Status RunLinearF32Scalar(const LinearArgs& args) noexcept {
     RunGemmA32B32Scalar(MakeLinearGemmArgs(args));
     return Status::Ok();
 }

@@ -167,6 +167,16 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
     };
 
     if (in_features == 0 || total_out_features == 0) {
+        if (in_features == 0 && total_out_features != 0 &&
+            ((metadata.q_out_features != 0 &&
+              !IsSupportedGemmStridePair(query_analysis.row_stride(), query_analysis.column_stride())) ||
+             (metadata.k_out_features != 0 &&
+              !IsSupportedGemmStridePair(key_analysis.row_stride(), key_analysis.column_stride())) ||
+             (metadata.v_out_features != 0 &&
+              !IsSupportedGemmStridePair(value_analysis.row_stride(), value_analysis.column_stride())))) {
+            return Status::InvalidArgument(
+                    "QkvLinear requires one unit stride per accessed operand");
+        }
         ::new (params_buffer) QkvLinearA32W32KernelArgs(args);
         return Status::Ok();
     }
@@ -210,6 +220,16 @@ Status BuildQkvLinearF32IdentityArgs(const KernelParamsBuildContext& context,
                 "CPU QkvLinear", footprint, role, packed_range,
                 "packed weight"));
     }
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride()) ||
+        (metadata.q_out_features != 0 &&
+         !IsSupportedGemmStridePair(query_analysis.row_stride(), query_analysis.column_stride())) ||
+        (metadata.k_out_features != 0 &&
+         !IsSupportedGemmStridePair(key_analysis.row_stride(), key_analysis.column_stride())) ||
+        (metadata.v_out_features != 0 &&
+         !IsSupportedGemmStridePair(value_analysis.row_stride(), value_analysis.column_stride()))) {
+        return Status::InvalidArgument(
+                "QkvLinear requires one unit stride per accessed operand");
+    }
 
     int64_t key_weight_offset = 0;
     int64_t value_weight_row = 0;
@@ -238,10 +258,10 @@ LinearA32W32Driver SelectProjectionDriver(const QkvLinearA32W32KernelArgs& args,
                                           const float* weight, float* output, int64_t n,
                                           int64_t output_row_stride,
                                           int64_t output_col_stride) noexcept {
-    return SelectLinearF32Driver(LinearA32W32KernelArgs{
-                                         .input = args.input,
-                                         .weight = weight,
-                                         .output = output,
+    return SelectLinearF32Driver(LinearArgs{
+                                         .input = reinterpret_cast<const std::byte*>(args.input),
+                                         .weight = reinterpret_cast<const std::byte*>(weight),
+                                         .output = reinterpret_cast<std::byte*>(output),
                                          .row_count = args.row_count,
                                          .in_features = args.in_features,
                                          .out_features = n,
@@ -402,6 +422,16 @@ Status BuildQkvLinearF32W16ReferenceArgs(const KernelParamsBuildContext& context
     };
 
     if (in_features == 0 || total_out_features == 0) {
+        if (in_features == 0 && total_out_features != 0 &&
+            ((metadata.q_out_features != 0 &&
+              !IsSupportedGemmStridePair(query_analysis.row_stride(), query_analysis.column_stride())) ||
+             (metadata.k_out_features != 0 &&
+              !IsSupportedGemmStridePair(key_analysis.row_stride(), key_analysis.column_stride())) ||
+             (metadata.v_out_features != 0 &&
+              !IsSupportedGemmStridePair(value_analysis.row_stride(), value_analysis.column_stride())))) {
+            return Status::InvalidArgument(
+                    "QkvLinearW16 requires one unit stride per accessed operand");
+        }
         ::new (params_buffer) QkvLinearA32W16KernelArgs(args);
         return Status::Ok();
     }
@@ -444,6 +474,16 @@ Status BuildQkvLinearF32W16ReferenceArgs(const KernelParamsBuildContext& context
         AM_RETURN_IF_ERROR(ValidateRowwiseDisjointFromContiguous(
                 "CPU QkvLinearW16", footprint, role, packed_range,
                 "packed weight"));
+    }
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride()) ||
+        (metadata.q_out_features != 0 &&
+         !IsSupportedGemmStridePair(query_analysis.row_stride(), query_analysis.column_stride())) ||
+        (metadata.k_out_features != 0 &&
+         !IsSupportedGemmStridePair(key_analysis.row_stride(), key_analysis.column_stride())) ||
+        (metadata.v_out_features != 0 &&
+         !IsSupportedGemmStridePair(value_analysis.row_stride(), value_analysis.column_stride()))) {
+        return Status::InvalidArgument(
+                "QkvLinearW16 requires one unit stride per accessed operand");
     }
 
     int64_t key_weight_offset = 0;

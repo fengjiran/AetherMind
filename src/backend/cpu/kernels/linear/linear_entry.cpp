@@ -9,7 +9,6 @@
 #include "aethermind/base/check.h"
 #include "backend/cpu/kernels/gemm/gemm_a32_b32_policy.h"
 #include "backend/cpu/kernels/gemm/gemm_internal.h"
-#include "linear_gemm_internal.h"
 #include "linear_internal.h"
 
 #include <array>
@@ -21,7 +20,7 @@
 
 namespace aethermind::cpu::detail {
 
-LinearA32W32Driver SelectLinearF32Driver(const LinearA32W32KernelArgs& args,
+LinearA32W32Driver SelectLinearF32Driver(const LinearArgs& args,
                                          bool allow_avx2) noexcept {
     // No K-vector body exists here; prepared A/B evidence showed a material
     // small-M regression. Freeze the compatible oracle rather than dispatching
@@ -31,7 +30,7 @@ LinearA32W32Driver SelectLinearF32Driver(const LinearA32W32KernelArgs& args,
         (args.in_features < 8 && (args.row_count <= 8 || args.out_features < 16)) ||
         args.input_col_stride != 1 || args.output_col_stride != 1 ||
         (args.weight_col_stride != 1 && args.weight_row_stride != 1)) {
-        return &RunLinearF32Reference;
+        return &RunLinearF32Ref;
     }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
@@ -131,7 +130,7 @@ Status BuildLinearF32Args(const KernelParamsBuildContext& context,
     }
 
     if (row_count.value() == 0 || out_features == 0) {
-        ::new (params_buffer) LinearA32W32KernelArgs{
+        ::new (params_buffer) LinearArgs{
                 .row_count = row_count.value(),
                 .in_features = in_features,
                 .out_features = out_features,
@@ -143,10 +142,14 @@ Status BuildLinearF32Args(const KernelParamsBuildContext& context,
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis output_analysis,
                         AnalyzeRowwiseView(output, "LinearKernelEntry output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout("LinearKernelEntry", output_analysis));
+    if (!IsSupportedGemmStridePair(output_analysis.row_stride(), output_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Linear requires one unit stride per accessed operand");
+    }
 
     if (in_features == 0) {
-        ::new (params_buffer) LinearA32W32KernelArgs{
-                .output = output.data<float>(),
+        ::new (params_buffer) LinearArgs{
+                .output = static_cast<std::byte*>(output.data()),
                 .row_count = output_analysis.row_count(),
                 .in_features = 0,
                 .out_features = out_features,
@@ -166,6 +169,11 @@ Status BuildLinearF32Args(const KernelParamsBuildContext& context,
                         AnalyzeRowwiseView(input, "LinearKernelEntry input"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis weight_analysis,
                         AnalyzeRowwiseView(weight, "LinearKernelEntry weight"));
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride()) ||
+        !IsSupportedGemmStridePair(weight_analysis.row_stride(), weight_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Linear requires one unit stride per accessed operand");
+    }
 
     // Linear has no valid in-place form, not even when in_features equals
     // out_features: writing one output row can clobber input or weight elements
@@ -183,10 +191,10 @@ Status BuildLinearF32Args(const KernelParamsBuildContext& context,
             weight_analysis.footprint(),
             "weight"));
 
-    ::new (params_buffer) LinearA32W32KernelArgs{
-            .input = input.data<float>(),
-            .weight = weight.data<float>(),
-            .output = output.data<float>(),
+    ::new (params_buffer) LinearArgs{
+            .input = static_cast<const std::byte*>(input.data()),
+            .weight = static_cast<const std::byte*>(weight.data()),
+            .output = static_cast<std::byte*>(output.data()),
             .row_count = input_analysis.row_count(),
             .in_features = in_features,
             .out_features = out_features,
@@ -252,8 +260,7 @@ Status BuildLinearF32W16Args(const KernelParamsBuildContext& context,
                         ComputeFlattenedRowCount(input,
                                                  "LinearF32W16 input"));
     if (row_count == 0 || out_features == 0) {
-        ::new (params_buffer) LinearA32W16KernelArgs{
-                .weight_dtype = weight_dtype,
+        ::new (params_buffer) LinearArgs{
                 .row_count = row_count,
                 .in_features = in_features,
                 .out_features = out_features,
@@ -272,10 +279,13 @@ Status BuildLinearF32W16Args(const KernelParamsBuildContext& context,
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis output_analysis,
                         AnalyzeRowwiseView(output, "LinearF32W16 output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout("LinearF32W16", output_analysis));
+    if (!IsSupportedGemmStridePair(output_analysis.row_stride(), output_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "LinearF32W16 requires one unit stride per accessed operand");
+    }
     if (in_features == 0) {
-        ::new (params_buffer) LinearA32W16KernelArgs{
-                .output = output.data<float>(),
-                .weight_dtype = weight_dtype,
+        ::new (params_buffer) LinearArgs{
+                .output = static_cast<std::byte*>(output.data()),
                 .row_count = output_analysis.row_count(),
                 .in_features = 0,
                 .out_features = out_features,
@@ -295,6 +305,11 @@ Status BuildLinearF32W16Args(const KernelParamsBuildContext& context,
                         AnalyzeRowwiseView(input, "LinearF32W16 input"));
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis weight_analysis,
                         AnalyzeRowwiseView(weight, "LinearF32W16 weight"));
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride()) ||
+        !IsSupportedGemmStridePair(weight_analysis.row_stride(), weight_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "LinearF32W16 requires one unit stride per accessed operand");
+    }
     AM_RETURN_IF_ERROR(ValidateRowwiseDisjoint(
             "CPU LinearF32W16", output_analysis.footprint(), "output",
             input_analysis.footprint(), "input"));
@@ -302,11 +317,10 @@ Status BuildLinearF32W16Args(const KernelParamsBuildContext& context,
             "CPU LinearF32W16", output_analysis.footprint(), "output",
             weight_analysis.footprint(), "weight"));
 
-    ::new (params_buffer) LinearA32W16KernelArgs{
-            .input = input.data<float>(),
+    ::new (params_buffer) LinearArgs{
+            .input = static_cast<const std::byte*>(input.data()),
             .weight = static_cast<const std::byte*>(weight.data()),
-            .output = output.data<float>(),
-            .weight_dtype = weight_dtype,
+            .output = static_cast<std::byte*>(output.data()),
             .row_count = input_analysis.row_count(),
             .in_features = in_features,
             .out_features = out_features,
@@ -379,15 +393,14 @@ Status BuildLinearF32W16PackedIdentityArgs(const KernelParamsBuildContext& conte
 
     AM_ASSIGN_OR_RETURN(const int64_t row_count,
                         ComputeFlattenedRowCount(input, "LinearW16KernelEntry"));
-    LinearA32W16KernelArgs args{
-            .weight_dtype = weight_dtype,
+    LinearArgs args{
             .row_count = row_count,
             .in_features = in_features,
             .out_features = out_features,
     };
 
     if (row_count == 0 || out_features == 0) {
-        ::new (params_buffer) LinearA32W16KernelArgs(args);
+        ::new (params_buffer) LinearArgs(args);
         return Status::Ok();
     }
 
@@ -401,16 +414,20 @@ Status BuildLinearF32W16PackedIdentityArgs(const KernelParamsBuildContext& conte
                         AnalyzeRowwiseView(output, "LinearW16KernelEntry output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout(
             "LinearW16KernelEntry output", output_analysis));
+    if (!IsSupportedGemmStridePair(output_analysis.row_stride(), output_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Packed W16 Linear requires one unit stride per accessed operand");
+    }
     if (output.data() == nullptr) {
         return Status::InvalidArgument(
                 "Packed W16 Linear requires non-null output for non-empty tensors");
     }
 
-    args.output = output.data<float>();
+    args.output = static_cast<std::byte*>(output.data());
     args.output_row_stride = output_analysis.row_stride();
     args.output_col_stride = output_analysis.column_stride();
     if (in_features == 0) {
-        ::new (params_buffer) LinearA32W16KernelArgs(args);
+        ::new (params_buffer) LinearArgs(args);
         return Status::Ok();
     }
 
@@ -421,6 +438,10 @@ Status BuildLinearF32W16PackedIdentityArgs(const KernelParamsBuildContext& conte
 
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis input_analysis,
                         AnalyzeRowwiseView(input, "LinearW16KernelEntry input"));
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Packed W16 Linear requires one unit stride per accessed operand");
+    }
     AM_RETURN_IF_ERROR(ValidateRowwiseDisjoint(
             "CPU LinearF32W16", output_analysis.footprint(), "output",
             input_analysis.footprint(), "input"));
@@ -437,14 +458,14 @@ Status BuildLinearF32W16PackedIdentityArgs(const KernelParamsBuildContext& conte
             "CPU LinearF32W16", output_analysis.footprint().envelope(), "output",
             packed_range, "packed weight"));
 
-    args.input = input.data<float>();
+    args.input = static_cast<const std::byte*>(input.data());
     args.weight = static_cast<const std::byte*>(packed.data);
     args.row_count = input_analysis.row_count();
     args.input_row_stride = input_analysis.row_stride();
     args.input_col_stride = input_analysis.column_stride();
     args.weight_row_stride = in_features;
     args.weight_col_stride = 1;
-    ::new (params_buffer) LinearA32W16KernelArgs(args);
+    ::new (params_buffer) LinearArgs(args);
     return Status::Ok();
 }
 
@@ -712,7 +733,7 @@ Status BuildLinearA16PackedIdentityArgs(const KernelParamsBuildContext& context,
     return Status::Ok();
 }
 
-StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
+StatusOr<LinearArgs> BuildLinearF32PackedBase(
         const KernelParamsBuildContext& context,
         bool bpanel) noexcept {
     if (context.inputs.size() != 1U || context.outputs.size() != 1U ||
@@ -776,7 +797,7 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
     AM_ASSIGN_OR_RETURN(const int64_t row_count,
                         ComputeFlattenedRowCount(input, "LinearKernelEntry"));
 
-    LinearA32W32KernelArgs args{
+    LinearArgs args{
             .row_count = row_count,
             .in_features = in_features,
             .out_features = out_features,
@@ -791,12 +812,16 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
                         AnalyzeRowwiseView(output, "LinearKernelEntry output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout(
             "LinearKernelEntry output", output_analysis));
+    if (!IsSupportedGemmStridePair(output_analysis.row_stride(), output_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Packed Linear requires one unit stride per accessed operand");
+    }
     if (output.data() == nullptr) {
         return Status::InvalidArgument(
                 "Packed Linear requires non-null output for non-empty tensors");
     }
 
-    args.output = output.data<float>();
+    args.output = static_cast<std::byte*>(output.data());
     args.output_row_stride = output_analysis.row_stride();
     args.output_col_stride = output_analysis.column_stride();
 
@@ -811,6 +836,10 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
 
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis input_analysis,
                         AnalyzeRowwiseView(input, "LinearKernelEntry input"));
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Packed Linear requires one unit stride per accessed operand");
+    }
     AM_RETURN_IF_ERROR(ValidateRowwiseDisjoint(
             "CPU Linear", output_analysis.footprint(), "output",
             input_analysis.footprint(), "input"));
@@ -827,8 +856,8 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
             "CPU Linear", output_analysis.footprint().envelope(),
             "output", packed_range, "packed weight"));
 
-    args.input = input.data<float>();
-    args.weight = static_cast<const float*>(packed.data);
+    args.input = static_cast<const std::byte*>(input.data());
+    args.weight = static_cast<const std::byte*>(packed.data);
     args.row_count = input_analysis.row_count();
     args.input_row_stride = input_analysis.row_stride();
     args.input_col_stride = input_analysis.column_stride();
@@ -840,31 +869,26 @@ StatusOr<LinearA32W32KernelArgs> BuildLinearF32PackedBase(
 Status BuildLinearF32PackedIdentityArgs(
         const KernelParamsBuildContext& context,
         void* params_buffer) noexcept {
-    AM_ASSIGN_OR_RETURN(const LinearA32W32KernelArgs args,
+    AM_ASSIGN_OR_RETURN(const LinearArgs args,
                         BuildLinearF32PackedBase(context, false));
-    ::new (params_buffer) LinearA32W32KernelArgs(args);
+    ::new (params_buffer) LinearArgs(args);
     return Status::Ok();
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status BuildLinearF32BpanelArgs(const KernelParamsBuildContext& context,
                                 void* params_buffer) noexcept {
-    AM_ASSIGN_OR_RETURN(const LinearA32W32KernelArgs base,
+    AM_ASSIGN_OR_RETURN(const LinearArgs base,
                         BuildLinearF32PackedBase(context, true));
     // The GEMM entry validates the artifact even when there is no output.
     const PackedWeightView& packed = *context.packed_weight;
     const int64_t n_blocks = base.out_features /
                                      kCpuBPanelF32Kc512Nr16NR +
                              (base.out_features % kCpuBPanelF32Kc512Nr16NR != 0);
-    if (!IsSupportedGemmStridePair(base.input_row_stride, base.input_col_stride) ||
-        !IsSupportedGemmStridePair(base.output_row_stride, base.output_col_stride)) {
-        return Status::InvalidArgument(
-                "Packed F32 Linear requires one unit stride per input/output operand");
-    }
     // The B operand lives in packed_b; the contract's B pointer and strides stay empty.
     const GemmArgs gemm{
-            .a = reinterpret_cast<const std::byte*>(base.input),
-            .c = reinterpret_cast<std::byte*>(base.output),
+            .a = base.input,
+            .c = base.output,
             .m = base.row_count,
             .n = base.out_features,
             .k = base.in_features,
@@ -895,7 +919,7 @@ Status LinearF32PackedBEntry(const KernelContext& ctx) noexcept {
 
 template<bool Packed, bool Native>
 Status BuildLinearF32OptimizedArgs(const KernelParamsBuildContext& context, void* params_buffer) noexcept {
-    LinearA32W32KernelArgs bound;
+    LinearArgs bound;
     if constexpr (Packed) {
         AM_RETURN_IF_ERROR(BuildLinearF32PackedIdentityArgs(context, &bound));
     } else {
@@ -912,10 +936,16 @@ Status LinearF32ScalarEntry(const KernelContext& ctx) noexcept {
     return args->driver(args->linear);
 }
 
-Status LinearF32W16ReferenceEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const LinearA32W16KernelArgs*>(ctx.kernel_params);
+Status LinearF32F16ReferenceEntry(const KernelContext& ctx) noexcept {
+    const auto* args = static_cast<const LinearArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunLinearF32W16Reference(*args);
+    return RunLinearF32F16Ref(*args);
+}
+
+Status LinearF32Bf16ReferenceEntry(const KernelContext& ctx) noexcept {
+    const auto* args = static_cast<const LinearArgs*>(ctx.kernel_params);
+    AM_DCHECK(args != nullptr);
+    return RunLinearF32Bf16Ref(*args);
 }
 
 Status LinearA16ReferenceEntry(const KernelContext& ctx) noexcept {
@@ -950,14 +980,12 @@ Status LinearA16F16Avx512Fp16Entry(const KernelContext& ctx) noexcept {
 
 } // namespace
 
-static_assert(std::is_trivially_destructible_v<LinearA32W32KernelArgs>);
+static_assert(std::is_trivially_destructible_v<LinearArgs>);
 static_assert(std::is_trivially_copyable_v<LinearA32W32PreparedArgs>);
 static_assert(sizeof(LinearA32W32PreparedArgs) <= kMaxKernelParamsSize);
 static_assert(alignof(LinearA32W32PreparedArgs) <= alignof(std::max_align_t));
-static_assert(alignof(LinearA32W32KernelArgs) <= alignof(std::max_align_t));
-static_assert(std::is_trivially_destructible_v<LinearA32W16KernelArgs>);
-static_assert(alignof(LinearA32W16KernelArgs) <= alignof(std::max_align_t));
-static_assert(sizeof(LinearA32W16KernelArgs) <= kMaxKernelParamsSize);
+static_assert(alignof(LinearArgs) <= alignof(std::max_align_t));
+static_assert(sizeof(LinearArgs) <= kMaxKernelParamsSize);
 
 AM_REGISTER_KERNEL(
         CpuLinearF32Scalar,
@@ -989,9 +1017,9 @@ AM_REGISTER_KERNEL(
                         .weight_format = WeightFormat::kPlain,
                         .phase = ExecPhase::kBoth,
                 },
-                .kernel_func = &LinearF32W16ReferenceEntry,
+                .kernel_func = &LinearF32F16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(LinearA32W16KernelArgs),
+                .params_size = sizeof(LinearArgs),
                 .params_builder = &BuildLinearF32W16Args<false>,
                 .name = "cpu::linear_f32_wf16_reference"})
 
@@ -1007,9 +1035,9 @@ AM_REGISTER_KERNEL(
                         .weight_format = WeightFormat::kPlain,
                         .phase = ExecPhase::kBoth,
                 },
-                .kernel_func = &LinearF32W16ReferenceEntry,
+                .kernel_func = &LinearF32Bf16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(LinearA32W16KernelArgs),
+                .params_size = sizeof(LinearArgs),
                 .params_builder = &BuildLinearF32W16Args<true>,
                 .name = "cpu::linear_f32_wbf16_reference"})
 
@@ -1026,9 +1054,9 @@ AM_REGISTER_KERNEL(
                         .phase = ExecPhase::kBoth,
                 },
                 .packing_recipe = CpuIdentityPackingRecipe(),
-                .kernel_func = &LinearF32W16ReferenceEntry,
+                .kernel_func = &LinearF32F16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(LinearA32W16KernelArgs),
+                .params_size = sizeof(LinearArgs),
                 .params_builder = &BuildLinearF32W16PackedIdentityArgs<false>,
                 .name = "cpu::linear_f32_wf16_packed_identity_reference"})
 
@@ -1045,9 +1073,9 @@ AM_REGISTER_KERNEL(
                         .phase = ExecPhase::kBoth,
                 },
                 .packing_recipe = CpuIdentityPackingRecipe(),
-                .kernel_func = &LinearF32W16ReferenceEntry,
+                .kernel_func = &LinearF32Bf16ReferenceEntry,
                 .priority = 10,
-                .params_size = sizeof(LinearA32W16KernelArgs),
+                .params_size = sizeof(LinearArgs),
                 .params_builder = &BuildLinearF32W16PackedIdentityArgs<true>,
                 .name = "cpu::linear_f32_wbf16_packed_identity_reference"})
 
@@ -1396,14 +1424,14 @@ Status LinearF32Avx2FmaEntry(const KernelContext& ctx) noexcept {
 #endif
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 Status LinearF32Bf16Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const LinearA32W16KernelArgs*>(ctx.kernel_params);
+    const auto* args = static_cast<const LinearArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
     return RunLinearF32Bf16Avx2Fma(*args);
 }
 #endif
 #if defined(GEMM_HAS_A32_F16_AVX2_FMA_KERNEL)
 Status LinearF32F16Avx2FmaEntry(const KernelContext& ctx) noexcept {
-    const auto* args = static_cast<const LinearA32W16KernelArgs*>(ctx.kernel_params);
+    const auto* args = static_cast<const LinearArgs*>(ctx.kernel_params);
     AM_DCHECK(args != nullptr);
     return RunLinearF32F16Avx2Fma(*args);
 }
@@ -1427,7 +1455,7 @@ KernelDef LinearOptimizedDef(DataType weight_dtype, KernelFunc entry,
             .cpu_requirements = requirements,
             .kernel_func = entry,
             .priority = 20,
-            .params_size = Reduced ? sizeof(LinearA32W16KernelArgs) : sizeof(LinearA32W32PreparedArgs),
+            .params_size = Reduced ? sizeof(LinearArgs) : sizeof(LinearA32W32PreparedArgs),
             .params_builder = builder,
             .name = name,
     };

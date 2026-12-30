@@ -160,6 +160,13 @@ Status BuildGateUpLinearF32IdentityArgs(const KernelParamsBuildContext& context,
     }
 
     if (in_features == 0) {
+        if ((metadata.gate_out_features != 0 &&
+             !IsSupportedGemmStridePair(gate_analysis.row_stride(), gate_analysis.column_stride())) ||
+            (metadata.up_out_features != 0 &&
+             !IsSupportedGemmStridePair(up_analysis.row_stride(), up_analysis.column_stride()))) {
+            return Status::InvalidArgument(
+                    "GateUpLinear requires one unit stride per accessed operand");
+        }
         ::new (params_buffer) GateUpLinearA32W32KernelArgs(args);
         return Status::Ok();
     }
@@ -190,6 +197,14 @@ Status BuildGateUpLinearF32IdentityArgs(const KernelParamsBuildContext& context,
                 "CPU GateUpLinear", footprint, role, packed_range,
                 "packed weight"));
     }
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride()) ||
+        (metadata.gate_out_features != 0 &&
+         !IsSupportedGemmStridePair(gate_analysis.row_stride(), gate_analysis.column_stride())) ||
+        (metadata.up_out_features != 0 &&
+         !IsSupportedGemmStridePair(up_analysis.row_stride(), up_analysis.column_stride()))) {
+        return Status::InvalidArgument(
+                "GateUpLinear requires one unit stride per accessed operand");
+    }
 
     int64_t up_weight_offset = 0;
     if (CheckOverflowMul(metadata.gate_out_features, in_features, &up_weight_offset)) {
@@ -212,10 +227,10 @@ LinearA32W32Driver SelectProjectionDriver(const GateUpLinearA32W32KernelArgs& ar
                                           const float* weight, float* output, int64_t n,
                                           int64_t output_row_stride,
                                           int64_t output_col_stride) noexcept {
-    return SelectLinearF32Driver(LinearA32W32KernelArgs{
-                                         .input = args.input,
-                                         .weight = weight,
-                                         .output = output,
+    return SelectLinearF32Driver(LinearArgs{
+                                         .input = reinterpret_cast<const std::byte*>(args.input),
+                                         .weight = reinterpret_cast<const std::byte*>(weight),
+                                         .output = reinterpret_cast<std::byte*>(output),
                                          .row_count = args.row_count,
                                          .in_features = args.in_features,
                                          .out_features = n,
@@ -368,6 +383,13 @@ Status BuildGateUpLinearF32W16ReferenceArgs(const KernelParamsBuildContext& cont
     }
 
     if (in_features == 0) {
+        if ((metadata.gate_out_features != 0 &&
+             !IsSupportedGemmStridePair(gate_analysis.row_stride(), gate_analysis.column_stride())) ||
+            (metadata.up_out_features != 0 &&
+             !IsSupportedGemmStridePair(up_analysis.row_stride(), up_analysis.column_stride()))) {
+            return Status::InvalidArgument(
+                    "GateUpLinearW16 requires one unit stride per accessed operand");
+        }
         ::new (params_buffer) GateUpLinearA32W16KernelArgs(args);
         return Status::Ok();
     }
@@ -397,6 +419,15 @@ Status BuildGateUpLinearF32W16ReferenceArgs(const KernelParamsBuildContext& cont
         AM_RETURN_IF_ERROR(ValidateRowwiseDisjointFromContiguous(
                 "CPU GateUpLinearW16", footprint, role, packed_range,
                 "packed weight"));
+    }
+
+    if (!IsSupportedGemmStridePair(input_analysis.row_stride(), input_analysis.column_stride()) ||
+        (metadata.gate_out_features != 0 &&
+         !IsSupportedGemmStridePair(gate_analysis.row_stride(), gate_analysis.column_stride())) ||
+        (metadata.up_out_features != 0 &&
+         !IsSupportedGemmStridePair(up_analysis.row_stride(), up_analysis.column_stride()))) {
+        return Status::InvalidArgument(
+                "GateUpLinearW16 requires one unit stride per accessed operand");
     }
 
     int64_t up_weight_offset = 0;

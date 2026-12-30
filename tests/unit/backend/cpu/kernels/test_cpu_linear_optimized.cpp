@@ -76,14 +76,16 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
                            : variant == Variant::kBf16 ? DataType::BFloat(16)
                                                        : DataType::Float32();
     const int64_t input_col = strided ? 2 : 1;
-    const int64_t output_col = strided ? 3 : 1;
-    const int64_t weight_col = strided && !packed ? 2 : 1;
-    const int64_t input_row = shape.k * input_col + 3;
-    const int64_t output_row = shape.n * output_col + 5;
-    const int64_t weight_row = shape.k * weight_col + (packed ? 0 : 3);
+    const int64_t output_col = 1;
+    const int64_t weight_col = 1;
+    const int64_t input_row = strided ? 1 : shape.k + 3;
+    const int64_t output_row = shape.n + 5;
+    const int64_t weight_row = shape.k + (packed ? 0 : 3);
     const size_t element_bytes = static_cast<size_t>(dtype.nbytes());
     const size_t prefix = dtype == DataType::Float32() ? sizeof(float) : 1;
-    std::vector<float> input(static_cast<size_t>(shape.m * input_row) + 2, 0.0F);
+    const int64_t input_last =
+            shape.m == 0 || shape.k == 0 ? -1 : (shape.m - 1) * input_row + (shape.k - 1) * input_col;
+    std::vector<float> input(static_cast<size_t>(input_last + 1) + 2, 0.0F);
     std::vector<float> output(static_cast<size_t>(shape.m * output_row) + 2, -123.0F);
     std::vector<std::byte> storage(prefix + static_cast<size_t>(shape.n * weight_row) * element_bytes + 8);
     std::byte* weight = storage.data() + prefix;
@@ -153,7 +155,7 @@ TEST_P(CpuLinearOptimized, PreparedPathMatchesIndependentOracleAndPreservesGuard
         using namespace cpu::detail;
         const auto* prepared = reinterpret_cast<const cpu::detail::LinearA32W32PreparedArgs*>(params.data());
         const bool uses_optimized = !strided && shape.m > 0 && shape.k >= 8 && shape.n > 0;
-        auto expected_driver = uses_optimized ? &RunLinearF32Scalar : &RunLinearF32Reference;
+        auto expected_driver = uses_optimized ? &RunLinearF32Scalar : &RunLinearF32Ref;
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
         const auto avx2_fma = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
         if (uses_optimized && backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
@@ -238,11 +240,10 @@ TEST_P(CpuLinearOptimizedSafety, ExtremeMagnitudeAndNonFiniteValuesUseFullRefere
             for (int64_t i = 0; i < n * k; ++i) {
                 WriteWeight(weights.data() + i * 2, dtype, i % 2 == 0 ? 2.0F : -2.0F);
             }
-            cpu::detail::LinearA32W16KernelArgs args{
-                    .input = input.data(),
+            cpu::detail::LinearArgs args{
+                    .input = reinterpret_cast<const std::byte*>(input.data()),
                     .weight = weights.data(),
-                    .output = output.data(),
-                    .weight_dtype = dtype,
+                    .output = reinterpret_cast<std::byte*>(output.data()),
                     .row_count = m,
                     .in_features = k,
                     .out_features = n,
@@ -250,8 +251,10 @@ TEST_P(CpuLinearOptimizedSafety, ExtremeMagnitudeAndNonFiniteValuesUseFullRefere
                     .weight_row_stride = k,
                     .output_row_stride = n};
             ASSERT_TRUE(runner(args).ok());
-            args.output = expected.data();
-            ASSERT_TRUE(cpu::detail::RunLinearF32W16Reference(args).ok());
+            args.output = reinterpret_cast<std::byte*>(expected.data());
+            const Status ref_status = f16 ? cpu::detail::RunLinearF32F16Ref(args)
+                                          : cpu::detail::RunLinearF32Bf16Ref(args);
+            ASSERT_TRUE(ref_status.ok());
             for (size_t i = 0; i < output.size(); ++i) {
                 if (std::isnan(expected[i])) {
                     EXPECT_TRUE(std::isnan(output[i]));
@@ -301,11 +304,10 @@ TEST_P(CpuLinearOptimizedSafety, ProductOverflowCannotBeHiddenByFusedCancellatio
         }
         // Scalar product rounding overflows before the addition, while an FMA
         // could cancel its unrounded product back to a finite value.
-        cpu::detail::LinearA32W16KernelArgs args{
-                .input = input.data(),
+        cpu::detail::LinearArgs args{
+                .input = reinterpret_cast<const std::byte*>(input.data()),
                 .weight = weights.data(),
-                .output = output.data(),
-                .weight_dtype = dtype,
+                .output = reinterpret_cast<std::byte*>(output.data()),
                 .row_count = m,
                 .in_features = k,
                 .out_features = n,

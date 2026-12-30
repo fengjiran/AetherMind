@@ -242,7 +242,7 @@ TEST(CPUKernelLinearW16, CpuBackendPreparesReducedWeightKernelsForBothPhases) {
         for (const ExecPhase phase: {ExecPhase::kPrefill, ExecPhase::kDecode}) {
             const auto kernel = PrepareLinearW16Kernel(dtype, phase);
             ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
-            EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::LinearA32W16KernelArgs));
+            EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::LinearArgs));
             EXPECT_EQ(std::string_view{kernel->name},
                       test::ExpectedA32ProjectionKernelName(OpType::kLinear, dtype));
         }
@@ -301,6 +301,44 @@ TEST(CPUKernelLinearW16, FixedFp32AccumulationHandlesRankThreeStridesUnalignedWe
                             static_cast<float>(gamma * absolute_products + 1.0e-6));
             }
         }
+    }
+}
+
+TEST(CPUKernelLinearW16, RejectsDualNonUnitStridesForEachOperand) {
+    constexpr int64_t input_shape[2] = {2, 3};
+    constexpr int64_t weight_shape[2] = {2, 3};
+    constexpr int64_t output_shape[2] = {2, 2};
+    constexpr int64_t unit_input_strides[2] = {3, 1};
+    constexpr int64_t unit_weight_strides[2] = {3, 1};
+    constexpr int64_t unit_output_strides[2] = {2, 1};
+    constexpr int64_t input_dual_strides[2] = {7, 2};
+    constexpr int64_t weight_dual_strides[2] = {8, 2};
+    constexpr int64_t output_dual_strides[2] = {8, 3};
+    std::array<float, 16> input{};
+    std::array<std::byte, 32> weight{};
+    std::array<float, 16> output{};
+    for (const DataType dtype: {DataType::Float(16), DataType::BFloat(16)}) {
+        const auto kernel = PrepareLinearW16Kernel(dtype);
+        ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
+        const auto reject = [&](IntArrayView input_strides,
+                                IntArrayView weight_strides,
+                                IntArrayView output_strides) {
+            return RunLinearEntryWith(*kernel, LinearTestViews{
+                                                       .input_tensor = TensorView{input.data(), DataType::Float32(), input_shape, input_strides},
+                                                       .weight_tensor = TensorView{weight.data(), dtype, weight_shape, weight_strides},
+                                                       .output_tensor = MutableTensorView{output.data(), DataType::Float32(), output_shape, output_strides},
+                                               });
+        };
+
+        SCOPED_TRACE("input");
+        EXPECT_EQ(reject(input_dual_strides, unit_weight_strides, unit_output_strides),
+                  StatusCode::kInvalidArgument);
+        SCOPED_TRACE("weight");
+        EXPECT_EQ(reject(unit_input_strides, weight_dual_strides, unit_output_strides),
+                  StatusCode::kInvalidArgument);
+        SCOPED_TRACE("output");
+        EXPECT_EQ(reject(unit_input_strides, unit_weight_strides, output_dual_strides),
+                  StatusCode::kInvalidArgument);
     }
 }
 
@@ -533,26 +571,26 @@ TEST(CPUKernelLinear, ReferenceExecutesCollapsibleRankFourPaddedRows) {
 
 TEST(CPUKernelLinear, ReferenceExecutesPositiveColumnStrides) {
     constexpr int64_t input_shape[2] = {2, 3};
-    constexpr int64_t input_strides[2] = {7, 2};
+    constexpr int64_t input_strides[2] = {1, 2};
     constexpr int64_t weight_shape[2] = {2, 3};
-    constexpr int64_t weight_strides[2] = {8, 2};
+    constexpr int64_t weight_strides[2] = {1, 2};
     constexpr int64_t output_shape[2] = {2, 2};
-    constexpr int64_t output_strides[2] = {8, 3};
-    std::array<float, 12> input{};
-    std::array<float, 13> weight{};
-    std::array<float, 12> output{};
+    constexpr int64_t output_strides[2] = {2, 1};
+    std::array<float, 6> input{};
+    std::array<float, 6> weight{};
+    std::array<float, 4> output{};
     input[0] = 1.0F;
     input[2] = -2.0F;
     input[4] = 0.5F;
-    input[7] = 3.0F;
-    input[9] = 4.0F;
-    input[11] = -1.0F;
+    input[1] = 3.0F;
+    input[3] = 4.0F;
+    input[5] = -1.0F;
     weight[0] = 2.0F;
     weight[2] = -1.0F;
     weight[4] = 0.5F;
-    weight[8] = -3.0F;
-    weight[10] = 1.0F;
-    weight[12] = 2.0F;
+    weight[1] = -3.0F;
+    weight[3] = 1.0F;
+    weight[5] = 2.0F;
 
     const Status status = RunLinearEntry(LinearTestViews{
             .input_tensor = TensorView{input.data(), DataType::Float32(), input_shape, input_strides},
@@ -561,7 +599,41 @@ TEST(CPUKernelLinear, ReferenceExecutesPositiveColumnStrides) {
     });
 
     ASSERT_TRUE(status.ok()) << status.ToString();
-    ExpectLinearRowsNear(input.data(), weight.data(), output.data(), 2, 3, 2, 7, 2, 8, 2, 8, 3);
+    ExpectLinearRowsNear(input.data(), weight.data(), output.data(), 2, 3, 2, 1, 2, 1, 2, 2, 1);
+}
+
+TEST(CPUKernelLinearEntry, RejectsDualNonUnitStridesForEachOperand) {
+    constexpr int64_t input_shape[2] = {2, 3};
+    constexpr int64_t weight_shape[2] = {2, 3};
+    constexpr int64_t output_shape[2] = {2, 2};
+    constexpr int64_t unit_input_strides[2] = {3, 1};
+    constexpr int64_t unit_weight_strides[2] = {3, 1};
+    constexpr int64_t unit_output_strides[2] = {2, 1};
+    constexpr int64_t input_dual_strides[2] = {7, 2};
+    constexpr int64_t weight_dual_strides[2] = {8, 2};
+    constexpr int64_t output_dual_strides[2] = {8, 3};
+    std::array<float, 16> input{};
+    std::array<float, 16> weight{};
+    std::array<float, 16> output{};
+    const auto reject = [&](IntArrayView input_strides,
+                            IntArrayView weight_strides,
+                            IntArrayView output_strides) {
+        return RunLinearEntry(LinearTestViews{
+                .input_tensor = TensorView{input.data(), DataType::Float32(), input_shape, input_strides},
+                .weight_tensor = TensorView{weight.data(), DataType::Float32(), weight_shape, weight_strides},
+                .output_tensor = MutableTensorView{output.data(), DataType::Float32(), output_shape, output_strides},
+        });
+    };
+
+    SCOPED_TRACE("input");
+    EXPECT_EQ(reject(input_dual_strides, unit_weight_strides, unit_output_strides),
+              StatusCode::kInvalidArgument);
+    SCOPED_TRACE("weight");
+    EXPECT_EQ(reject(unit_input_strides, weight_dual_strides, unit_output_strides),
+              StatusCode::kInvalidArgument);
+    SCOPED_TRACE("output");
+    EXPECT_EQ(reject(unit_input_strides, unit_weight_strides, output_dual_strides),
+              StatusCode::kInvalidArgument);
 }
 
 TEST(CPUKernelLinear, BindsNContigWeightsForAvailableIsa) {
@@ -888,11 +960,11 @@ TEST(CPUKernelLinearEntry, RejectsWeightOverlapAtDistinctBasePointer) {
 
 TEST(CPUKernelLinearEntry, ReportsUndecidableColumnStrideOverlapAsUnimplemented) {
     constexpr int64_t input_shape[2] = {2, 3};
-    constexpr int64_t input_strides[2] = {7, 2};
+    constexpr int64_t input_strides[2] = {1, 2};
     constexpr int64_t weight_shape[2] = {2, 3};
     constexpr int64_t weight_strides[2] = {3, 1};
     constexpr int64_t output_shape[2] = {2, 2};
-    constexpr int64_t output_strides[2] = {5, 2};
+    constexpr int64_t output_strides[2] = {5, 1};
     std::array<float, 13> storage{};
     std::array<float, 6> weight{};
 

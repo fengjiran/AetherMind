@@ -13,14 +13,14 @@
 | 消费者 | 布局与步长 | 空维度行为 | 精度路径 | driver 选择时机与入口 |
 |---|---|---|---|---|
 | prepared Linear（plain） | 权重按 `[N,K]` 视图；A 的 K 与 C 的 N 非单位步长时不可走 AVX2 | `row_count==0` / `out_features==0` / `in_features==0`、短 K（`k<8` 且 `m<=8` 或 `n<16`）落到 reference | FP32 | 绑定期选（[linear_entry.cpp](../../../src/backend/cpu/kernels/linear/linear_entry.cpp)）：reference 条件优先，其次 selector → K/N 专用入口，AVX2 不可用时 scalar；driver 存入 prepared 参数 |
-| prepared Linear（packed identity） | identity 布局 `weight_col_stride == 1`，按 K 连续处理 | 同 plain | FP32 | 同 plain；B-panel candidate 走 `BuildLinearF32BpanelArgs` → `RunGemmA32B32PackedB` |
+| prepared Linear（packed identity） | identity 布局 `weight_col_stride == 1`，按 K 连续处理 | 同 plain | FP32 | 同 plain；B-panel candidate 由 `BuildLinearPreparedArgs` 写冻结 packed-B 适配器的 `LinearPreparedArgs`，执行入口最终调用 `RunGemmA32B32PackedB` |
 | QKV identity AVX2 | 三个投影各自输出指针与行列 stride；权重 `[N,K]` K 连续 | `row_count==0` 为 no-op；其余维度由参数构建校验 | FP32 | 按投影绑定 K 连续 GEMM 或 reference，执行期调用已绑定的入口（[qkv_linear_a32_optimized.cpp](../../../src/backend/cpu/kernels/qkv_linear/qkv_linear_a32_optimized.cpp)） |
 | GateUp identity AVX2 | 同上（gate/up 两个投影） | 同上 | FP32 | 同 QKV，绑定期按投影选 driver（[gate_up_linear_a32_optimized.cpp](../../../src/backend/cpu/kernels/gate_up_linear/gate_up_linear_a32_optimized.cpp)） |
 | QKV / GateUp packed | 独立 `PackedGemmF32Args`，不参与 plain 布局选择 | 遵循 packed-B 合同 | FP32 | 绑定期选 scan/blocked/reference（`PlanPackedB`）→ `RunGemmA32B32PackedB` |
 | QKV / GateUp reference | 逐投影 `[N,K]` 视图 | 空输出为 no-op | FP32 双累加 | 注册的 reference 入口 |
 | Attention flash（Prefill/Decode） | Q 每条目 K 连续；K cache 为 token-major 的 K 连续视图 | M/N/K 恒为正，由构造保证 | FP32 | 直接绑定 `RunGemmA32B32RhsKContigAvx2`（[attention_a32_kv32_flash_avx2.cpp](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp)） |
 | MatMul | 生产注册 scalar（priority 10，无 ISA 要求）与 AVX2/FMA（priority 20）；F32 reference 函数保留为 oracle，不再注册 | `batch_count/m/n==0` 提前返回；`k==0` 写 `+0.0f` 且不读输入 | FP32 | scalar 在绑定期保存 `RunGemmA32B32Scalar`，AVX2 选择 K 连续、N 连续或 scalar GEMM。两种 descriptor 共用执行入口，各 batch 使用 `MatMulPreparedArgs` 中保存的 GEMM。详见 [matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)。 |
-| A16/B16 | 独立 `GemmA16B16Args` 合同 | 遵循各自合同 | FP16/BF16 reference、AVX2、AVX512 | 与 F32 布局选择解耦 |
+| A16/B16 | GEMM 内部合同 `GemmA16B16Args` | 遵循各自合同 | FP16/BF16 reference、AVX2、AVX512 | Linear 通过冻结 kernel 适配器接入统一 `LinearPreparedArgs`，与 F32 布局选择解耦 |
 | packed-B（Linear/QKV/GateUp） | exact recipe artifact，KC=512 / NR=16 | 遵循 packed-B 合同 | FP32（reference 为双累加） | `PlanPackedB` 在参数构建期选择 scan/blocked/reference |
 
 ## 空维度与数值行为

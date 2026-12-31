@@ -182,7 +182,7 @@ Norm 与矩阵共享 backing 时，Norm 创建 F32 storage，矩阵保留原 vie
 
 **P2：复用已有 act/weight selector。** Linear 使用 `{act=F32, weight=F16}` 或 `{act=F32, weight=BF16}`，输出 F32；Embedding 从显式 activation output 得出 act dtype。reference 读取 16-bit weight 并提升为 float，用 FP32 累加，直接写回 F32。不得用 reduced wrapper 的 `operator+=` 作为归约，也不在每个 token 展开整份 FP32 权重。
 
-**P2 W16 Linear args 合同（当前实现）。** CPU-private `LinearArgs`（[linear_internal.h](../../src/backend/cpu/kernels/linear/linear_internal.h)）统一承载 F32 与 W16 Linear 参数，由注册的 params builder 一次构造；所有指针为 byte 借用指针、stride 按元素计量，精度由具体 F32/F16/BF16 entry 定义。
+**P2 W16 Linear args 合同（当前实现）。** CPU-private `LinearArgs`（[linear_internal.h](../../src/backend/cpu/kernels/linear/linear_internal.h)）统一承载 builder 侧的 F32 与 W16 参数校验；所有 Linear kernel params 统一为 `LinearPreparedArgs { GemmArgs, GemmKernel }`，由注册的 params builder 一次构造，精度由具体 F32/F16/BF16 kernel 定义。所有指针为 byte 借用指针、stride 按元素计量。
 
 | 字段 / 行为 | 合同 |
 |---|---|

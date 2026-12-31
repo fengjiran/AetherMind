@@ -106,7 +106,7 @@ GEMM 代码集中在 `src/backend/cpu/kernels/gemm/`，按“ISA 中立头文件
 graph TB
     subgraph "语义与绑定"
         Linear["Linear / QKV / GateUp"]
-        Prepared["LinearPreparedArgs<br/>args + driver"]
+        Prepared["LinearPreparedArgs<br/>GemmArgs + kernel"]
         GemmArgs["GemmArgs<br/>byte 指针 + 元素 stride"]
     end
 
@@ -305,7 +305,7 @@ Linear 参数到 GEMM 参数的字段映射由 `MakeLinearGemmArgs` 完成，不
 
 `MakeLinearGemmArgs` 将 Linear 的输入、权重和输出映射为 `GemmArgs`，用 stride 表达权重的逻辑转置。绑定期要求每个被访问操作数的行/列 stride 至少有一个为 1，双非单位 stride 布局返回 `InvalidArgument`。
 
-`BuildLinearF32OptimizedArgs<Packed, Native>` 将 `GemmArgs` 和所选入口一起保存。
+`BuildLinearPreparedArgs<ActT, WeightT, OutputT, PackingLayout, SelectKernel>` 统一校验 plain/packed/A16/B-panel 视图，并始终写 `LinearPreparedArgs`（`GemmArgs` + 冻结 kernel）；`PackingLayout::kNone` 表示 plain 权重，identity/B-panel 分别使用对应打包布局身份；A16 与 B-panel 通过 kernel 适配器在调用 GEMM driver 前构造临时 `GemmA16B16Args`/`PackedGemmF32Args`。
 
 1. 空维度、短 K 条件或输入或输出列 stride 非 1 时绑定 `RunGemmA32B32Ref`。
 2. 其余合法视图在 AVX2 descriptor 下通过 `SelectGemmA32B32Avx2` 选择 K 连续、N 连续或 scalar GEMM。
@@ -867,7 +867,7 @@ CPU 后端在 `PrepareKernel` 时只能看到 dtype、weight format、phase 和 
 - registry 层：按 dtype/format/ISA 选 descriptor；
 - binding 层：`params_builder` 看到 concrete shape 后冻结 driver 与参数。
 
-热路径 `Execute` 直接调用 `LinearPreparedArgs::driver`，不查 registry、不做 shape 分类、不分配内存。代价是不能在运行期 autotune；所有阈值都必须在 binding 或编译期确定。
+热路径 `Execute` 直接调用 `LinearPreparedArgs::kernel`，不查 registry、不做 shape 分类、不分配内存。代价是不能在运行期 autotune；所有阈值都必须在 binding 或编译期确定。
 
 **章节来源**
 - [linear_entry.cpp:24-51](../../../../src/backend/cpu/kernels/linear/linear_entry.cpp#L24-L51)

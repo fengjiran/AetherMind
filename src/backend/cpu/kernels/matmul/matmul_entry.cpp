@@ -29,9 +29,9 @@ Status BuildMatMulMetadata(const OpParams& params, std::vector<std::byte>& attrs
     return Status::Ok();
 }
 
-template<typename T>
-Status BuildMatMulArgs(const KernelParamsBuildContext& context,
-                       void* params_buffer) noexcept {
+template<typename T, auto SelectKernel = nullptr>
+Status BuildMatMulPreparedArgs(const KernelParamsBuildContext& context,
+                               void* params_buffer) noexcept {
     const auto dtype = DataType::Make<T>();
     if (context.attrs.size() != 1) {
         return Status::InvalidArgument(
@@ -136,10 +136,18 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context,
         }
     }
 
+    auto finish = [&args, params_buffer]() noexcept {
+        GemmKernel gemm_kernel = std::is_same_v<T, float> ? &RunGemmA32B32Scalar : nullptr;
+        if constexpr (SelectKernel != nullptr) {
+            gemm_kernel = SelectKernel(args);
+        }
+        ::new (params_buffer) MatMulPreparedArgs{.matmul_args = args, .kernel = gemm_kernel};
+        return Status::Ok();
+    };
+
     if (bool has_output_elements = args.batch_count != 0 && args.m != 0 && args.n != 0;
         !has_output_elements) {
-        ::new (params_buffer) MatMulArgs(args);
-        return Status::Ok();
+        return finish();
     }
 
     if (dtype == DataType::Float32()) {
@@ -173,36 +181,28 @@ Status BuildMatMulArgs(const KernelParamsBuildContext& context,
                 rhs_footprint, "rhs"));
     }
 
-    ::new (params_buffer) MatMulArgs(args);
-    return Status::Ok();
+    return finish();
 }
 
-Status MatMulF32ScalarEntry(const KernelContext& context) noexcept {
-    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
-    AM_DCHECK(args != nullptr);
-    return RunMatMulA32B32Scalar(*args);
+Status MatMulF32Entry(const KernelContext& context) noexcept {
+    const auto* args = static_cast<const MatMulPreparedArgs*>(context.kernel_params);
+    AM_DCHECK(args != nullptr && args->kernel != nullptr);
+    return RunBatchMatMul<sizeof(float)>(args->matmul_args, args->kernel);
 }
-
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-Status MatMulF32Avx2Entry(const KernelContext& context) noexcept {
-    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
-    AM_DCHECK(args != nullptr);
-    return RunMatMulA32B32Avx2(*args);
-}
-#endif
 
 template<typename T>
 Status MatMulA16B16RefEntry(const KernelContext& context) noexcept {
-    const auto* args = static_cast<const MatMulArgs*>(context.kernel_params);
+    const auto* args = static_cast<const MatMulPreparedArgs*>(context.kernel_params);
     AM_DCHECK(args != nullptr);
-    return RunMatMulA16B16Ref(*args, DataType::Make<T>());
+    return RunMatMulA16B16Ref(args->matmul_args, DataType::Make<T>());
 }
 
 template<typename T>
-KernelDef MakeMatMulDef(KernelFunc entry,
+KernelDef MakeMatMulDef(KernelFunc kernel_func,
                         std::string_view name,
                         int priority = 10,
-                        CpuFeatureSet requirements = {}) {
+                        CpuFeatureSet requirements = {},
+                        KernelParamsBuilder params_builder = &BuildMatMulPreparedArgs<T>) {
     const auto dtype = DataType::Make<T>();
     return KernelDef{
             .op_type = OpType::kMatMul,
@@ -215,10 +215,10 @@ KernelDef MakeMatMulDef(KernelFunc entry,
                     .phase = ExecPhase::kBoth,
             },
             .cpu_requirements = requirements,
-            .kernel_func = entry,
+            .kernel_func = kernel_func,
             .priority = priority,
-            .params_size = sizeof(MatMulArgs),
-            .params_builder = &BuildMatMulArgs<T>,
+            .params_size = sizeof(MatMulPreparedArgs),
+            .params_builder = params_builder,
             .metadata_builder = &BuildMatMulMetadata,
             .name = name,
     };
@@ -226,9 +226,9 @@ KernelDef MakeMatMulDef(KernelFunc entry,
 
 } // namespace
 
-static_assert(std::is_trivially_destructible_v<MatMulArgs>);
-static_assert(sizeof(MatMulArgs) <= kMaxKernelParamsSize);
-static_assert(alignof(MatMulArgs) <= alignof(std::max_align_t));
+static_assert(std::is_trivially_copyable_v<MatMulPreparedArgs>);
+static_assert(sizeof(MatMulPreparedArgs) <= kMaxKernelParamsSize);
+static_assert(alignof(MatMulPreparedArgs) <= alignof(std::max_align_t));
 
 AM_REGISTER_KERNEL(CpuMatMulF16Ref,
                    MakeMatMulDef<Half>(&MatMulA16B16RefEntry<Half>,
@@ -239,18 +239,18 @@ AM_REGISTER_KERNEL(CpuMatMulBf16Ref,
 
 // Scalar keeps FP32 accumulation for every reference-legal layout and falls
 // back to the double-accumulation reference itself; it covers hosts without
-// AVX2/FMA. AVX2/FMA wins on vector hosts and uses the layout selector once
-// per batch.
+// AVX2/FMA. The AVX2 descriptor binds one GEMM entry for all batches.
 AM_REGISTER_KERNEL(CpuMatMulF32Scalar,
-                   MakeMatMulDef<float>(&MatMulF32ScalarEntry,
+                   MakeMatMulDef<float>(&MatMulF32Entry,
                                         "cpu::matmul_f32_scalar"));
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
 AM_REGISTER_KERNEL(CpuMatMulF32Avx2,
                    MakeMatMulDef<float>(
-                           &MatMulF32Avx2Entry,
+                           &MatMulF32Entry,
                            "cpu::matmul_f32_avx2",
                            20,
-                           CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma})));
+                           CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma}),
+                           &BuildMatMulPreparedArgs<float, &SelectMatMulA32B32Avx2Kernel>));
 #endif
 
 } // namespace aethermind::cpu::detail

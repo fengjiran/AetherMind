@@ -1,5 +1,6 @@
 #include "aethermind/backend/cpu/cpu_backend.h"
 #include "aethermind/backend/kernel_context.h"
+#include "aethermind/backend/kernel_types.h"
 #include "backend/cpu/kernels/matmul/matmul_internal.h"
 
 #include <algorithm>
@@ -14,19 +15,19 @@ namespace {
 
 using namespace aethermind;
 
-template<Status (*Run)(const cpu::detail::MatMulArgs&) noexcept>
-Status RunCandidate(const KernelContext& context) noexcept {
-    const auto& args = *static_cast<const cpu::detail::MatMulArgs*>(context.kernel_params);
-    return Run(args);
+Status RunReferenceCandidate(const KernelContext& context) noexcept {
+    const auto* args = static_cast<const cpu::detail::MatMulPreparedArgs*>(context.kernel_params);
+    return cpu::detail::RunMatMulF32Ref(args->matmul_args);
 }
 
-constexpr KernelFunc kRunReference = &RunCandidate<&cpu::detail::RunMatMulF32Ref>;
-constexpr KernelFunc kRunScalar = &RunCandidate<&cpu::detail::RunMatMulA32B32Scalar>;
-#if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-constexpr KernelFunc kRunAvx2 = &RunCandidate<&cpu::detail::RunMatMulA32B32Avx2>;
-#endif
+enum class MatMulBenchmarkPath {
+    kProduction,
+    kReference,
+    kScalar,
+    kAvx2,
+};
 
-void BM_MatMulA32B32Prepared(benchmark::State& state, KernelFunc candidate, bool transpose_rhs) {
+void BM_MatMulA32B32Prepared(benchmark::State& state, MatMulBenchmarkPath path, bool transpose_rhs) {
     const int64_t batches = state.range(0);
     const int64_t m = state.range(1);
     const int64_t k = state.range(2);
@@ -40,10 +41,14 @@ void BM_MatMulA32B32Prepared(benchmark::State& state, KernelFunc candidate, bool
             .weight_format = WeightFormat::kPlain,
             .phase = ExecPhase::kBoth,
     };
-    const CpuBackend backend;
+    CpuFeaturePolicy policy;
+    if (path == MatMulBenchmarkPath::kScalar) {
+        policy.disabled_features = CpuFeatureSet::From({CpuFeature::kAvx2});
+    }
+    const CpuBackend backend(policy);
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
     const auto avx2_fma = CpuFeatureSet::From({CpuFeature::kAvx2, CpuFeature::kFma});
-    if (candidate == kRunAvx2 && !backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
+    if (path == MatMulBenchmarkPath::kAvx2 && !backend.cpu_capabilities().effective_features.ContainsAll(avx2_fma)) {
         state.SkipWithMessage("AVX2 and FMA are required for this kernel");
         return;
     }
@@ -76,24 +81,26 @@ void BM_MatMulA32B32Prepared(benchmark::State& state, KernelFunc candidate, bool
             TensorView{rhs.data(), dtype, rhs_shape, rhs_strides},
     };
     const std::array outputs{MutableTensorView{output.data(), dtype, output_shape, output_strides}};
-    cpu::detail::MatMulArgs args;
+    cpu::detail::MatMulPreparedArgs params;
     const auto binding = kernel->params_builder(
-            KernelParamsBuildContext{.inputs = inputs, .outputs = outputs, .attrs = kernel->attrs}, &args);
+            KernelParamsBuildContext{.inputs = inputs, .outputs = outputs, .attrs = kernel->attrs}, &params);
     if (!binding.ok()) {
         state.SkipWithError(binding.ToString());
         return;
     }
 
-    const KernelContext context{.kernel_params = &args, .attrs = kernel->attrs};
-    const KernelFunc run = candidate != nullptr ? candidate : kernel->fn;
-    if (candidate != nullptr) {
-        const auto reference_status = kernel->fn(context);
+    const KernelContext context{.kernel_params = &params, .attrs = kernel->attrs};
+    const bool run_reference = path == MatMulBenchmarkPath::kReference;
+    const KernelFunc run = run_reference ? &RunReferenceCandidate : kernel->fn;
+    if (path != MatMulBenchmarkPath::kProduction) {
+        const KernelFunc oracle = run_reference ? kernel->fn : &RunReferenceCandidate;
+        const auto reference_status = oracle(context);
         if (!reference_status.ok()) {
             state.SkipWithError(reference_status.ToString());
             return;
         }
         const auto reference = output;
-        const auto candidate_status = candidate(context);
+        const auto candidate_status = run(context);
         if (!candidate_status.ok()) {
             state.SkipWithError(candidate_status.ToString());
             return;
@@ -126,16 +133,16 @@ void MatMulShapes(benchmark::Benchmark* benchmark) {
             ->Args({1, 64, 256, 128});
 }
 
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceNContig, kRunReference, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarNContig, kRunScalar, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceKContig, kRunReference, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceNContig, MatMulBenchmarkPath::kReference, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarNContig, MatMulBenchmarkPath::kScalar, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ReferenceKContig, MatMulBenchmarkPath::kReference, true)->Apply(MatMulShapes);
 // Resolved production kernel (AVX2/FMA on vector hosts, scalar otherwise).
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionNContig, nullptr, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionKContig, nullptr, true)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarKContig, kRunScalar, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionNContig, MatMulBenchmarkPath::kProduction, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ProductionKContig, MatMulBenchmarkPath::kProduction, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, ScalarKContig, MatMulBenchmarkPath::kScalar, true)->Apply(MatMulShapes);
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2NContig, kRunAvx2, false)->Apply(MatMulShapes);
-BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2KContig, kRunAvx2, true)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2NContig, MatMulBenchmarkPath::kAvx2, false)->Apply(MatMulShapes);
+BENCHMARK_CAPTURE(BM_MatMulA32B32Prepared, Avx2KContig, MatMulBenchmarkPath::kAvx2, true)->Apply(MatMulShapes);
 #endif
 
 } // namespace

@@ -19,7 +19,7 @@
 | QKV / GateUp packed | 独立 `PackedGemmF32Args`，不参与 plain 布局选择 | 遵循 packed-B 合同 | FP32 | 绑定期选 scan/blocked/reference（`PlanPackedB`）→ `RunGemmA32B32PackedB` |
 | QKV / GateUp reference | 逐投影 `[N,K]` 视图 | 空输出为 no-op | FP32 双累加 | 注册的 reference 入口 |
 | Attention flash（Prefill/Decode） | Q 每条目 K 连续；K cache 为 token-major 的 K 连续视图 | M/N/K 恒为正，由构造保证 | FP32 | 直接绑定 `RunGemmA32B32RhsKContigAvx2`（[attention_a32_kv32_flash_avx2.cpp](../../../src/backend/cpu/kernels/attention/attention_a32_kv32_flash_avx2.cpp)） |
-| MatMul | 生产注册 scalar（priority 10，无 ISA 要求）与 AVX2/FMA（priority 20）；F32 reference 函数保留为 oracle，不再注册 | `batch_count/m/n==0` 提前返回；`k==0` 写 `+0.0f` 且不读输入 | FP32 | AVX2：batch 循环前用 selector 选一次 K/N/scalar（[matmul_internal.h](../../../src/backend/cpu/kernels/matmul/matmul_internal.h)）；无 AVX2/FMA 的 host 落 scalar；`IsGemmContractExpressible` 在绑定期守卫（[matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)） |
+| MatMul | 生产注册 scalar（priority 10，无 ISA 要求）与 AVX2/FMA（priority 20）；F32 reference 函数保留为 oracle，不再注册 | `batch_count/m/n==0` 提前返回；`k==0` 写 `+0.0f` 且不读输入 | FP32 | scalar 在绑定期保存 `RunGemmA32B32Scalar`，AVX2 选择 K 连续、N 连续或 scalar GEMM。两种 descriptor 共用执行入口，各 batch 使用 `MatMulPreparedArgs` 中保存的 GEMM。详见 [matmul_entry.cpp](../../../src/backend/cpu/kernels/matmul/matmul_entry.cpp)。 |
 | A16/B16 | 独立 `GemmA16B16Args` 合同 | 遵循各自合同 | FP16/BF16 reference、AVX2、AVX512 | 与 F32 布局选择解耦 |
 | packed-B（Linear/QKV/GateUp） | exact recipe artifact，KC=512 / NR=16 | 遵循 packed-B 合同 | FP32（reference 为双累加） | `PlanPackedB` 在参数构建期选择 scan/blocked/reference |
 

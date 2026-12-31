@@ -52,6 +52,12 @@ struct MatMulArgs {
     std::array<int64_t, kMaxMatMulBatchRank> output_batch_strides{};
 };
 
+/// @brief Validated MatMul arguments and an optional binding-selected GEMM entry.
+struct MatMulPreparedArgs {
+    MatMulArgs matmul_args{};
+    GemmKernel kernel = nullptr;
+};
+
 /// @brief Whether `args`' accessed operand stride pairs are supported.
 ///
 /// Degenerate extents are exempt: an empty batch or an empty output is never
@@ -126,13 +132,6 @@ inline Status RunMatMulF32Ref(const MatMulArgs& args) noexcept {
     return RunBatchMatMul<sizeof(float)>(args, RunGemmA32B32Ref);
 }
 
-/// @brief Executes a binding-specialized batched FP32 MatMul with scalar GEMM.
-/// Eligible matrix layouts use FP32 accumulation. Other layouts and zero K
-/// use the double-accumulation reference through the scalar GEMM driver.
-inline Status RunMatMulA32B32Scalar(const MatMulArgs& args) noexcept {
-    return RunBatchMatMul<sizeof(float)>(args, RunGemmA32B32Scalar);
-}
-
 /// @brief Executes batched MatMul with same-type FP16 or BF16 operands and output.
 /// The caller binds all three tensors to `dtype`. GEMM accumulates in FP32
 /// with separate multiply and add operations in ascending K order.
@@ -149,9 +148,8 @@ inline Status RunMatMulA16B16Ref(const MatMulArgs& args, DataType dtype) noexcep
 }
 
 #if defined(GEMM_HAS_AVX2_FMA_KERNEL)
-/// @brief Executes a binding-specialized batched FP32 MatMul with AVX2/FMA GEMM.
-/// Callers must check effective CPU support for both AVX2 and FMA.
-inline Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept {
+/// @brief Selects a GEMM entry for validated FP32 MatMul on an AVX2/FMA host.
+inline GemmKernel SelectMatMulA32B32Avx2Kernel(const MatMulArgs& args) noexcept {
     const GemmArgs probe{
             .m = args.m,
             .n = args.n,
@@ -164,8 +162,7 @@ inline Status RunMatMulA32B32Avx2(const MatMulArgs& args) noexcept {
             .c_n_stride = args.output_n_stride,
     };
 
-    // All batches share the same extents and strides, so select the entry once.
-    return RunBatchMatMul<sizeof(float)>(args, SelectGemmA32B32Avx2(probe));
+    return SelectGemmA32B32Avx2(probe);
 }
 #endif
 

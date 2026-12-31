@@ -40,7 +40,7 @@ struct LinearArgs {
 
 /// @brief FP32 GEMM arguments and entry selected when the Linear views are bound.
 struct LinearPreparedArgs {
-    GemmArgs gemm{};
+    GemmArgs gemm_args{};
     GemmKernel kernel = nullptr;
 };
 
@@ -81,7 +81,7 @@ Status RunLinearF32F16Avx2Fma(const LinearArgs& args) noexcept;
 #endif
 
 inline GemmArgs MakeLinearGemmArgs(const LinearArgs& args) noexcept {
-    AM_DCHECK(args.row_count == 0 || args.out_features == 0 ||
+    AM_DCHECK(args.row_count == 0 || args.out_features == 0 || args.in_features == 0 ||
               IsSupportedGemmStridePair(
                       args.input_row_stride, args.input_col_stride,
                       args.weight_col_stride, args.weight_row_stride,

@@ -242,7 +242,7 @@ TEST(CPUKernelLinearW16, CpuBackendPreparesReducedWeightKernelsForBothPhases) {
         for (const ExecPhase phase: {ExecPhase::kPrefill, ExecPhase::kDecode}) {
             const auto kernel = PrepareLinearW16Kernel(dtype, phase);
             ASSERT_TRUE(kernel.ok()) << kernel.status().ToString();
-            EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::LinearArgs));
+            EXPECT_EQ(kernel->params_size, sizeof(cpu::detail::LinearPreparedArgs));
             EXPECT_EQ(std::string_view{kernel->name},
                       test::ExpectedA32ProjectionKernelName(OpType::kLinear, dtype));
         }

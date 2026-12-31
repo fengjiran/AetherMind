@@ -192,9 +192,9 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
                   (std::is_same_v<ActT, float> && std::is_same_v<WeightT, float> &&
                    std::is_same_v<OutputT, float>) );
 
-    constexpr bool kA16 = !std::is_same_v<ActT, float>;
-    constexpr bool kPacked = Layout != PackingLayout::kNone;
-    constexpr bool kBPanel = Layout == PackingLayout::kCpuBPanelF32Kc512Nr16;
+    constexpr bool is_a16 = std::is_same_v<ActT, Half> || std::is_same_v<ActT, BFloat16>;
+    constexpr bool is_packed = Layout != PackingLayout::kNone;
+    constexpr bool is_bpanel = Layout == PackingLayout::kCpuBPanelF32Kc512Nr16;
 
     const auto inputs = context.inputs;
     const auto outputs = context.outputs;
@@ -202,7 +202,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     const DataType weight_dtype = DataType::Make<WeightT>();
     const DataType output_dtype = DataType::Make<OutputT>();
 
-    if constexpr (kPacked) {
+    if constexpr (is_packed) {
         if (inputs.size() != 1U || outputs.size() != 1U ||
             !context.packed_weight.has_value()) {
             return Status::InvalidArgument(
@@ -216,7 +216,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
 
     const TensorView& input = inputs[0];
     const MutableTensorView& output = outputs[0];
-    if constexpr (!kPacked) {
+    if constexpr (!is_packed) {
         if (!input.is_valid() || !inputs[1].is_valid() || !output.is_valid()) {
             return Status::InvalidArgument(
                     "Linear requires valid input, weight, and output TensorViews");
@@ -229,7 +229,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     }
 
     if (input.dtype() != input_dtype || output.dtype() != output_dtype ||
-        (!kPacked && inputs[1].dtype() != weight_dtype)) {
+        (!is_packed && inputs[1].dtype() != weight_dtype)) {
         return Status::InvalidArgument(
                 "Linear requires input, weight, and output dtypes matching the kernel selector");
     }
@@ -237,7 +237,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     int64_t in_features = 0;
     int64_t out_features = 0;
     int64_t row_count = 0;
-    if constexpr (!kPacked) {
+    if constexpr (!is_packed) {
         const TensorView& weight = inputs[1];
         const int32_t rank = input.rank();
         if (rank < 1 || weight.rank() != 2 || output.rank() != rank) {
@@ -276,7 +276,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         }
 
         const std::array expected_shape{out_features, in_features};
-        if constexpr (kBPanel) {
+        if constexpr (is_bpanel) {
             AM_RETURN_IF_ERROR(ValidateBPanelF32PackedWeight(
                     *context.packed_weight, expected_shape, "LinearKernelEntry"));
         } else if constexpr (std::is_same_v<WeightT, float>) {
@@ -309,14 +309,14 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
 
     const auto finish = [&](const LinearArgs& args) noexcept -> Status {
         GemmArgs gemm = MakeLinearGemmArgs(args);
-        if constexpr (kBPanel) {
+        if constexpr (is_bpanel) {
             gemm.b = static_cast<const std::byte*>(context.packed_weight->data);
         }
 
         GemmKernel kernel = nullptr;
-        if constexpr (kBPanel) {
+        if constexpr (is_bpanel) {
             kernel = &RunLinearF32PackedBKernel;
-        } else if constexpr (kA16) {
+        } else if constexpr (is_a16) {
             kernel = &RunLinearA16Kernel<ActT, OutputT, A16KernelKind::kReference>;
         } else if constexpr (std::is_same_v<WeightT, float>) {
             kernel = RequiresLinearF32Reference(gemm) ? &RunGemmA32B32Ref
@@ -342,11 +342,11 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         });
     }
 
-    if constexpr (!kA16) {
+    if constexpr (!is_a16) {
         if constexpr (std::is_same_v<WeightT, float>) {
             AM_RETURN_IF_ERROR(ValidateF32GemmAlignment(
                     context.inputs, context.outputs,
-                    kPacked ? "Packed Linear" : "LinearKernelEntry"));
+                    is_packed ? "Packed Linear" : "LinearKernelEntry"));
         } else {
             if (reinterpret_cast<std::uintptr_t>(output.data()) % alignof(float) != 0 ||
                 (in_features != 0 &&
@@ -360,7 +360,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis output_analysis,
                         AnalyzeRowwiseView(output, "Linear output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout("Linear", output_analysis));
-    if constexpr (!kA16) {
+    if constexpr (!is_a16) {
         if (!IsSupportedGemmStridePair(output_analysis.row_stride(),
                                        output_analysis.column_stride())) {
             return Status::InvalidArgument(
@@ -368,7 +368,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         }
     }
 
-    if constexpr (kPacked) {
+    if constexpr (is_packed) {
         if (output.data() == nullptr) {
             return Status::InvalidArgument(
                     "Packed Linear requires non-null output for non-empty tensors");
@@ -376,7 +376,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     }
 
     if (in_features == 0) {
-        const int64_t zero_k_rows = kPacked ? row_count : output_analysis.row_count();
+        const int64_t zero_k_rows = is_packed ? row_count : output_analysis.row_count();
         return finish(LinearArgs{
                 .output = static_cast<std::byte*>(output.data()),
                 .row_count = zero_k_rows,
@@ -387,7 +387,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         });
     }
 
-    if constexpr (!kPacked) {
+    if constexpr (!is_packed) {
         if (input.data() == nullptr || inputs[1].data() == nullptr ||
             output.data() == nullptr) {
             return Status::InvalidArgument(
@@ -400,12 +400,12 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         }
     }
 
-    if constexpr (!kPacked) {
+    if constexpr (!is_packed) {
         AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis input_analysis,
                             AnalyzeRowwiseView(input, "Linear input"));
         AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis weight_analysis,
                             AnalyzeRowwiseView(inputs[1], "Linear weight"));
-        if constexpr (kA16) {
+        if constexpr (is_a16) {
             AM_RETURN_IF_ERROR(ValidateRowwiseDisjoint(
                     "CPU Linear", output_analysis.footprint(), "output",
                     input_analysis.footprint(), "input"));
@@ -451,7 +451,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     } else {
         AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis input_analysis,
                             AnalyzeRowwiseView(input, "Linear input"));
-        if constexpr (kA16) {
+        if constexpr (is_a16) {
             AM_RETURN_IF_ERROR(ValidateRowwiseDisjoint(
                     "CPU Linear", output_analysis.footprint(), "output",
                     input_analysis.footprint(), "input"));

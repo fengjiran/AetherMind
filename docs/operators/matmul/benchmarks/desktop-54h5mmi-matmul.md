@@ -30,3 +30,35 @@
 - 对 8/1/129/129 的两种布局补测 8 对 A/A 和 8 对 A/B，最短计时提高到 0.04 s。N 连续的 A/A 范围为 −7.91% 至 +4.83%，A/B 范围为 −13.52% 至 +31.39%，中位数为 −2.36%。K 连续的 A/B 中位数为 −0.21%。首轮 N 连续耗时增加的趋势未在复测中复现。
 - 原始数据在 `benchmark-results/operators/matmul/20261230T162640Z_c3eead61_desktop-54h5mmi_inline-avx2/`。精确参数、逐进程数据和补测分别见 `commands.json`、`summary.json` 和 `broadcast-repeat/`。
 - 本机性能结论为 **Needs More Data**。配对波动较大，当前数据不足以确认内联对整体耗时的影响。
+
+## FP32 AVX2 MatMul 在绑定期选择 GEMM
+
+- A 使用 `1ed834d6` 工作树改动前保存的共享库和 benchmark。B 在相同 Release 构建目录重新构建，候选补丁、二进制和校验和均随原始数据保存。最终实现由同一个参数 builder 直接构造 `MatMulPreparedArgs`，参数大小从 304 B 增为 312 B。
+- 稳态测量使用 `BM_MatMulA32B32Prepared/Production(K|N)Contig/` 的 10 个用例和已解析的 AVX2 descriptor。绑定测量使用单独的驱动，仅计时同一 descriptor 的 `params_builder`，形状为 8/1/129/129，覆盖两种 RHS 布局。两组各交错采集 4 对 A/A 和 4 对 A/B，每进程重复 3 次，固定在 CPU 0，预热 0.005 s，最短计时 0.02 s。
+- AVX2 构建通过 80 项定向测试，关闭 AVX2 的构建通过 73 项。两种配置均通过 `fixture.cpu_isa_build`。AVX2 构建的 40 个 MatMul 基准用例均执行成功。
+
+| 范围 | RHS 布局 | Batch/M/K/N | A | B | A/A 配对范围 | A/B 配对中位数 |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 已绑定执行 | K 连续 | 1/1/3/2 | 11.96 ns | 11.69 ns | −2.69% 至 +5.42% | −5.01% |
+| 已绑定执行 | N 连续 | 1/1/3/2 | 54.02 ns | 46.84 ns | −17.98% 至 +5.17% | −12.14% |
+| 已绑定执行 | K 连续 | 8/1/129/129 | 6.71 µs | 6.55 µs | −15.04% 至 +6.55% | −5.07% |
+| 已绑定执行 | N 连续 | 8/1/129/129 | 6.08 µs | 5.69 µs | −7.96% 至 +13.52% | −6.38% |
+| 参数绑定 | K 连续 | 8/1/129/129 | 406.67 ns | 336.18 ns | +1.69% 至 +43.71% | −15.40% |
+| 参数绑定 | N 连续 | 8/1/129/129 | 366.29 ns | 339.82 ns | −32.77% 至 +12.27% | −7.19% |
+
+- 表内 A、B 为进程 CPU time 中位数，负差值表示 B 更快。初稿通过第二层 builder 额外复制 `MatMulArgs`，两种布局的绑定耗时配对中位数分别上升 15.34% 和 15.66%。合并 builder 后复测，两种布局均未复现同向上升。两轮 A/A 波动较大，绑定和稳态性能结论均为 **Needs More Data**。
+- 最终结果见 `benchmark-results/operators/matmul/20261231T015425Z_1ed834d6_desktop-54h5mmi_bind-gemm/` 的 `summary.json` 和 `binding/`。初稿数据见 `benchmark-results/operators/matmul/20261231T015223Z_1ed834d6_desktop-54h5mmi_bind-gemm/`。两轮均保留 `commands.json` 和逐进程结果。
+
+## FP32 scalar 和 AVX2 共用已绑定的 MatMul 入口
+
+- A 使用改动前保存的共享库，B 在同一 Release 构建目录重新构建。两侧运行同一个 benchmark 可执行文件，通过禁用 AVX2 解析 `cpu::matmul_f32_scalar`。基点为 `1ed834d6`，候选补丁和各二进制校验和随原始数据保存。
+- 使用 `BM_MatMulA32B32Prepared/Scalar(K|N)Contig/` 的 10 个用例测量已绑定的执行路径。固定在 CPU 0，交错收集 4 对 A/A 和 4 对 A/B，交替 A/B 顺序。每进程重复 3 次，预热 0.005 s，最短计时 0.02 s。默认构建通过 80 项 MatMul 定向测试，关闭 AVX2 的构建通过 73 项，40 个 MatMul benchmark 用例均运行成功。
+- 两个 K 连续用例在首轮出现耗时增加。补测对每个用例交错收集 8 对 A/A 和 8 对 A/B，最短计时提高至 0.04 s。A、B 为进程 CPU time 中位数，正的配对差值表示 B 更慢。
+
+| Batch/M/K/N | 首轮 A/B 配对中位数 | 复测 A | 复测 B | 复测 A/A 配对范围 | 复测 A/B 配对中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1/1/64/64 | +7.55% | 862.16 ns | 921.63 ns | −20.26% 至 −1.36% | +7.16% |
+| 4/16/129/65 | +7.53% | 41.16 µs | 42.69 µs | −13.65% 至 +38.07% | +7.68% |
+
+- 首轮其余 8 个用例的 A/B 配对中位数介于 −7.00% 和 +2.23%。上表两种形状连续两轮测到约 7% 的增加，A/A 波动也较大。本机性能判定为 **Needs More Data**。
+- 原始数据见 `benchmark-results/operators/matmul/20261231T022904Z_1ed834d6_desktop-54h5mmi_scalar-bound-entry/`。补测数据在 `scalar-repeat/`，两轮均保留命令和逐进程结果。

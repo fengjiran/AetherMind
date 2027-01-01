@@ -251,9 +251,6 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         if constexpr (is_bpanel) {
             AM_RETURN_IF_ERROR(ValidateBPanelF32PackedWeight(
                     *context.packed_weight, expected_shape, "LinearKernelEntry"));
-        } else if constexpr (std::is_same_v<WeightT, float>) {
-            AM_RETURN_IF_ERROR(ValidateIdentityPackedWeight(
-                    *context.packed_weight, expected_shape, "LinearKernelEntry"));
         } else {
             AM_RETURN_IF_ERROR(ValidateIdentityPackedWeight(
                     *context.packed_weight, expected_shape, "LinearKernelEntry", weight_dtype));

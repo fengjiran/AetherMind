@@ -213,7 +213,8 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         }
     } else {
         if (inputs.size() != 2 || outputs.size() != 1) {
-            return Status::InvalidArgument("Linear requires 2 inputs and 1 output");
+            return Status::InvalidArgument(
+                    "Linear requires 2 inputs and 1 output");
         }
 
         if (!inputs[0].is_valid() || !inputs[1].is_valid() || !outputs[0].is_valid()) {
@@ -227,7 +228,8 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     if (input.dtype() != input_dtype || output.dtype() != output_dtype ||
         (!is_packed && inputs[1].dtype() != weight_dtype)) {
         return Status::InvalidArgument(
-                "Linear requires input, weight, and output dtypes matching the kernel selector");
+                "Linear requires input, weight, and output dtypes "
+                "matching the kernel selector");
     }
 
     int64_t in_features = 0;
@@ -253,7 +255,8 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
                     *context.packed_weight, expected_shape, "LinearKernelEntry"));
         } else {
             AM_RETURN_IF_ERROR(ValidateIdentityPackedWeight(
-                    *context.packed_weight, expected_shape, "LinearKernelEntry", weight_dtype));
+                    *context.packed_weight, expected_shape, "LinearKernelEntry",
+                    weight_dtype));
         }
 
         if (output.rank() != rank) {

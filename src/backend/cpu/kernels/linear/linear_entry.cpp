@@ -180,10 +180,9 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     static_assert(std::is_same_v<OutputT, float> || std::is_same_v<OutputT, Half> ||
                   std::is_same_v<OutputT, BFloat16>);
     static_assert(std::is_same_v<ActT, float> || std::is_same_v<ActT, WeightT>);
-    static_assert(
-            std::is_same_v<ActT, float>
-                    ? std::is_same_v<OutputT, float>
-                    : std::is_same_v<OutputT, ActT> || std::is_same_v<OutputT, float>);
+    static_assert(std::is_same_v<ActT, float>
+                          ? std::is_same_v<OutputT, float>
+                          : std::is_same_v<OutputT, ActT> || std::is_same_v<OutputT, float>);
     static_assert(Layout == PackingLayout::kNone ||
                           Layout == PackingLayout::kCpuIdentity ||
                           Layout == PackingLayout::kCpuBPanelF32Kc512Nr16,
@@ -203,31 +202,28 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     const DataType output_dtype = DataType::Make<OutputT>();
 
     if constexpr (is_packed) {
-        if (inputs.size() != 1U || outputs.size() != 1U ||
-            !context.packed_weight.has_value()) {
+        if (inputs.size() != 1U || outputs.size() != 1U || !context.packed_weight.has_value()) {
             return Status::InvalidArgument(
                     "Packed Linear requires one activation, one output, and an artifact");
+        }
+
+        if (!inputs[0].is_valid() || !outputs[0].is_valid()) {
+            return Status::InvalidArgument(
+                    "Packed Linear requires valid input and output TensorViews");
         }
     } else {
         if (inputs.size() != 2 || outputs.size() != 1) {
             return Status::InvalidArgument("Linear requires 2 inputs and 1 output");
         }
+
+        if (!inputs[0].is_valid() || !inputs[1].is_valid() || !outputs[0].is_valid()) {
+            return Status::InvalidArgument(
+                    "Linear requires valid input, weight, and output TensorViews");
+        }
     }
 
     const TensorView& input = inputs[0];
     const MutableTensorView& output = outputs[0];
-    if constexpr (!is_packed) {
-        if (!input.is_valid() || !inputs[1].is_valid() || !output.is_valid()) {
-            return Status::InvalidArgument(
-                    "Linear requires valid input, weight, and output TensorViews");
-        }
-    } else {
-        if (!input.is_valid() || !output.is_valid()) {
-            return Status::InvalidArgument(
-                    "Packed Linear requires valid input and output TensorViews");
-        }
-    }
-
     if (input.dtype() != input_dtype || output.dtype() != output_dtype ||
         (!is_packed && inputs[1].dtype() != weight_dtype)) {
         return Status::InvalidArgument(
@@ -237,31 +233,7 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     int64_t in_features = 0;
     int64_t out_features = 0;
     int64_t row_count = 0;
-    if constexpr (!is_packed) {
-        const TensorView& weight = inputs[1];
-        const int32_t rank = input.rank();
-        if (rank < 1 || weight.rank() != 2 || output.rank() != rank) {
-            return Status::InvalidArgument(
-                    "Linear requires rank >= 1 input/output and rank-2 weight");
-        }
-
-        for (int32_t dim = 0; dim < rank - 1; ++dim) {
-            if (output.dim(dim) != input.dim(dim)) {
-                return Status::InvalidArgument(
-                        "Linear requires output leading dimensions to match input");
-            }
-        }
-
-        in_features = input.dim(rank - 1);
-        out_features = weight.dim(0);
-        if (weight.dim(1) != in_features ||
-            output.dim(rank - 1) != out_features) {
-            return Status::InvalidArgument(
-                    "Linear input, weight, and output feature dimensions do not match");
-        }
-        AM_ASSIGN_OR_RETURN(row_count,
-                            ComputeFlattenedRowCount(input, "Linear input"));
-    } else {
+    if constexpr (is_packed) {
         const int32_t rank = input.rank();
         if (rank < 1 || context.packed_weight->logical_shape.size() != 2U) {
             return Status::InvalidArgument(
@@ -305,6 +277,30 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
         }
         AM_ASSIGN_OR_RETURN(row_count,
                             ComputeFlattenedRowCount(input, "Linear packed input"));
+    } else {
+        const TensorView& weight = inputs[1];
+        const int32_t rank = input.rank();
+        if (rank < 1 || weight.rank() != 2 || output.rank() != rank) {
+            return Status::InvalidArgument(
+                    "Linear requires rank >= 1 input/output and rank-2 weight");
+        }
+
+        for (int32_t dim = 0; dim < rank - 1; ++dim) {
+            if (output.dim(dim) != input.dim(dim)) {
+                return Status::InvalidArgument(
+                        "Linear requires output leading dimensions to match input");
+            }
+        }
+
+        in_features = input.dim(rank - 1);
+        out_features = weight.dim(0);
+        if (weight.dim(1) != in_features ||
+            output.dim(rank - 1) != out_features) {
+            return Status::InvalidArgument(
+                    "Linear input, weight, and output feature dimensions do not match");
+        }
+        AM_ASSIGN_OR_RETURN(row_count,
+                            ComputeFlattenedRowCount(input, "Linear input"));
     }
 
     const auto finish = [&](const LinearArgs& args) noexcept -> Status {
@@ -360,12 +356,10 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
     AM_ASSIGN_OR_RETURN(const RowwiseViewAnalysis output_analysis,
                         AnalyzeRowwiseView(output, "Linear output"));
     AM_RETURN_IF_ERROR(ValidateRowwiseOutputLayout("Linear", output_analysis));
-    if constexpr (!is_a16) {
-        if (!IsSupportedGemmStridePair(output_analysis.row_stride(),
-                                       output_analysis.column_stride())) {
-            return Status::InvalidArgument(
-                    "Linear requires one unit stride per accessed operand");
-        }
+    if (!IsSupportedGemmStridePair(output_analysis.row_stride(),
+                                   output_analysis.column_stride())) {
+        return Status::InvalidArgument(
+                "Linear requires one unit stride per accessed operand");
     }
 
     if constexpr (is_packed) {
@@ -464,8 +458,8 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
                                         context.packed_weight->data,
                                         static_cast<int64_t>(context.packed_weight->nbytes),
                                         size_t{1}, "Linear packed weight"));
-            AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(
-                    "CPU Linear", output_analysis.footprint().envelope(), "output",
+            AM_RETURN_IF_ERROR(ValidateRowwiseDisjointFromContiguous(
+                    "CPU Linear", output_analysis.footprint(), "output",
                     packed_range, "packed weight"));
             if (!IsSupportedGemmStridePair(
                         input_analysis.row_stride(), input_analysis.column_stride(),
@@ -492,8 +486,8 @@ Status BuildLinearPreparedArgs(const KernelParamsBuildContext& context,
                                         context.packed_weight->data,
                                         static_cast<int64_t>(context.packed_weight->nbytes),
                                         size_t{1}, "Linear packed weight"));
-            AM_RETURN_IF_ERROR(ValidateContiguousDisjoint(
-                    "CPU Linear", output_analysis.footprint().envelope(), "output",
+            AM_RETURN_IF_ERROR(ValidateRowwiseDisjointFromContiguous(
+                    "CPU Linear", output_analysis.footprint(), "output",
                     packed_range, "packed weight"));
         }
         return finish(LinearArgs{

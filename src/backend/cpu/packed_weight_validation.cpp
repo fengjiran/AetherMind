@@ -2,7 +2,6 @@
 #include "aethermind/backend/cpu/cpu_packed_weight_layout.h"
 #include "utils/overflow_check.h"
 
-#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -93,10 +92,9 @@ Status ValidateIdentityPackedWeight(const PackedWeightView& packed,
     return Status::Ok();
 }
 
-Status ValidateBPanelF32PackedWeight(
-        const PackedWeightView& packed,
-        std::span<const int64_t> expected_shape,
-        std::string_view kernel_name) noexcept {
+Status ValidateBPanelF32PackedWeight(const PackedWeightView& packed,
+                                     std::span<const int64_t> expected_shape,
+                                     std::string_view kernel_name) noexcept {
     if (expected_shape.size() != 2 ||
         packed.logical_dtype != DataType::Float32() ||
         packed.logical_shape.size() != expected_shape.size()) {

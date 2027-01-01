@@ -20,7 +20,7 @@ namespace cpu {
 /// Identity stores contiguous logical bytes without a layout transformation.
 /// Producers attach this recipe to artifacts; consumers validate it before
 /// interpreting storage.
-inline constexpr PackingLayout kCpuIdentityPackingLayout = PackingLayout::kCpuIdentity;
+inline constexpr auto kCpuIdentityPackingLayout = PackingLayout::kCpuIdentity;
 inline constexpr size_t kCpuIdentityPackingAlignment = 64;
 
 /// FP32 logical [N,K] weights use the physical axis order
@@ -35,10 +35,10 @@ inline constexpr int64_t kCpuBPanelF32Kc512Nr16KC = 512;
 /// @brief Index of logical element (n, k) in the KC=512, NR=16 F32 B-panel artifact.
 /// Coordinates beyond the logical N/K select padding slots filled with +0.0F.
 inline size_t CpuBPanelF32Kc512Nr16ElementIndex(int64_t n, int64_t k, int64_t n_blocks) noexcept {
-    const size_t panel = static_cast<size_t>(k / kCpuBPanelF32Kc512Nr16KC);
-    const size_t block = static_cast<size_t>(n / kCpuBPanelF32Kc512Nr16NR);
-    const size_t panel_row = static_cast<size_t>(k % kCpuBPanelF32Kc512Nr16KC);
-    const size_t column = static_cast<size_t>(n % kCpuBPanelF32Kc512Nr16NR);
+    const auto panel = static_cast<size_t>(k / kCpuBPanelF32Kc512Nr16KC);
+    const auto block = static_cast<size_t>(n / kCpuBPanelF32Kc512Nr16NR);
+    const auto panel_row = static_cast<size_t>(k % kCpuBPanelF32Kc512Nr16KC);
+    const auto column = static_cast<size_t>(n % kCpuBPanelF32Kc512Nr16NR);
     const size_t panel_offset = panel * static_cast<size_t>(n_blocks) + block;
     return (panel_offset * static_cast<size_t>(kCpuBPanelF32Kc512Nr16KC) + panel_row) *
                    static_cast<size_t>(kCpuBPanelF32Kc512Nr16NR) +

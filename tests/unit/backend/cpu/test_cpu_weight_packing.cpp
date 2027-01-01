@@ -65,7 +65,7 @@ TEST(CpuWeightPacking, PackBuildsPackedWeightWithCpuStorageAndSelectorMetadata) 
     const std::array<TensorView, 1> components{logical_weight.view()};
     const KernelSelector selector = MakePackedCpuSelector();
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -90,7 +90,7 @@ TEST(CpuWeightPacking, BufferMetadataFailureReturnsResourceExhaustedAndReleasesP
     const KernelSelector selector = MakePackedCpuSelector();
 
     test::ScopedMallocFailure failure(sizeof(BufferImpl));
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
     const auto result = failure.Stop();
@@ -141,7 +141,7 @@ TEST_P(CpuWeightPackingMetadataFailure, ReturnsResourceExhaustedAndReleasesPaylo
     const auto packed = param.path == PackingPath::kPublicIdentity
                                 ? backend.PackWeights(OpType::kLinear, views, selector, recipe,
                                                       test::TestCpuAllocator())
-                                : cpu::internal::PackWeightsWithRecipe(
+                                : cpu::detail::PackWeightsWithRecipe(
                                           OpType::kLinear, views, selector, recipe,
                                           test::TestCpuAllocator());
     const auto result = failure.Stop();
@@ -186,7 +186,7 @@ TEST_P(CpuWeightPackingOverflow, PublicAndInternalPackingReturnOverflowBeforeRea
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
     EXPECT_EQ(public_packed.status(), StatusCode::kOverflow);
-    const auto internal_packed = cpu::internal::PackWeightsWithRecipe(
+    const auto internal_packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
     EXPECT_EQ(internal_packed.status(), StatusCode::kOverflow);
@@ -205,7 +205,7 @@ TEST(CpuWeightPacking, BpanelRejectsPaddedByteOverflowBeforeReadingData) {
     const std::array<TensorView, 1> components{
             TensorView(&data, DataType::Float32(), shape, strides)};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), cpu::CpuBPanelF32Kc512Nr16Recipe(),
             test::TestCpuAllocator());
 
@@ -240,7 +240,7 @@ TEST(CpuWeightPacking, IdentityPackingPreservesStrongerSourceAlignment) {
     ASSERT_TRUE(logical_weight.device().is_cpu());
     const std::array<TensorView, 1> components{logical_weight.view()};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -258,7 +258,7 @@ TEST(CpuWeightPacking, IdentityPackingAcceptsRankOneNormWeight) {
     const std::array<TensorView, 1> components{
             TensorView(data.data(), DataType::Float32(), shape, strides)};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kRmsNorm, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -273,7 +273,7 @@ TEST(CpuWeightPacking, IdentityPackingAcceptsScalarWeight) {
     const std::array<TensorView, 1> components{
             TensorView(&data, DataType::Float32(), {}, {})};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -289,7 +289,7 @@ TEST(CpuWeightPacking, IdentityPackingAcceptsZeroSizedWeightWithNullData) {
     const std::array<TensorView, 1> components{
             TensorView(nullptr, DataType::Float32(), shape, strides)};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -307,7 +307,7 @@ TEST(CpuWeightPacking, IdentityPackingRejectsNonContiguousSingleComponent) {
     ASSERT_TRUE(components.front().is_valid());
     ASSERT_FALSE(components.front().is_contiguous());
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -319,7 +319,7 @@ TEST(CpuWeightPacking, IdentityPackingRejectsNonContiguousSingleComponent) {
 TEST(CpuWeightPacking, PackRejectsInvalidSingleComponent) {
     const std::array<TensorView, 1> components{};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -346,7 +346,7 @@ TEST(CpuWeightPacking, BpanelPacksLogicalMatrixAndZeroPadsEveryTail) {
     ASSERT_TRUE(required_bytes.ok()) << required_bytes.status().ToString();
     EXPECT_EQ(*required_bytes, size_t{131072});
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, recipe, test::TestCpuAllocator());
     ASSERT_TRUE(packed.ok()) << packed.status().ToString();
     ASSERT_NE(*packed, nullptr);
@@ -384,7 +384,7 @@ TEST(CpuWeightPacking, BpanelRejectsUnknownRecipe) {
     ASSERT_TRUE(logical_weight.device().is_cpu());
     const std::array<TensorView, 1> components{logical_weight.view()};
     PackingRecipe unknown{.layout = static_cast<PackingLayout>(0xFF), .alignment = 64};
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, MakePackedCpuSelector(), unknown,
             test::TestCpuAllocator());
     ASSERT_FALSE(packed.ok());
@@ -399,7 +399,7 @@ TEST(CpuWeightPacking, PackRejectsNonPackedWeightFormatRequests) {
     KernelSelector selector = MakePackedCpuSelector();
     selector.weight_format = WeightFormat::kPlain;
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -414,7 +414,7 @@ TEST(CpuWeightPacking, PackRejectsUnknownOpType) {
     const std::array<TensorView, 1> components{
             TensorView(data.data(), DataType::Float32(), shape, strides)};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kUnknown, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -431,7 +431,7 @@ TEST(CpuWeightPacking, PackRejectsNonCpuSelector) {
     KernelSelector selector = MakePackedCpuSelector();
     selector.device_type = DeviceType::kCUDA;
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -448,7 +448,7 @@ TEST(CpuWeightPacking, PackSingleComponentCopiesLogicalBytes) {
     const std::array<float, 8> values = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F};
     std::memcpy(logical_weight.mutable_data(), values.data(), sizeof(values));
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -478,7 +478,7 @@ TEST(CpuWeightPacking, PackComponentsConcatenatesRecipeOrderedViews) {
             TensorView(v_data.data(), DataType::Float32(), v_shape, strides),
     };
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kQkvLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -513,7 +513,7 @@ TEST(CpuWeightPacking, PackComponentsRejectsDtypeMismatch) {
             TensorView(i32_data.data(), DataType::Int(32), shape, strides),
     };
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kQkvLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -532,7 +532,7 @@ TEST(CpuWeightPacking, PackComponentsAcceptsZeroSizedComponentWithNullData) {
             TensorView(nullptr, DataType::Float32(), empty_shape, strides),
             TensorView(data.data(), DataType::Float32(), shape, strides)};
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kGateUpLinear, components, MakePackedCpuSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -555,7 +555,7 @@ TEST(CpuWeightPacking, PackComponentsRejectsFeatureCountMismatch) {
             TensorView(second.data(), DataType::Float32(), second_shape, second_strides),
     };
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kGateUpLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -580,7 +580,7 @@ TEST(CpuWeightPacking, PackComponentsRejectsNonRank2View) {
             TensorView(rank_one.data(), DataType::Float32(), vector_shape, vector_strides),
     };
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kQkvLinear, components, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 
@@ -592,7 +592,7 @@ TEST(CpuWeightPacking, PackComponentsRejectsNonRank2View) {
 TEST(CpuWeightPacking, PackComponentsRejectsEmptyComponentList) {
     const KernelSelector selector = MakePackedCpuSelector();
 
-    const auto packed = cpu::internal::PackWeightsWithRecipe(
+    const auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, std::span<const TensorView>{}, selector, CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
 

@@ -27,7 +27,7 @@
 | 环节 | 现状 | 位置 |
 |---|---|---|
 | recipe 合同 | `PackingRecipe{PackingLayout layout, alignment}`，无 tile 字段；recipe/view/key 共用枚举身份，字符串仅用于诊断 | `include/aethermind/backend/packing_recipe.h`、`include/aethermind/backend/packed_weight.h` |
-| 打包服务 | `CpuBackend::PackWeights(op, components, selector, recipe)` 核对 descriptor recipe 后，调用内部 `cpu::internal::PackWeightsWithRecipe` 按显式 recipe 分派 identity/B-panel；identity/B-panel 常量、recipe 和尺寸声明统一在 `cpu_packed_weight_layout.h`，B-panel 尺寸公式在同名 `.cpp`；内部 primitive 不查询 registry，供 backend 与隔离测试/benchmark 复用；单权重使用单元素 components | `src/backend/cpu/cpu_backend_internal.h`、`include/aethermind/backend/cpu/cpu_packed_weight_layout.h`、`src/backend/cpu/cpu_packed_weight_layout.cpp`、`src/backend/cpu/cpu_backend.cpp` |
+| 打包服务 | `CpuBackend::PackWeights(op, components, selector, recipe)` 核对 descriptor recipe 后，调用内部 `cpu::detail::PackWeightsWithRecipe` 按显式 recipe 分派 identity/B-panel；identity/B-panel 常量、recipe 和尺寸声明统一在 `cpu_packed_weight_layout.h`，B-panel 尺寸公式在同名 `.cpp`；内部 primitive 不查询 registry，供 backend 与隔离测试/benchmark 复用；单权重使用单元素 components | `src/backend/cpu/cpu_backend_internal.h`、`include/aethermind/backend/cpu/cpu_packed_weight_layout.h`、`src/backend/cpu/cpu_packed_weight_layout.cpp`、`src/backend/cpu/cpu_backend.cpp` |
 | 打包 request（生产） | `BuildWeightPackingRequests(lowered, resolved)` 生成请求并令 recipe.layout 为 PackingLayout::kNone；`ResolveWeightPackingRequests` 在准备期查询 descriptor recipe、合并兼容 consumer 并拒绝冲突 | `include/aethermind/model/weight/weight_packing_request.h`、`include/aethermind/compiler/weight_packing_request_builder.h`、`src/inference/executable_model.cpp` |
 | 打包 request（legacy） | 已删除（2026-09-23）：`WeightPrepackPlanner::BuildRequests`；唯一生产请求生成入口是 compiler 的 `BuildWeightPackingRequests` | `include/aethermind/compiler/weight_packing_request_builder.h` |
 | 打包执行 | `PrepackWeightRequests(backend, requests)` 返回绑定批内 source 的 `StatusOr<PackedWeightCollection>`（失败全有或全无；空批返回未绑定空 store）；要求每条 request 携带显式 recipe（缺失即 `InvalidArgument`），经 `Backend::PackWeights(op, components, selector, recipe)` 抽象执行（model 层不 include 具体 prepacker），并校验产物 `recipe()` 等于 request recipe；key 用 request recipe | `include/aethermind/backend/backend.h`、`src/model/weight/packed_weight_collection.cpp` |
@@ -94,7 +94,7 @@ pad-0 满 tile **不等于**"kernel 永不做 tail 分支"。三类 tail 分别�
 
 ### 3.4 打包与消费 primitive（缺口 3、4）
 
-**打包侧（已落地）**：`cpu_backend.cpp` 内部 `cpu::internal::PackWeightsWithRecipe` 按**显式 recipe** 分派——identity 字节拷贝与 `cpu_bpanel_f32_kc512_nr16`（复用 `CpuBPanelF32Kc512Nr16ElementIndex` 布局契约 + pad 处理，常量与字节尺寸不变式在 `cpu_packed_weight_layout.h/.cpp`）；`CpuBackend::PackWeights(op, components, selector, recipe)` 校验 recipe 后调用该内部 primitive，生产布局选择以 `GetPackingRecipe` 为准；隔离测试/benchmark 可直接调用内部函数，不引入 registry 查询。单个 identity 组件支持任意合法 rank，但必须连续；多个组件仍要求 rank-2、相同 dtype 和 feature count。直接使用 identity 的测试通过 `CpuIdentityPackingRecipe()` 显式指定布局。
+**打包侧（已落地）**：`cpu_backend.cpp` 内部 `cpu::detail::PackWeightsWithRecipe` 按**显式 recipe** 分派——identity 字节拷贝与 `cpu_bpanel_f32_kc512_nr16`（复用 `CpuBPanelF32Kc512Nr16ElementIndex` 布局契约 + pad 处理，常量与字节尺寸不变式在 `cpu_packed_weight_layout.h/.cpp`）；`CpuBackend::PackWeights(op, components, selector, recipe)` 校验 recipe 后调用该内部 primitive，生产布局选择以 `GetPackingRecipe` 为准；隔离测试/benchmark 可直接调用内部函数，不引入 registry 查询。单个 identity 组件支持任意合法 rank，但必须连续；多个组件仍要求 rank-2、相同 dtype 和 feature count。直接使用 identity 的测试通过 `CpuIdentityPackingRecipe()` 显式指定布局。
 
 **消费侧（已落地）**：backend-private `PackedGemmF32Args`（POD：packed 指针 + 切片描述 + logical N/K + tile 常量与 k_panels/n_blocks，**不得整体嵌入 `PackingRecipe`**——params 受 arena 硬约束，见 §4 第 3 条）与三个 driver（`gemm_a32_b32_packed_b_reference.cpp` / `gemm_a32_b32_packed_b_avx2.cpp`，分发入口 `RunGemmA32B32PackedB`）：
 
@@ -120,7 +120,7 @@ WeightPackingRequest  ── 新增 .recipe 字段
       │ PrepackWeightRequests(backend, requests) 返回 store，按 req.recipe 调用
 Backend::PackWeights(op, components, selector, recipe)
       │ CPU backend 核对 descriptor recipe
-      └─ cpu::internal::PackWeightsWithRecipe  ── 按显式 recipe 分派
+      └─ cpu::detail::PackWeightsWithRecipe  ── 按显式 recipe 分派
       │ 三处联动（Request.recipe == artifact.recipe == key.recipe）
 PackedWeightCollection.Insert(key{..., recipe})
       │ execution plan 组装：Find({binding, selector, expected_packing_recipe})

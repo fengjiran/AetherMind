@@ -53,7 +53,7 @@ graph TB
 
     subgraph "CPU 后端"
         CpuBackend["CpuBackend"]
-        Internal["cpu::internal<br/>Plan/Pack 实现"]
+        Internal["cpu::detail<br/>Plan/Pack 实现"]
         LayoutConst["cpu_packed_weight_layout.h<br/>布局常量与 Recipe"]
         LayoutImpl["cpu_packed_weight_layout.cpp<br/>B-panel 字节数计算"]
         Validation["packed_weight_validation.cpp<br/>消费端校验"]
@@ -150,7 +150,7 @@ sequenceDiagram
     participant Compiler as "编译器<br/>BuildWeightPackingRequests"
     participant Collection as "PackedWeightCollection"
     participant Backend as "CpuBackend"
-    participant Internal as "cpu::internal"
+    participant Internal as "cpu::detail"
     participant Allocator as "Allocator"
     participant Artifact as "PackedWeight/CpuPackedWeight"
 
@@ -305,7 +305,7 @@ flowchart TD
 调用链：
 1. 通过 `GetPackingRecipe(op_type, selector)` 查询后端在当前 CPU 能力下选中的 recipe。
 2. 校验传入 recipe 与后端选中 recipe 完全一致。
-3. 调用 `cpu::internal::GetWeightPackingRequirementsWithRecipe`。
+3. 调用 `cpu::detail::GetWeightPackingRequirementsWithRecipe`。
 4. 内部先 `PlanWeightsWithRecipe`，再返回 `plan.storage`。
 
 `PlanWeightsWithRecipe` 的分派：
@@ -350,7 +350,7 @@ flowchart TD
 - [cpu_packed_weight_layout.cpp:1-33](../../../../src/backend/cpu/cpu_packed_weight_layout.cpp#L1-L33)
 
 ### PackWeights：多组件拼接与重排算法
-`CpuBackend::PackWeights` 同样先查询并校验 recipe，然后委托给 `cpu::internal::PackWeightsWithRecipe`：
+`CpuBackend::PackWeights` 同样先查询并校验 recipe，然后委托给 `cpu::detail::PackWeightsWithRecipe`：
 
 - Identity 路径：
   - 单分量：直接 `memcpy` 逻辑数据到对齐 Buffer。

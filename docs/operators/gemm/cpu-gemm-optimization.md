@@ -196,7 +196,7 @@ AVX-512、NEON/SVE 使用同一 driver contract、不同 microkernel 与 recipe�
 
 布局标识描述具体格式，例如当前的 `cpu_bpanel_f32_kc512_nr16`。同一 blocking 下若 panel 顺序或 padding 不同，应增加相应的明确标识。ISA eligibility 与 alignment 分别由 capability 和 recipe 合同约束。
 
-当前生产路径已经按以下职责传递 exact recipe（见 [Packed Weight 提案](cpu-gemm-packed-weight.md)）；`CpuBackend::PackWeights` 校验选中的 recipe 后，调用显式传入 components 与 recipe 的内部 `cpu::internal::PackWeightsWithRecipe`：
+当前生产路径已经按以下职责传递 exact recipe（见 [Packed Weight 提案](cpu-gemm-packed-weight.md)）；`CpuBackend::PackWeights` 校验选中的 recipe 后，调用显式传入 components 与 recipe 的内部 `cpu::detail::PackWeightsWithRecipe`：
 
 1. `KernelDef` 提供其精确 packing recipe；
 2. `CpuBackend::PrepareKernel` 把 descriptor recipe 复制到 `ResolvedKernel`；

@@ -60,7 +60,7 @@ public:
             OpType op, std::span<const TensorView> values,
             const KernelSelector& selector, const PackingRecipe& recipe,
             Allocator& allocator) const override {
-        return cpu::internal::PackWeightsWithRecipe(op, values, selector, recipe, allocator);
+        return cpu::detail::PackWeightsWithRecipe(op, values, selector, recipe, allocator);
     }
 };
 
@@ -70,7 +70,7 @@ public:
     StatusOr<AllocationRequest> GetWeightPackingRequirements(
             OpType op, std::span<const TensorView> values,
             const KernelSelector& selector, const PackingRecipe& recipe) const override {
-        auto result = cpu::internal::GetWeightPackingRequirementsWithRecipe(
+        auto result = cpu::detail::GetWeightPackingRequirementsWithRecipe(
                 op, values, selector, recipe);
         if (result.ok() && mismatch) {
             result->nbytes += 4;
@@ -86,13 +86,13 @@ TEST(CpuWeightPackingRequirements, IdentityAndPanelMatchActualStorageRequests) {
             TensorView(data.data(), DataType::Float32(), shape, stride, 4)};
     for (const auto recipe: {CpuIdentityPackingRecipe(), cpu::CpuBPanelF32Kc512Nr16Recipe()}) {
         auto requirement =
-                cpu::internal::GetWeightPackingRequirementsWithRecipe(
+                cpu::detail::GetWeightPackingRequirementsWithRecipe(
                         OpType::kLinear, values, Selector(), recipe);
         ASSERT_TRUE(requirement.ok());
         auto stats = std::make_shared<test::ResourceAllocationStats>();
         test::ResourceRecordingAllocator allocator(stats);
         auto packed =
-                cpu::internal::PackWeightsWithRecipe(
+                cpu::detail::PackWeightsWithRecipe(
                         OpType::kLinear, values, Selector(), recipe, allocator);
         ASSERT_TRUE(packed.ok());
         ASSERT_EQ(stats->requests.size(), 1U);
@@ -108,12 +108,12 @@ TEST(CpuWeightPackingRequirements, QueryDoesNotReadPayloadAndRejectsInvalidMetad
             TensorView(reinterpret_cast<const void*>(uintptr_t{64}),
                        DataType::Float32(), shape, stride, 4)};
     for (const auto recipe: {CpuIdentityPackingRecipe(), cpu::CpuBPanelF32Kc512Nr16Recipe()}) {
-        EXPECT_TRUE(cpu::internal::GetWeightPackingRequirementsWithRecipe(
+        EXPECT_TRUE(cpu::detail::GetWeightPackingRequirementsWithRecipe(
                             OpType::kLinear, values, Selector(), recipe)
                             .ok());
     }
 
-    EXPECT_EQ(cpu::internal::GetWeightPackingRequirementsWithRecipe(
+    EXPECT_EQ(cpu::detail::GetWeightPackingRequirementsWithRecipe(
                       OpType::kLinear, values, Selector(), {})
                       .status(),
               StatusCode::kInvalidArgument);
@@ -123,7 +123,7 @@ TEST(CpuWeightPackingRequirements, QueryDoesNotReadPayloadAndRejectsInvalidMetad
     const std::array overflow{
             TensorView(reinterpret_cast<const void*>(uintptr_t{64}),
                        DataType::Float32(), huge, huge_stride, 4)};
-    EXPECT_EQ(cpu::internal::GetWeightPackingRequirementsWithRecipe(
+    EXPECT_EQ(cpu::detail::GetWeightPackingRequirementsWithRecipe(
                       OpType::kLinear, overflow, Selector(), CpuIdentityPackingRecipe())
                       .status(),
               StatusCode::kOverflow);

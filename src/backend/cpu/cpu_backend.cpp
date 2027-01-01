@@ -84,7 +84,7 @@ CpuCapabilities DetectCapabilitiesOrDie(const CpuFeaturePolicy& policy) {
 
 } // namespace
 
-namespace cpu::internal {
+namespace cpu::detail {
 
 namespace {
 
@@ -431,7 +431,7 @@ StatusOr<PackingRecipe> ResolvePackingRecipeFromRegistry(
     return descriptor->packing_recipe;
 }
 
-} // namespace cpu::internal
+} // namespace cpu::detail
 
 CpuBackend::CpuBackend(const CpuCapabilities& capabilities) : capabilities_(capabilities) {
     const Status status = KernelRegistry::Global().Freeze();
@@ -460,7 +460,7 @@ StatusOr<ResolvedKernel> CpuBackend::PrepareKernel(OpType op_type,
     }
 
     const StatusOr<const KernelDef*> descriptor =
-            cpu::internal::ResolveEligibleDescriptor(
+            cpu::detail::ResolveEligibleDescriptor(
                     KernelRegistry::Global(), op_type, selector, capabilities_.effective_features);
     if (!descriptor.ok()) {
         return descriptor.status();
@@ -493,7 +493,7 @@ StatusOr<ResolvedKernel> CpuBackend::PrepareKernel(OpType op_type,
 
 StatusOr<PackingRecipe> CpuBackend::GetPackingRecipe(
         OpType op_type, const KernelSelector& selector) const {
-    return cpu::internal::ResolvePackingRecipeFromRegistry(
+    return cpu::detail::ResolvePackingRecipeFromRegistry(
             KernelRegistry::Global(), op_type, selector,
             capabilities_.effective_features);
 }
@@ -509,7 +509,7 @@ StatusOr<AllocationRequest> CpuBackend::GetWeightPackingRequirements(
         return Status::InvalidArgument(
                 "Requested packing recipe is not selected by this CPU backend");
     }
-    return cpu::internal::GetWeightPackingRequirementsWithRecipe(
+    return cpu::detail::GetWeightPackingRequirementsWithRecipe(
             op_type, components, selector, recipe);
 } catch (const std::bad_alloc&) {
     return Status::ResourceExhausted({});
@@ -527,8 +527,8 @@ StatusOr<std::unique_ptr<PackedWeight>> CpuBackend::PackWeights(
         return Status::InvalidArgument(
                 "Requested packing recipe is not selected by this CPU backend");
     }
-    return cpu::internal::PackWeightsWithRecipe(op_type, components, selector,
-                                                recipe, allocator);
+    return cpu::detail::PackWeightsWithRecipe(op_type, components, selector,
+                                              recipe, allocator);
 } catch (const std::bad_alloc&) {
     return Status::ResourceExhausted({});
 }

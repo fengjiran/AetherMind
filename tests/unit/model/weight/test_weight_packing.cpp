@@ -94,7 +94,7 @@ StatusOr<std::unique_ptr<PackedWeight>> PackViaCpuIdentity(
     if (recipe != CpuIdentityPackingRecipe()) {
         return Status::InvalidArgument("Test backend requires the CPU identity packing recipe");
     }
-    return cpu::internal::PackWeightsWithRecipe(op_type, components, selector, recipe, allocator);
+    return cpu::detail::PackWeightsWithRecipe(op_type, components, selector, recipe, allocator);
 }
 
 // Minimal backend for prepack-only tests: resolves nothing, packs everything
@@ -1193,7 +1193,7 @@ std::shared_ptr<const PackedWeight> PackTestArtifact(OpType op_type,
     const TensorView components[] = {
             TensorView(data.data(), DataType::Float32(),
                        IntArrayView(shape), IntArrayView(strides), 0)};
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             op_type, components, selector, CpuIdentityPackingRecipe(), TestCpuAllocator());
     EXPECT_TRUE(packed.ok());
     if (!packed.ok()) return nullptr;

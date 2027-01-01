@@ -535,7 +535,7 @@ TEST(CPUKernelGateUpLinear, PackedArtifactParticipatesInDeferredShapeChecks) {
     constexpr int64_t logical_strides[2] = {3, 1};
     const std::array<TensorView, 1> components{
             TensorView(logical_weight, DataType::Float32(), logical_shape, logical_strides, 64)};
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kGateUpLinear, components, MakeGateUpSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
     ASSERT_TRUE(packed.ok()) << packed.status().ToString();
@@ -796,7 +796,7 @@ TEST(CPUKernelGateUpLinear, PackedW16ProjectsReducedCompositeWithFp32Accumulatio
                 TensorView(base, dtype, gate_shape, row_strides),
                 TensorView(base + gate_features * in_features * 2, dtype, up_shape, row_strides),
         };
-        auto packed = cpu::internal::PackWeightsWithRecipe(
+        auto packed = cpu::detail::PackWeightsWithRecipe(
                 OpType::kGateUpLinear, components, selector, CpuIdentityPackingRecipe(),
                 test::TestCpuAllocator());
         ASSERT_TRUE(packed.ok()) << packed.status().ToString();

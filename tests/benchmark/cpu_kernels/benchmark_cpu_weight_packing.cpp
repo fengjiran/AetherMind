@@ -76,7 +76,7 @@ void BM_WeightPackingCpuIdentity(benchmark::State& state) {
     // Constructed outside the timed loop: packing now allocates through an
     // Allocator, and building one per iteration would be measured as pack cost.
     CPUAllocator allocator(Device::CPU());
-    const auto checked_packed = cpu::internal::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
+    const auto checked_packed = cpu::detail::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
     if (!checked_packed.ok()) {
         state.SkipWithError(checked_packed.status().ToString().c_str());
         return;
@@ -92,7 +92,7 @@ void BM_WeightPackingCpuIdentity(benchmark::State& state) {
                    std::string{ToString((*checked_packed)->recipe().layout)} +
                    " mode=cold-packing");
     for (auto _: state) {
-        const auto packed = cpu::internal::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
+        const auto packed = cpu::detail::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
         if (!packed.ok()) {
             state.SkipWithError(packed.status().ToString().c_str());
             break;

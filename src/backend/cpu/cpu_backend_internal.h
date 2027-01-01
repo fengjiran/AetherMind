@@ -20,7 +20,7 @@ class Allocator;
 
 } // namespace aethermind
 
-namespace aethermind::cpu::internal {
+namespace aethermind::cpu::detail {
 
 /// @brief Shared eligibility/priority resolver used by recipe and kernel queries.
 StatusOr<const KernelDef*> ResolveEligibleDescriptor(
@@ -75,6 +75,6 @@ AM_NODISCARD StatusOr<std::unique_ptr<PackedWeight>> PackWeightsWithRecipe(
         const PackingRecipe& recipe,
         Allocator& allocator) noexcept;
 
-} // namespace aethermind::cpu::internal
+} // namespace aethermind::cpu::detail
 
 #endif // AETHERMIND_BACKEND_CPU_CPU_BACKEND_INTERNAL_H

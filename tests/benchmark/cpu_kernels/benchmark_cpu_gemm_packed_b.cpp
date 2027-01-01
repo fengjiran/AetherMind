@@ -200,14 +200,14 @@ void BenchmarkPackedLinear(benchmark::State& state, CacheMode mode) {
             .weight_format = WeightFormat::kPacked,
             .phase = ExecPhase::kBoth,
     };
-    const auto resolved_descriptor = cpu::internal::ResolveEligibleDescriptor(
+    const auto resolved_descriptor = cpu::detail::ResolveEligibleDescriptor(
             candidate_registry, OpType::kLinear, selector,
             capabilities->effective_features);
     if (!resolved_descriptor.ok()) {
         state.SkipWithError(resolved_descriptor.status().ToString());
         return;
     }
-    const auto recipe = cpu::internal::ResolvePackingRecipeFromRegistry(
+    const auto recipe = cpu::detail::ResolvePackingRecipeFromRegistry(
             candidate_registry, OpType::kLinear, selector,
             capabilities->effective_features);
     if (!recipe.ok()) {
@@ -258,7 +258,7 @@ void BenchmarkPackedLinear(benchmark::State& state, CacheMode mode) {
                 weight_shape, weight_strides);
         const std::array<TensorView, 1> components{logical_view};
         const auto pack_begin = std::chrono::steady_clock::now();
-        auto packed = cpu::internal::PackWeightsWithRecipe(
+        auto packed = cpu::detail::PackWeightsWithRecipe(
                 OpType::kLinear, components, selector, *recipe, allocator);
         pack_time += std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - pack_begin);
@@ -423,7 +423,7 @@ void BM_WeightPackingCpuBpanel(benchmark::State& state) {
     };
     const PackingRecipe recipe = cpu::CpuBPanelF32Kc512Nr16Recipe();
     CPUAllocator allocator(Device::CPU());
-    auto checked = cpu::internal::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
+    auto checked = cpu::detail::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
     if (!checked.ok()) {
         state.SkipWithError(checked.status().ToString());
         return;
@@ -440,7 +440,7 @@ void BM_WeightPackingCpuBpanel(benchmark::State& state) {
     state.counters["logical bytes"] = static_cast<double>(logical_bytes);
     state.counters["packed bytes"] = static_cast<double>(packed_bytes);
     for (auto _: state) {
-        auto packed = cpu::internal::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
+        auto packed = cpu::detail::PackWeightsWithRecipe(OpType::kLinear, components, selector, recipe, allocator);
         if (!packed.ok()) {
             state.SkipWithError(packed.status().ToString());
             break;
@@ -499,8 +499,8 @@ void BenchmarkPackingInclusive(benchmark::State& state, bool bpanel) {
     const auto pack = [&]() {
         // Experimental recipes use the same CPU packing implementation as the
         // backend service, without changing the global production recipe.
-        return cpu::internal::PackWeightsWithRecipe(OpType::kLinear, components, selector,
-                                                    resolved->expected_packing_recipe, allocator);
+        return cpu::detail::PackWeightsWithRecipe(OpType::kLinear, components, selector,
+                                                  resolved->expected_packing_recipe, allocator);
     };
     auto checked = pack();
     if (!checked.ok()) {

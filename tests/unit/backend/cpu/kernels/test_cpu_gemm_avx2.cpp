@@ -1042,7 +1042,7 @@ std::unique_ptr<PackedWeight> PackBpanel(int64_t n,
     const TensorView weight_view(
             weights.data(), DataType::Float32(), shape, strides);
     const std::array<TensorView, 1> components{weight_view};
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector,
             cpu::CpuBPanelF32Kc512Nr16Recipe(), test::TestCpuAllocator());
     if (!packed.ok()) {
@@ -1431,14 +1431,14 @@ TEST(CPUKernelGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
             .weight_format = WeightFormat::kPacked,
             .phase = ExecPhase::kBoth,
     };
-    const auto resolved_descriptor = cpu::internal::ResolveEligibleDescriptor(
+    const auto resolved_descriptor = cpu::detail::ResolveEligibleDescriptor(
             isolated_registry, OpType::kLinear, selector,
             capabilities->effective_features);
     ASSERT_TRUE(resolved_descriptor.ok()) << resolved_descriptor.status().ToString();
     ASSERT_EQ((*resolved_descriptor)->name,
               "cpu::linear_f32_w32_packed_bpanel_candidate");
 
-    const auto candidate_recipe = cpu::internal::ResolvePackingRecipeFromRegistry(
+    const auto candidate_recipe = cpu::detail::ResolvePackingRecipeFromRegistry(
             isolated_registry, OpType::kLinear, selector,
             capabilities->effective_features);
     ASSERT_TRUE(candidate_recipe.ok()) << candidate_recipe.status().ToString();
@@ -1465,7 +1465,7 @@ TEST(CPUKernelGemmPackedB, RegisteredCandidateDescriptorPacksAndExecutes) {
     const TensorView weight_view(
             weights.data(), DataType::Float32(), weight_shape, weight_strides);
     const std::array<TensorView, 1> components{weight_view};
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kLinear, components, selector, *candidate_recipe, test::TestCpuAllocator());
     ASSERT_TRUE(packed.ok()) << packed.status().ToString();
     ASSERT_EQ((*packed)->recipe(), *candidate_recipe);

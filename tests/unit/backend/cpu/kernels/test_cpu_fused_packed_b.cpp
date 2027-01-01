@@ -52,7 +52,7 @@ StatusOr<const KernelDef*> ResolveCandidate(
     }
     AM_RETURN_IF_ERROR(isolated_registry.Register(**candidate));
     AM_RETURN_IF_ERROR(isolated_registry.Freeze());
-    return cpu::internal::ResolveEligibleDescriptor(
+    return cpu::detail::ResolveEligibleDescriptor(
             isolated_registry, op_type, selector, caps.effective_features);
 }
 
@@ -150,7 +150,7 @@ TEST(CpuQkvLinearPackedB, UnalignedComponentBoundariesUseCorrectSlices) {
             "cpu::qkv_linear_f32_w32_packed_bpanel_candidate",
             selector, *caps, isolated_registry);
     ASSERT_TRUE(descriptor.ok()) << descriptor.status().ToString();
-    const auto recipe = cpu::internal::ResolvePackingRecipeFromRegistry(
+    const auto recipe = cpu::detail::ResolvePackingRecipeFromRegistry(
             isolated_registry, OpType::kQkvLinear, selector,
             caps->effective_features);
     ASSERT_TRUE(recipe.ok()) << recipe.status().ToString();
@@ -163,7 +163,7 @@ TEST(CpuQkvLinearPackedB, UnalignedComponentBoundariesUseCorrectSlices) {
     std::vector<std::byte> attrs;
     ASSERT_TRUE((*descriptor)->metadata_builder(OpParams{op_params}, attrs).ok());
 
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kQkvLinear, components, selector, *recipe, test::TestCpuAllocator());
     ASSERT_TRUE(packed.ok()) << packed.status().ToString();
     const PackedWeightView packed_view{
@@ -260,7 +260,7 @@ TEST(CpuGateUpLinearPackedB, UnalignedComponentBoundaryUsesCorrectSlices) {
             "cpu::gate_up_linear_f32_w32_packed_bpanel_candidate",
             selector, *caps, isolated_registry);
     ASSERT_TRUE(descriptor.ok()) << descriptor.status().ToString();
-    const auto recipe = cpu::internal::ResolvePackingRecipeFromRegistry(
+    const auto recipe = cpu::detail::ResolvePackingRecipeFromRegistry(
             isolated_registry, OpType::kGateUpLinear, selector,
             caps->effective_features);
     ASSERT_TRUE(recipe.ok()) << recipe.status().ToString();
@@ -272,7 +272,7 @@ TEST(CpuGateUpLinearPackedB, UnalignedComponentBoundaryUsesCorrectSlices) {
     std::vector<std::byte> attrs;
     ASSERT_TRUE((*descriptor)->metadata_builder(OpParams{op_params}, attrs).ok());
 
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kGateUpLinear, components, selector, *recipe, test::TestCpuAllocator());
     ASSERT_TRUE(packed.ok()) << packed.status().ToString();
     const PackedWeightView packed_view{

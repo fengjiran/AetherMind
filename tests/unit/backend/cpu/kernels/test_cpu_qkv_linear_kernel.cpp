@@ -505,7 +505,7 @@ TEST(CPUKernelQkvLinear, PackedArtifactParticipatesInDeferredShapeChecks) {
     constexpr int64_t logical_strides[2] = {3, 1};
     const std::array<TensorView, 1> components{
             TensorView(logical_weight, DataType::Float32(), logical_shape, logical_strides, 64)};
-    auto packed = cpu::internal::PackWeightsWithRecipe(
+    auto packed = cpu::detail::PackWeightsWithRecipe(
             OpType::kQkvLinear, components, MakeQkvSelector(), CpuIdentityPackingRecipe(),
             test::TestCpuAllocator());
     ASSERT_TRUE(packed.ok()) << packed.status().ToString();
@@ -787,7 +787,7 @@ TEST(CPUKernelQkvLinear, PackedW16ProjectsReducedCompositeWithFp32Accumulation) 
                 TensorView(base + (q_features + k_features) * in_features * 2, dtype,
                            v_shape, row_strides),
         };
-        auto packed = cpu::internal::PackWeightsWithRecipe(
+        auto packed = cpu::detail::PackWeightsWithRecipe(
                 OpType::kQkvLinear, components, selector, CpuIdentityPackingRecipe(),
                 test::TestCpuAllocator());
         ASSERT_TRUE(packed.ok()) << packed.status().ToString();
